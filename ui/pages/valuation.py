@@ -90,6 +90,7 @@ from services.schedule_lookup_service import (
 )
 from services.tax_service import (
     TaxRuleError,
+    apply_236_schedule_basis,
     calculate_charges,
     calculate_charges_for_parties,
     create_tax_fee_rule,
@@ -877,13 +878,28 @@ def build_valuation_page(
         ft.dropdown.Option("272", "272 sq ft"), ft.dropdown.Option("225", "225 sq ft")
     ])
     registry_written_value = ft.TextField(label="Registry written value (PKR)", width=230)
+    # v0.2.43: 236C/236K can be assessed from either schedule for both rural
+    # and urban deeds. "FBR when available" uses the matched FBR schedule when
+    # one exists and falls back to DC otherwise; "DC schedule" always uses DC.
+    # The chosen basis is copied into the saved estimate inputs.
+    filer_tax_basis = ft.Dropdown(
+        label="236C/236K basis",
+        value="fbr_when_available",
+        width=260,
+        data="filer_tax_basis",
+        options=[
+            ft.dropdown.Option("fbr_when_available", "FBR schedule when available (else DC)"),
+            ft.dropdown.Option("dc", "DC schedule"),
+        ],
+    )
     # Written-value comparison column basis (developer request 2.i): checked
-    # = the written column's FBR-based fees (236C/236K) use the found FBR
-    # schedule; unchecked = they use the DC schedule. Affects this column
-    # only.
+    # = the written column's FBR-based fees (236C/236K) keep the found FBR
+    # schedule; unchecked = the written value replaces that base. This only
+    # applies when the main 236C/236K basis is an available FBR schedule.
     written_fbr_toggle = ft.Checkbox(
         label="Written column on FBR schedule",
         value=False,
+        tooltip="Applies only when 236C/236K use an available FBR schedule.",
     )
     # Urban extended FBR finder (developer request): the FBR schedule lives
     # on sibling rows keyed by its own columns, so it is searched directly
@@ -2257,6 +2273,8 @@ def build_valuation_page(
         constructed.value = False
         building_material_value.value = "0"
         transaction_type.value = "sale"
+        filer_tax_basis.value = "fbr_when_available"
+        written_fbr_toggle.value = False
         floor.value = ""
         marla_setting.value = "272"
         for field in custom_field_inputs.values():
@@ -2436,32 +2454,20 @@ def build_valuation_page(
             context.update(custom_values)
             rules = list_tax_fee_rules()
             formulas = list_registry_fee_formulas()
-            # Urban 236C/236K basis (developer request): when an FBR schedule
-            # was found for an urban deed, the 236C/236K rules calculate
-            # against the FBR valuation; only when no FBR schedule was found
-            # do they fall back to the found DC rate. The adjustment is made
-            # at calculation time — the saved rule data is never rewritten,
-            # and the charge snapshot records the base actually used.
-            if property_profile.value == "urban" and fbr_rate is not None:
-                adjusted_rules = []
-                for rule in rules:
-                    if str(rule.get("category") or "").casefold() in {"236c", "236k"}:
-                        adjusted = dict(rule)
-                        try:
-                            conditions = json.loads(
-                                rule.get("eligibility_conditions_json") or "{}"
-                            )
-                        except (ValueError, TypeError):
-                            conditions = {}
-                        if isinstance(conditions, dict) and conditions.get("base") != "fbr_value":
-                            conditions["base"] = "fbr_value"
-                            adjusted["eligibility_conditions_json"] = json.dumps(
-                                conditions, sort_keys=True
-                            )
-                        adjusted_rules.append(adjusted)
-                    else:
-                        adjusted_rules.append(rule)
-                rules = adjusted_rules
+            # v0.2.43: the schedule choice applies to rural and urban deeds
+            # alike. An FBR schedule is used only when the user selected it
+            # and one actually resolved; otherwise 236C/236K fall back to DC,
+            # so a preset saved with base=fbr_value still calculates by filer
+            # status in rural/no-FBR cases. Only calculation copies change;
+            # saved rules and their filer conditions are untouched.
+            use_fbr_for_filer_rules = (
+                filer_tax_basis.value != "dc"
+                and fbr_rate is not None
+                and valuation["fbr_value"] is not None
+            )
+            rules = apply_236_schedule_basis(
+                rules, use_fbr_schedule=use_fbr_for_filer_rules
+            )
             # Both values are available to rules; each rule explicitly picks
             # DC or FBR as its calculation base. Registry formulas use the same
             # separated context and save their expression/source snapshots.
@@ -2513,6 +2519,12 @@ def build_valuation_page(
                     + " tax status is Unknown. Select ATL, Non-ATL, or Late filer "
                     "for the relevant party to calculate those filer-based charges."
                 )
+            if (filer_rules_configured and filer_tax_basis.value != "dc"
+                    and not use_fbr_for_filer_rules):
+                charges["warnings"].append(
+                    "236C/236K fees used the DC schedule because no FBR schedule "
+                    "was found for this deed."
+                )
             # Second comparison base (developer request): the registry
             # written value. The same fees are computed against it so the
             # result can show a side-by-side comparison. A checkbox chooses
@@ -2552,6 +2564,14 @@ def build_valuation_page(
                 "square_feet_per_marla": settings.square_feet_per_marla,
                 "dc_rate_unit": dc_rate_unit.value,
                 "fbr_rate_unit": fbr_rate_unit.value,
+                # v0.2.43: preserve which schedule the user requested and what
+                # was actually applied, so a later rule edit cannot reinterpret
+                # this saved estimate's 236C/236K basis.
+                "filer_tax_basis": filer_tax_basis.value,
+                "filer_tax_basis_applied": (
+                    "fbr_value" if use_fbr_for_filer_rules else "dc_value"
+                ),
+                "written_column_on_fbr_schedule": bool(written_fbr_toggle.value),
                 "registry_written_value": valuation["registry_written_value"],
                 "building_material_value": material_value,
                 "constructed": constructed.value,
@@ -4056,7 +4076,10 @@ def build_valuation_page(
                 # Optional written amount drives the under-valuation check
                 # (deficient amount) and the written-value fee comparison.
                 ft.Container(registry_written_value, col={"xs": 12, "md": 5}),
-                ft.Container(written_fbr_toggle, col={"xs": 12, "md": 3}),
+            ], run_spacing=8),
+            ft.ResponsiveRow([
+                ft.Container(filer_tax_basis, col={"xs": 12, "md": 5}),
+                ft.Container(written_fbr_toggle, col={"xs": 12, "md": 4}),
             ], run_spacing=8),
             # Fetch the cheapest/dearest DC rate for the entered details
             # (including any single field and the classification filter).
@@ -4337,9 +4360,10 @@ def build_valuation_page(
                 category.value = "236c" if section == "236C" else "236k"
                 method.value = "percentage"
                 rate.value = ""
-                # 236C/236K apply against the FBR valuation (developer
-                # request: every other fee uses the urban DC rate, these
-                # sections use their relevant FBR schedule).
+                # The preset records the preferred FBR base. Since v0.2.43 the
+                # calculator applies the selected 236C/236K basis and falls back
+                # to DC when no FBR schedule exists, for rural and urban deeds;
+                # this saved rule is never rewritten (filer condition retained).
                 conditions.value = json.dumps({
                     "base": "fbr_value",
                     "payer": payer,

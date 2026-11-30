@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+import json
 
 import pytest
 from sqlalchemy import create_engine
@@ -534,3 +535,61 @@ def test_rule_naming_both_roles_runs_per_pair():
     # One buyer x one seller: the pair covers the whole deed (1 x 1), so the
     # charge applies once on the full transferred value.
     assert charges == [("Ali × Khalid", Decimal("2500.00"))]
+
+
+def test_apply_236_schedule_basis_preserves_filer_conditions_and_saved_rules():
+    """v0.2.43: only calculation copies move between DC and FBR schedules."""
+    rules = [
+        _record(
+            name="236K (Active filer)", category="236k",
+            eligibility_conditions_json={
+                "base": "fbr_value", "payer": "buyer",
+                "when": {"buyer_filer_status": "ATL"},
+            },
+        ),
+        _record(
+            name="236C (Late filer)", category="236C",
+            eligibility_conditions_json={
+                "base": "fbr_value", "payer": "seller",
+                "when": {"seller_filer_status": "late_filer"},
+            },
+        ),
+        _record(
+            name="Stamp fee", category="stamp_fee",
+            eligibility_conditions_json={"base": "dc_value", "payer": "buyer"},
+        ),
+    ]
+
+    def conditions_of(rule):
+        value = rule["eligibility_conditions_json"]
+        return value if isinstance(value, dict) else json.loads(value)
+
+    dc_rules = tax_service.apply_236_schedule_basis(rules, use_fbr_schedule=False)
+    dc_bases = [conditions_of(rule).get("base") for rule in dc_rules[:2]]
+    assert dc_bases == ["dc_value", "dc_value"]
+    assert conditions_of(dc_rules[0])["when"] == {"buyer_filer_status": "ATL"}
+    assert conditions_of(dc_rules[1])["when"] == {"seller_filer_status": "late_filer"}
+    assert dc_rules[2] is rules[2]
+
+    # The saved rules stay on their preferred FBR base; only the returned
+    # calculation copies changed.
+    assert conditions_of(rules[0])["base"] == "fbr_value"
+    assert conditions_of(rules[1])["base"] == "fbr_value"
+    assert dc_rules[0] is not rules[0]
+
+    fbr_rules = tax_service.apply_236_schedule_basis(rules, use_fbr_schedule=True)
+    assert all(conditions_of(rule)["base"] == "fbr_value" for rule in fbr_rules[:2])
+
+
+def test_apply_236_schedule_basis_leaves_invalid_rules_for_normal_validation():
+    rule = _record(
+        name="236K (Active filer)", category="236k",
+        eligibility_conditions_json="not valid JSON",
+    )
+    adjusted = tax_service.apply_236_schedule_basis([rule], use_fbr_schedule=False)
+    assert adjusted == [rule]
+    with pytest.raises(tax_service.TaxRuleError, match="Eligibility conditions"):
+        tax_service.calculate_charges(
+            rules=adjusted, transaction_date=date(2025, 7, 2),
+            context={"dc_value": Decimal("100")},
+        )

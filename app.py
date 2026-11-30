@@ -5,6 +5,10 @@ import sys
 import flet as ft
 
 from core.config import APP_NAME, APP_VERSION
+# v0.2.42: install before ft.run(), because Flet installs SIGINT/SIGTERM
+# handlers during startup. Retry signal.signal() races and suppress only the
+# exact CPython unraisable signal-race message.
+from core.signal_compat import install_signal_compat_hooks
 from core.database import (
     check_database_connection,
     initialize_database,
@@ -75,4 +79,5 @@ def main(page: ft.Page) -> None:
 
 
 if __name__ == "__main__":
+    install_signal_compat_hooks()
     ft.run(main)

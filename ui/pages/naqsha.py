@@ -7,6 +7,33 @@ vs. land checkage, corrected shares), and save the records under the
 District → Tehsil → Qanoongoi → Mauza → Khewat hierarchy. Saved khewats
 can be viewed, deleted, and are imported into the Valuation & Taxes page
 from that page itself (developer request 4).
+
+v0.2.34 (NAQ-1): spreadsheet files now ask which worksheet is the owners
+sheet and which is the khasran/land sheet before loading rows. Mapping can
+be done with the original field dropdowns or a full-table dialog showing every
+row; blank columns are detected and can be ignored or assigned explicitly.
+v0.2.35 lets the user create custom mapping fields. Their definitions are
+saved in app settings and their values are saved with each land/owner row, so
+they reappear when a khewat is viewed again. v0.2.36 adds whole-column manual
+values and per-row corrections in the full-table dialog, so a missing Khewat
+No./Khatoni No. (or any other field) can be completed before preview and save.
+v0.2.37 clears stale previews, separates the land/owner tables, and shows
+actionable issue/fix guidance beside them. v0.2.38 keeps Dataset B mapping and
+row editors consistent when the full-table dialog is reopened. v0.2.39 adds an
+editing-mode checkbox to both full-table dialogs and numbers every advisory
+issue so it can be referenced precisely. v0.2.40 retries the narrow CPython
+signal-race OSError during file picking/workbook reading and reports remaining
+load failures as numbered, readable status messages instead of tracebacks.
+v0.2.41 fixes that race at its source with a startup signal.signal guard and
+adds one-click copy buttons for numbered issues and load-error statuses.
+v0.2.42 scans workbook bytes in a worker thread so Python signal handlers
+cannot interrupt the scan, and filters only the exact signal-race unraisable.
+v0.2.44 shows the worksheet dialog after a header-only scan and reads only the
+confirmed sheet's full rows, so large workbooks no longer delay the dialog.
+v0.2.45 reports row progress during a large confirmed-sheet read and separates
+column preparation from the reading status. v0.2.46 stops at the last row with
+real data instead of Excel's format-only maximum row, and reports any skipped
+empty tail in the load status.
 """
 
 from __future__ import annotations
@@ -17,24 +44,43 @@ from typing import Any
 import flet as ft
 
 from services.naqsha_service import (
-    LAND_FIELDS,
-    LAND_FIELD_LABELS,
-    OWNER_FIELDS,
-    OWNER_FIELD_LABELS,
+    EMPTY_COLUMN_KEY,
     NaqshaError,
+    add_custom_field,
+    apply_naqsha_corrections,
     build_land_rows,
     build_naqsha_preview,
     build_owner_rows,
+    column_fields_to_mapping,
+    delete_custom_field,
     delete_naqsha_record,
+    diagnose_naqsha_preview,
+    field_labels,
+    fields_for_dataset,
+    find_empty_columns,
+    get_custom_fields,
     list_naqsha_context_suggestions,
     list_naqsha_records,
+    mapping_to_column_fields,
+    number_preview_issues,
     parse_pasted_table,
     save_naqsha_records,
     suggest_column_mapping,
+    suggest_sheet_index,
     summarize_naqsha_record,
 )
+from services.dc_rate_service import is_signal_race_error
 from services.settings_service import get_default_file_location
 from ui.file_location import ask_location_choice
+from ui.flet_compat import text_button
+
+# Full-table mapping dialog geometry. A fixed cell width keeps every data row
+# aligned with the mapping dropdowns above it; Flet's row/column scrolling
+# handles workbooks wider or taller than the dialog.
+_TABLE_CELL_WIDTH = 150
+_TABLE_ROW_NUMBER_WIDTH = 58
+_TABLE_DIALOG_WIDTH = 960
+_TABLE_DIALOG_HEIGHT = 520
 
 
 def _collapsible_card(
@@ -92,8 +138,36 @@ def _data_table(headers: list[str], rows: list[list[str]]) -> ft.Control:
         ],
         column_spacing=12,
         heading_row_height=30,
-        data_row_height=34,
+        # Flet 1.0.4 replaced data_row_height with min/max bounds. Setting both
+        # preserves the previous fixed 34px row height.
+        data_row_min_height=34,
+        data_row_max_height=34,
     )
+
+
+def _row_status(
+    row: dict[str, Any], dataset: str,
+    issues: list[dict[str, Any]] | None = None,
+) -> str:
+    """Show a useful status and the matching issue number for a bad row."""
+    reference = ""
+    for issue in issues or []:
+        row_number = issue.get("row_number")
+        if row_number is not None and row_number == row.get("row_number"):
+            number = str(issue.get("number") or "")
+            reference = f"{number}: " if number else ""
+            break
+    problem = str(row.get("problem") or "").strip()
+    if problem:
+        return reference + problem
+    fields = (
+        ("owner_name", "owner_name_raw", "area_text")
+        if dataset == "owner" else
+        ("khewat_no", "square_no", "killa_no", "area_text")
+    )
+    if not any(str(row.get(field) or "").strip() for field in fields):
+        return reference + "Blank row — check mapping"
+    return "OK"
 
 
 def build_naqsha_page(page: ft.Page) -> ft.Control:
@@ -105,12 +179,29 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     if file_picker is None:
         file_picker = ft.FilePicker()
         page.services.append(file_picker)
+    # v0.2.41: one-click copy for numbered issues and load errors. Reuse the
+    # page clipboard service instead of creating a second one per page build.
+    clipboard = next(
+        (service for service in page.services if isinstance(service, ft.Clipboard)),
+        None,
+    )
+    if clipboard is None:
+        clipboard = ft.Clipboard()
+        page.services.append(clipboard)
 
-    status = ft.Text("", size=12, color="#475569")
+    status = ft.Text("", size=12, color="#475569", selectable=True)
 
-    # Loaded datasets: {"headers", "rows", "mapping", "file"} per dataset.
+    # Loaded datasets: headers/rows/source row numbers, both mapping shapes,
+    # and the confirmed worksheet name. Nothing here is persisted yet.
     datasets: dict[str, dict[str, Any]] = {"land": {}, "owner": {}}
     preview_groups: list[dict[str, Any]] = []
+    # Custom fields are loaded once and refreshed after add/remove. Passing
+    # this list into mapping helpers keeps dropdowns and tables consistent
+    # without repeated settings reads for every dropdown.
+    custom_fields: dict[str, list[dict[str, str]]] = {
+        "land": get_custom_fields("land"),
+        "owner": get_custom_fields("owner"),
+    }
 
     # ------------------------------------------------------------------
     # Dataset loading (paste or file) + column mapping
@@ -127,8 +218,47 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     owner_file_text = ft.Text("", size=11, color="#64748B")
     land_mapping_row = ft.Row(wrap=True, spacing=10)
     owner_mapping_row = ft.Row(wrap=True, spacing=10)
-    land_load_status = ft.Text("", size=11, color="#64748B")
-    owner_load_status = ft.Text("", size=11, color="#64748B")
+    land_load_status = ft.Text("", size=11, color="#64748B", selectable=True)
+    owner_load_status = ft.Text("", size=11, color="#64748B", selectable=True)
+    # v0.2.34 (NAQ-1): one switch controls both datasets. The grid uses plain
+    # Flet rows/dropdowns, not DataTable, because late DataTable rendering
+    # caused problems in the portable EXE.
+    mapping_mode = ft.Dropdown(
+        label="Column mapping method",
+        value="dropdown",
+        width=260,
+        options=[
+            ft.dropdown.Option("dropdown", "Dropdown columns"),
+            ft.dropdown.Option("grid", "Grid columns"),
+        ],
+    )
+
+    async def _copy_text_async(
+        value: str, label: str, feedback: ft.Text,
+    ) -> None:
+        """Copy text on one click and report the result in the page status."""
+        if not value:
+            feedback.value = f"NAQ-920 · Nothing to copy for {label}."
+            feedback.color = "#B45309"
+            page.update()
+            return
+        try:
+            await clipboard.set(value)
+            feedback.value = f"{label} copied to clipboard."
+            feedback.color = "#166534"
+        except Exception as exc:
+            feedback.value = f"NAQ-921 · Could not copy {label}: {exc}"
+            feedback.color = "#B91C1C"
+        page.update()
+
+    def _copy_text(value: str, label: str, feedback: ft.Text) -> None:
+        if hasattr(page, "run_task"):
+            page.run_task(_copy_text_async, value, label, feedback)
+        else:
+            asyncio.run(_copy_text_async(value, label, feedback))
+
+    def _copy_status(source: ft.Text, label: str, feedback: ft.Text) -> None:
+        _copy_text(source.value or "", label, feedback)
 
     async def _pick_file_bytes(dialog_title: str) -> tuple[bytes, str] | None:
         default_location = ""
@@ -141,15 +271,26 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         )
         if choice is None:
             return None
-        result = await file_picker.pick_files(
-            dialog_title=dialog_title,
-            initial_directory=(
-                default_location if choice == "default" else None
-            ),
-            allowed_extensions=["xlsx", "xls", "ods", "csv"],
-            allow_multiple=False,
-            with_data=True,
-        )
+        result = None
+        for attempt in range(2):
+            try:
+                result = await file_picker.pick_files(
+                    dialog_title=dialog_title,
+                    initial_directory=(
+                        default_location if choice == "default" else None
+                    ),
+                    allowed_extensions=["xlsx", "xls", "ods", "csv"],
+                    allow_multiple=False,
+                    with_data=True,
+                )
+                break
+            except OSError as exc:
+                # Python can raise this when a signal races a handler change
+                # while the native picker is open. The signal was ignored, so
+                # one retry is safe and keeps the user from seeing a traceback.
+                if is_signal_race_error(exc) and attempt == 0:
+                    continue
+                raise
         # flet 1.0.4 returns the chosen files as a plain list here; older
         # shapes returned a result object with a ``files`` attribute.
         chosen_files = getattr(result, "files", result)
@@ -158,32 +299,251 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         chosen = chosen_files[0]
         return chosen.bytes, chosen.name
 
-    def _load_dataset(dataset: str, text: str, file_bytes: bytes | None,
-                      filename: str) -> None:
-        from services.dc_rate_service import read_schedule_sheets
-        if file_bytes:
-            sheets = read_schedule_sheets(file_bytes, filename)
-            if not sheets:
-                raise NaqshaError("The selected file has no readable sheet.")
-            headers = [str(header) for header in sheets[0]["headers"]]
-            rows = [[str(cell) if cell is not None else "" for cell in row]
-                    for row in sheets[0]["rows"]]
-        else:
-            headers, rows = parse_pasted_table(text)
-        mapping = suggest_column_mapping(headers, dataset)
+    def _apply_dataset(dataset: str, headers: list[Any], rows: list[list[Any]],
+                       *, filename: str = "", sheet_name: str = "",
+                       source_rows: list[Any] | None = None) -> None:
+        """Store one confirmed sheet/paste as the active dataset state."""
+        clean_headers = [str(header) for header in headers]
+        clean_rows = [
+            [str(cell) if cell is not None else "" for cell in row]
+            for row in rows
+        ]
+        mapping = suggest_column_mapping(clean_headers, dataset)
+        # Custom fields are never auto-suggested; include them as explicitly
+        # unmapped choices so both mapping methods can select them.
+        for field in fields_for_dataset(dataset, custom_fields[dataset]):
+            mapping.setdefault(field, None)
+        empty_columns = find_empty_columns(clean_headers, clean_rows)
+        # A header can look like a required field even when every data cell is
+        # blank. Do not start with a mapping to a column that has no values.
+        for field, column in list(mapping.items()):
+            if column in empty_columns:
+                mapping[field] = None
         datasets[dataset] = {
-            "headers": headers, "rows": rows, "mapping": mapping,
-            "file": filename if file_bytes else "",
+            "headers": clean_headers,
+            "rows": clean_rows,
+            "source_rows": (
+                [int(number) for number in source_rows]
+                if source_rows else list(range(2, len(clean_rows) + 2))
+            ),
+            "mapping": mapping,
+            "column_fields": mapping_to_column_fields(
+                mapping, dataset, custom_fields[dataset]
+            ),
+            "empty_columns": empty_columns,
+            # v0.2.36: manual completion/corrections are an overlay on the
+            # loaded sheet. The original cells stay intact so a value can be
+            # cleared or changed before the preview is saved.
+            "manual_values": {},
+            "row_overrides": {},
+            "file": filename,
+            "sheet": sheet_name,
         }
 
-    def _render_mapping(dataset: str) -> ft.Control:
+    def _load_dataset(dataset: str, text: str) -> None:
+        headers, rows = parse_pasted_table(text)
+        _apply_dataset(dataset, headers, rows)
+
+    async def _offer_sheet_choice(dataset: str, file_bytes: bytes,
+                                  filename: str) -> None:
+        """Ask which worksheet feeds this dataset; never silently use sheet 0.
+
+        v0.2.42: Python signal handlers only run in the main thread. Workbook
+        reads run in a worker thread so a tripped SIGINT cannot turn into the
+        CPython "Signal 2 ignored due to race condition" unraisable error.
+        v0.2.44: only sheet names and headers are read before the dialog. The
+        full rows of the confirmed sheet are read after the user clicks Load.
+        v0.2.46: the reader finds the last row that actually holds data, so
+        format-only rows up to Excel's 1,048,576-row maximum are not scanned.
+        """
+        from services.dc_rate_service import (
+            describe_schedule_sheets,
+            read_named_schedule_sheet,
+        )
+
+        sheets = await asyncio.to_thread(
+            describe_schedule_sheets, file_bytes, filename
+        )
+        if not sheets:
+            raise NaqshaError("The selected file has no readable sheet.")
+        suggested = suggest_sheet_index(sheets, dataset)
+        description = (
+            "Land Details / Khasran" if dataset == "land"
+            else "Owner Details"
+        )
+        selector = ft.Dropdown(
+            label="Worksheet",
+            value=str(suggested),
+            options=[
+                ft.dropdown.Option(
+                    str(index),
+                    str(sheet.get("name") or f"Sheet {index + 1}"),
+                )
+                for index, sheet in enumerate(sheets)
+            ],
+        )
+        suggestion = ft.Text(
+            f"Suggested: {sheets[suggested].get('name') or 'Sheet 1'}. "
+            "This is only a hint — confirm the correct sheet before loading.",
+            size=11, color="#64748B",
+        )
+
+        reading = False
+        dialog_open = True
+
+        async def read_selected_sheet() -> None:
+            nonlocal reading
+            if reading:
+                return
+            reading = True
+            index = int(selector.value or suggested)
+            selected_name = str(
+                sheets[index].get("name") or f"Sheet {index + 1}"
+            )
+            suggestion.value = (
+                f"Finding the last used row in '{selected_name}'…"
+            )
+            suggestion.color = "#64748B"
+            load_button.disabled = True
+            page.update()
+            loop = asyncio.get_running_loop()
+            last_progress = {"rows": 0}
+
+            def report_progress(rows_read: int,
+                                total_rows: int | None) -> None:
+                """Show long-sheet progress without touching Flet off-thread."""
+                def update() -> None:
+                    if not dialog_open:
+                        return
+                    if (
+                        rows_read != total_rows
+                        and rows_read - last_progress["rows"] < 5000
+                    ):
+                        return
+                    last_progress["rows"] = rows_read
+                    total_text = f" / {total_rows:,}" if total_rows else ""
+                    suggestion.value = (
+                        f"Reading sheet '{selected_name}'… "
+                        f"{rows_read:,}{total_text} rows"
+                    )
+                    page.update()
+
+                loop.call_soon_threadsafe(update)
+
+            try:
+                sheet = await asyncio.to_thread(
+                    read_named_schedule_sheet,
+                    file_bytes,
+                    filename,
+                    selected_name,
+                    progress=report_progress,
+                )
+            except NaqshaError as exc:
+                reading = False
+                if not dialog_open:
+                    return
+                prefix = "NAQ-913" if dataset == "land" else "NAQ-918"
+                suggestion.value = f"{prefix} · {exc}"
+                suggestion.color = "#B91C1C"
+                load_button.disabled = False
+                page.update()
+                return
+            except Exception as exc:
+                reading = False
+                if not dialog_open:
+                    return
+                prefix = "NAQ-914" if dataset == "land" else "NAQ-919"
+                label = "land" if dataset == "land" else "owner"
+                suggestion.value = (
+                    f"{prefix} · Could not read the {label} sheet: {exc}"
+                )
+                suggestion.color = "#B91C1C"
+                load_button.disabled = False
+                page.update()
+                return
+            if not dialog_open:
+                return
+            suggestion.value = f"Preparing columns for '{selected_name}'…"
+            page.update()
+            _apply_dataset(
+                dataset,
+                sheet.get("headers", []),
+                sheet.get("rows", []),
+                filename=filename,
+                sheet_name=str(sheet.get("name") or selected_name),
+                source_rows=sheet.get("row_numbers"),
+            )
+            page.pop_dialog()
+            file_text, load_status = (
+                (land_file_text, land_load_status) if dataset == "land"
+                else (owner_file_text, owner_load_status)
+            )
+            file_text.value = (
+                f"{filename} · {datasets[dataset]['sheet']} "
+                f"({len(datasets[dataset]['rows'])} rows)"
+            )
+            load_note = ""
+            skipped_rows = int(sheet.get("skipped_trailing_rows") or 0)
+            if skipped_rows:
+                load_note = (
+                    f" Skipped {skipped_rows:,} trailing empty/formatted rows."
+                )
+            elif int(sheet.get("declared_max_row") or 0) >= 1048576:
+                load_note = (
+                    " Sheet reaches Excel's 1,048,576-row limit; "
+                    ".xlsx cannot store more rows."
+                )
+            load_status.value = (
+                f"{description} loaded from sheet "
+                f"'{datasets[dataset]['sheet']}': "
+                f"{len(datasets[dataset]['rows'])} row(s)."
+                f"{load_note} Check the column mapping below."
+            )
+            load_status.color = "#166534"
+            refresh_mapping_rows()
+
+        def load_selected(_=None):
+            if hasattr(page, "run_task"):
+                page.run_task(read_selected_sheet)
+            else:
+                asyncio.run(read_selected_sheet())
+
+        def cancel(_=None):
+            nonlocal dialog_open
+            dialog_open = False
+            page.pop_dialog()
+
+        load_button = text_button(
+            "Load selected sheet", on_click=load_selected
+        )
+        page.show_dialog(ft.AlertDialog(
+            title=ft.Text(f"Choose the {description} sheet"),
+            content=ft.Column([
+                ft.Text(
+                    "The workbook can contain several sheets. Pick the one "
+                    "that holds this dataset.",
+                    size=12,
+                ),
+                selector,
+                suggestion,
+            ], spacing=8),
+            actions=[
+                text_button("Cancel", on_click=cancel),
+                load_button,
+            ],
+        ))
+
+    def _render_dropdown_mapping(dataset: str) -> ft.Control:
         state = datasets[dataset]
-        fields = LAND_FIELDS if dataset == "land" else OWNER_FIELDS
-        labels = LAND_FIELD_LABELS if dataset == "land" else OWNER_FIELD_LABELS
+        fields = fields_for_dataset(dataset, custom_fields[dataset])
+        labels = field_labels(dataset, custom_fields[dataset])
         controls: list[ft.Control] = []
+        empty_columns = state.get("empty_columns", set())
         for field in fields:
             options = [ft.dropdown.Option(key="-1", text="(not mapped)")]
             for index, header in enumerate(state["headers"]):
+                if index in empty_columns:
+                    continue
                 options.append(ft.dropdown.Option(
                     key=str(index), text=f"{index + 1}. {header}"[:60],
                 ))
@@ -196,24 +556,562 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             def on_map_change(_e, field=field, dataset=dataset,
                               dropdown=dropdown):
                 value = int(dropdown.value)
-                datasets[dataset]["mapping"][field] = (
-                    value if value >= 0 else None
+                column = value if value >= 0 else None
+                state = datasets[dataset]
+                state["mapping"][field] = column
+                # A column chosen here is usable even if it was detected as
+                # blank earlier; otherwise the correction layer silently
+                # ignores it and the table looks empty.
+                if column is not None:
+                    state.setdefault("empty_columns", set()).discard(column)
+                state["column_fields"] = mapping_to_column_fields(
+                    state["mapping"], dataset, custom_fields[dataset],
                 )
 
             dropdown.on_change = on_map_change
             controls.append(dropdown)
-        return ft.Row(controls, wrap=True, spacing=10)
+        name = "Land Details" if dataset == "land" else "Owner Details"
+        return ft.Column([
+            ft.Row(controls, wrap=True, spacing=10),
+            ft.OutlinedButton(
+                f"Fill missing values / correct rows — {name}",
+                on_click=lambda _: _open_grid_mapping_dialog(dataset),
+            ),
+        ], spacing=6)
+
+    def _grid_summary(dataset: str) -> str:
+        state = datasets[dataset]
+        empty_count = len(state.get("empty_columns", set()))
+        ignored = (
+            f"{empty_count} empty column(s) ignored"
+            if empty_count else "no empty columns"
+        )
+        return (
+            f"{len(state['headers'])} column(s), {len(state['rows'])} row(s); "
+            f"{ignored}."
+        )
+
+    def _effective_dataset(dataset: str) -> dict[str, Any]:
+        """Return a correction-applied copy used by the grid and preview."""
+        state = datasets[dataset]
+        return apply_naqsha_corrections(
+            state["headers"], state["rows"], state["mapping"],
+            dataset=dataset,
+            custom_fields=custom_fields[dataset],
+            manual_values=state.get("manual_values") or {},
+            row_overrides=state.get("row_overrides") or {},
+            row_numbers=state.get("source_rows"),
+            empty_columns=state.get("empty_columns") or set(),
+        )
+
+    def _open_grid_mapping_dialog(dataset: str) -> None:
+        """Show every row with mapping, whole-column fill, and row corrections."""
+        state = datasets[dataset]
+        fields = fields_for_dataset(dataset, custom_fields[dataset])
+        labels = field_labels(dataset, custom_fields[dataset])
+        name = "Land Details" if dataset == "land" else "Owner Details"
+        # Rebuild the column->field view from the authoritative mapping every
+        # time the dialog opens. A stale cached view used to make saved owner
+        # mappings look lost on reopen.
+        state["column_fields"] = mapping_to_column_fields(
+            state["mapping"], dataset, custom_fields[dataset]
+        )
+        state.setdefault("empty_columns", set())
+        state.setdefault("manual_values", {})
+        state.setdefault("row_overrides", {})
+        editing_enabled = bool(state.get("row_editing_enabled", True))
+
+        summary_text = ft.Text(_grid_summary(dataset), size=11, color="#475569")
+        warning_text = ft.Text("", size=11, color="#B45309")
+        correction_summary = ft.Text("", size=11, color="#166534")
+        fill_field = ft.Dropdown(
+            label="Field to fill", width=220, value=fields[0],
+            options=[
+                ft.dropdown.Option(field, labels[field]) for field in fields
+            ],
+        )
+        fill_value = ft.TextField(label="Value for every row", width=260)
+        mapping_dropdowns: dict[int, ft.Dropdown] = {}
+        row_inputs: dict[tuple[int, str], ft.TextField] = {}
+
+        def correction_summary_text() -> str:
+            manual = len(state["manual_values"])
+            rows = sum(len(changes) for changes in state["row_overrides"].values())
+            if not manual and not rows:
+                return "No manual values yet."
+            parts = []
+            if manual:
+                parts.append(f"{manual} whole-column value(s)")
+            if rows:
+                parts.append(f"{rows} row correction(s)")
+            return "Active: " + ", ".join(parts) + "."
+
+        def _editing_checkbox() -> ft.Checkbox:
+            """Explicit toggle so a fill/rebuild never silently loses editing."""
+            checkbox = ft.Checkbox(
+                label=f"Enable editing mode — {name}",
+                value=editing_enabled,
+            )
+
+            def on_toggle(_=None) -> None:
+                nonlocal editing_enabled
+                editing_enabled = bool(checkbox.value)
+                state["row_editing_enabled"] = editing_enabled
+                rebuild_content()
+
+            checkbox.on_change = on_toggle
+            return checkbox
+
+        def on_fill_field_change(_=None) -> None:
+            field = str(fill_field.value or fields[0])
+            fill_value.value = state["manual_values"].get(field, "")
+            page.update()
+
+        fill_field.on_change = on_fill_field_change
+
+        def rebuild_content() -> None:
+            content_column.controls = render_content()
+            correction_summary.value = correction_summary_text()
+            page.update()
+
+        def apply_fill(_=None) -> None:
+            field = str(fill_field.value or fields[0])
+            if field not in fields:
+                warning_text.value = f"Unknown field '{field}'."
+                page.update()
+                return
+            value = str(fill_value.value or "").strip()
+            if value:
+                state["manual_values"][field] = value
+            else:
+                state["manual_values"].pop(field, None)
+            warning_text.value = ""
+            # Rebuild only the dialog. Re-rendering the page's mapping rows
+            # while the dialog is open made its editors appear to vanish.
+            rebuild_content()
+
+        def record_row_change(number: int, field: str,
+                              control: ft.TextField) -> None:
+            try:
+                key = int(number)
+            except (TypeError, ValueError):
+                return
+            state["row_overrides"].setdefault(key, {})[field] = control.value or ""
+            correction_summary.value = correction_summary_text()
+            page.update()
+
+        def clear_corrections(_=None) -> None:
+            state["manual_values"] = {}
+            state["row_overrides"] = {}
+            fill_value.value = ""
+            warning_text.value = ""
+            rebuild_content()
+
+        def apply_mapping_change(index: int, choice: str | None) -> None:
+            # Virtual columns created for missing fields keep their fixed
+            # field; only original sheet columns can be reassigned here.
+            if index >= len(state["headers"]):
+                return
+            current = dict(state["column_fields"])
+            empty_columns = state["empty_columns"]
+            if choice == EMPTY_COLUMN_KEY:
+                current.pop(index, None)
+                empty_columns.add(index)
+            elif not choice or choice == "-1":
+                current.pop(index, None)
+                empty_columns.discard(index)
+            else:
+                for other, field in list(current.items()):
+                    if field == choice and other != index:
+                        current.pop(other)
+                current[index] = choice
+                empty_columns.discard(index)
+            active = {
+                column: field for column, field in current.items()
+                if field != EMPTY_COLUMN_KEY
+            }
+            mapping, warnings = column_fields_to_mapping(
+                active, dataset, custom_fields[dataset]
+            )
+            state["column_fields"] = current
+            state["mapping"] = mapping
+            state["empty_columns"] = empty_columns
+            rebuild_content()
+
+        def render_content() -> list[ft.Control]:
+            effective = _effective_dataset(dataset)
+            virtual_columns = effective["virtual_columns"]
+            field_by_column = mapping_to_column_fields(
+                effective["mapping"], dataset, custom_fields[dataset]
+            )
+            # Keep row editors for any column the user mapped even if the
+            # correction layer had to reindex it; this was most visible in
+            # Dataset B, where it looked like editing was unavailable.
+            for column, field in (state.get("column_fields") or {}).items():
+                field_by_column.setdefault(column, field)
+            mapped_labels = [
+                labels.get(field, field)
+                for field, column in effective["mapping"].items()
+                if column is not None
+            ]
+            mapping_dropdowns.clear()
+            row_inputs.clear()
+
+            summary = _grid_summary(dataset)
+            summary += (
+                " Mapped: " + (", ".join(mapped_labels) if mapped_labels else "none")
+                + "."
+            )
+            if state["manual_values"]:
+                applied = ", ".join(
+                    labels.get(field, field) for field in state["manual_values"]
+                )
+                summary += f" Manual value(s): {applied}."
+            summary_text.value = summary
+            correction_summary.value = correction_summary_text()
+            warning_text.value = " ".join(effective["warnings"])
+
+            border = ft.Border.all(1, "#CBD5E1")
+            mapping_cells = [
+                ft.Container(
+                    ft.Text("Map", size=10, weight=ft.FontWeight.BOLD),
+                    width=_TABLE_ROW_NUMBER_WIDTH, padding=6, bgcolor="#E2E8F0",
+                    border=border,
+                )
+            ]
+            header_cells = [
+                ft.Container(
+                    ft.Text("Row", size=10, weight=ft.FontWeight.BOLD),
+                    width=_TABLE_ROW_NUMBER_WIDTH, padding=6, bgcolor="#E2E8F0",
+                    border=border,
+                )
+            ]
+            for index, header in enumerate(effective["headers"]):
+                options = [ft.dropdown.Option(EMPTY_COLUMN_KEY, "Empty / ignore")]
+                options.extend(
+                    ft.dropdown.Option(field, labels[field]) for field in fields
+                )
+                options.append(ft.dropdown.Option("-1", "Not mapped"))
+                is_virtual = index in virtual_columns
+                value = virtual_columns[index] if is_virtual else (
+                    EMPTY_COLUMN_KEY if index in effective["empty_columns"]
+                    else field_by_column.get(index, "-1")
+                )
+                dropdown = ft.Dropdown(
+                    label=f"Column {index + 1} field",
+                    value=value, options=options, width=_TABLE_CELL_WIDTH,
+                    disabled=is_virtual,
+                )
+                if not is_virtual:
+                    dropdown.on_change = (
+                        lambda _e, index=index, dropdown=dropdown:
+                        apply_mapping_change(index, dropdown.value)
+                    )
+                mapping_dropdowns[index] = dropdown
+                mapping_cells.append(
+                    ft.Container(dropdown, width=_TABLE_CELL_WIDTH, padding=2)
+                )
+                header_text = f"{index + 1}. {header}"
+                if is_virtual:
+                    header_text += " (manual)"
+                header_cells.append(ft.Container(
+                    ft.Text(header_text, size=11, weight=ft.FontWeight.BOLD),
+                    width=_TABLE_CELL_WIDTH, padding=6,
+                    bgcolor=(
+                        "#FEF3C7" if is_virtual else
+                        "#F1F5F9" if index in effective["empty_columns"]
+                        else "#E2E8F0"
+                    ),
+                    border=border,
+                ))
+
+            data_rows: list[ft.Control] = []
+            for offset, row in enumerate(effective["rows"]):
+                number = (
+                    state["source_rows"][offset]
+                    if offset < len(state["source_rows"]) else offset + 2
+                )
+                cells = [ft.Container(
+                    ft.Text(str(number), size=11, color="#64748B"),
+                    width=_TABLE_ROW_NUMBER_WIDTH, padding=6,
+                    bgcolor="#F8FAFC", border=border,
+                )]
+                for index in range(len(effective["headers"])):
+                    value = row[index] if index < len(row) else ""
+                    field = field_by_column.get(index)
+                    background = (
+                        "#FEF3C7" if index in virtual_columns else
+                        "#F1F5F9" if index in effective["empty_columns"]
+                        else ("#FFFFFF" if offset % 2 == 0 else "#F8FAFC")
+                    )
+                    if field and editing_enabled:
+                        cell_control: ft.Control = ft.TextField(
+                            label=f"Row {number} — {labels.get(field, field)}",
+                            value=str(value), width=_TABLE_CELL_WIDTH,
+                        )
+                        row_inputs[(int(number), field)] = cell_control
+                        cell_control.on_change = (
+                            lambda _e, number=number, field=field,
+                            control=cell_control:
+                            record_row_change(number, field, control)
+                        )
+                    else:
+                        # Editing is deliberately opt-in per dataset. Turning
+                        # the checkbox off keeps every mapped value readable
+                        # without exposing editable cells.
+                        cell_control = ft.Text(str(value), size=11)
+                    cells.append(ft.Container(
+                        cell_control, width=_TABLE_CELL_WIDTH, padding=4,
+                        bgcolor=background, border=border,
+                    ))
+                data_rows.append(ft.Row(cells, spacing=0))
+
+            table_width = (
+                _TABLE_ROW_NUMBER_WIDTH
+                + _TABLE_CELL_WIDTH * len(effective["headers"])
+            )
+            grid = ft.Column(
+                controls=[
+                    ft.Row(mapping_cells, spacing=0),
+                    ft.Row(header_cells, spacing=0),
+                    *data_rows,
+                ],
+                width=table_width,
+                height=_TABLE_DIALOG_HEIGHT - 170,
+                spacing=0,
+                scroll=ft.ScrollMode.AUTO,
+            )
+            hint = (
+                "Choose the target field above each column. Fill a field for "
+                "every row when the source has no usable column; edit any "
+                "mapped cell below to correct a single row."
+                if editing_enabled else
+                "Editing is off. Tick 'Enable editing mode' to correct mapped "
+                "cells; whole-column values can still be applied below."
+            )
+            return [
+                _editing_checkbox(),
+                summary_text,
+                ft.Text(hint, size=11, color="#64748B"),
+                ft.Row([
+                    fill_field,
+                    fill_value,
+                    ft.FilledButton(
+                        "Apply to every row", on_click=apply_fill
+                    ),
+                ], wrap=True, spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ft.Text(
+                    "Whole-column values are used only for missing/ignored "
+                    "columns. Individual row edits always take precedence.",
+                    size=11, color="#64748B",
+                ),
+                ft.Row([grid], scroll=ft.ScrollMode.AUTO,
+                       width=_TABLE_DIALOG_WIDTH - 40),
+                warning_text,
+                correction_summary,
+            ]
+
+        content_column = ft.Column(
+            render_content(), width=_TABLE_DIALOG_WIDTH, spacing=8
+        )
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text(f"Full table mapping — {name}"),
+            content=content_column,
+            actions=[
+                text_button("Clear all manual values", on_click=clear_corrections),
+                text_button("Done", on_click=lambda _: (
+                    page.pop_dialog(), refresh_mapping_rows()
+                )),
+            ],
+        ))
+
+    def _render_grid_mapping(dataset: str) -> ft.Control:
+        """Launcher for the full-table dialog; no cramped inline preview."""
+        name = "Land Details" if dataset == "land" else "Owner Details"
+        return ft.Column([
+            ft.Text(
+                "Open the complete table to map columns, fill a missing field "
+                "for every row, or correct a single row. Every row is shown; "
+                "blank columns are detected automatically.",
+                size=11, color="#64748B",
+            ),
+            ft.Row([
+                ft.FilledButton(
+                    f"Open full table mapping — {name}",
+                    on_click=lambda _: _open_grid_mapping_dialog(dataset),
+                ),
+                ft.Text(_grid_summary(dataset), size=11, color="#475569"),
+            ], wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ], spacing=4)
+
+    def _render_mapping(dataset: str) -> ft.Control:
+        if not datasets.get(dataset):
+            name = "Land Details" if dataset == "land" else "Owner Details"
+            return ft.Text(
+                f"Load the {name} data first.", size=11, color="#64748B",
+            )
+        if (mapping_mode.value or "dropdown") == "grid":
+            return _render_grid_mapping(dataset)
+        return _render_dropdown_mapping(dataset)
+
+    def refresh_mapping_rows() -> None:
+        land_mapping_row.controls = [_render_mapping("land")]
+        owner_mapping_row.controls = [_render_mapping("owner")]
+        page.update()
+
+    mapping_mode.on_change = lambda _e: refresh_mapping_rows()
+
+    def _open_custom_fields_dialog() -> None:
+        """Create/remove user fields saved in app settings and row snapshots."""
+        dataset_selector = ft.Dropdown(
+            label="Applies to",
+            value="land",
+            width=220,
+            options=[
+                ft.dropdown.Option("land", "Land Details"),
+                ft.dropdown.Option("owner", "Owner Details"),
+            ],
+        )
+        new_field = ft.TextField(
+            label="New custom field name",
+            hint_text="e.g. Mutation No., Patwar Circle",
+            width=330,
+        )
+        message = ft.Text("", size=11, color="#166534")
+        field_list = ft.Column(spacing=6)
+
+        def render_field_list() -> None:
+            dataset = dataset_selector.value or "land"
+            controls: list[ft.Control] = []
+            for definition in custom_fields[dataset]:
+                controls.append(ft.Row([
+                    ft.Text(
+                        f"{definition['label']}  ({definition['key']})",
+                        size=12, expand=True,
+                    ),
+                    text_button(
+                        "Remove",
+                        on_click=lambda _, key=definition["key"], ds=dataset: (
+                            remove_field(ds, key)
+                        ),
+                    ),
+                ], vertical_alignment=ft.CrossAxisAlignment.CENTER))
+            if not controls:
+                controls.append(ft.Text(
+                    "No custom fields for this dataset yet.",
+                    size=11, color="#64748B",
+                ))
+            field_list.controls = controls
+
+        def add_field(_=None) -> None:
+            dataset = dataset_selector.value or "land"
+            try:
+                created = add_custom_field(dataset, new_field.value or "")
+            except NaqshaError as exc:
+                message.value = str(exc)
+                message.color = "#B91C1C"
+                page.update()
+                return
+            custom_fields[dataset] = get_custom_fields(dataset)
+            for state in datasets.values():
+                if state:
+                    state["mapping"].setdefault(created["key"], None)
+            new_field.value = ""
+            message.value = (
+                f"Added '{created['label']}'. Choose it in either mapping "
+                "method; its values will be saved with the khewat."
+            )
+            message.color = "#166534"
+            render_field_list()
+            refresh_mapping_rows()
+
+        def remove_field(dataset: str, key: str) -> None:
+            try:
+                removed = delete_custom_field(dataset, key)
+            except NaqshaError as exc:
+                message.value = str(exc)
+                message.color = "#B91C1C"
+                page.update()
+                return
+            if not removed:
+                return
+            custom_fields[dataset] = get_custom_fields(dataset)
+            state = datasets.get(dataset) or {}
+            if state:
+                state["mapping"].pop(key, None)
+                state["column_fields"] = {
+                    column: field for column, field in
+                    state["column_fields"].items() if field != key
+                }
+            message.value = (
+                "Field removed from new mapping; saved values stay in "
+                "existing records."
+            )
+            message.color = "#B45309"
+            render_field_list()
+            refresh_mapping_rows()
+
+        def on_dataset_change(_=None) -> None:
+            message.value = ""
+            render_field_list()
+            page.update()
+
+        dataset_selector.on_change = on_dataset_change
+        render_field_list()
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Custom Naqsha fields"),
+            content=ft.Column([
+                ft.Text(
+                    "Add a field when a portal column is missing from the "
+                    "built-in list. Custom fields appear in both mapping "
+                    "methods and are saved with each land/owner row.",
+                    size=12, color="#475569",
+                ),
+                dataset_selector,
+                ft.Row([
+                    new_field,
+                    ft.FilledButton("Add field", on_click=add_field),
+                ], wrap=True, spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ft.Text("Current custom fields", size=12,
+                        weight=ft.FontWeight.W_600),
+                field_list,
+                message,
+            ], width=620, spacing=10, scroll=ft.ScrollMode.AUTO),
+            actions=[text_button("Close", on_click=lambda _: page.pop_dialog())],
+        ))
+
+    def _custom_table_values(
+        dataset: str, rows: list[dict[str, Any]],
+    ) -> tuple[list[str], list[list[str]]]:
+        """Return custom headers and aligned values for preview/view tables."""
+        definitions = custom_fields[dataset]
+        return (
+            [definition["label"] for definition in definitions],
+            [
+                [str((row.get("custom_values") or {}).get(
+                    definition["key"], ""
+                )) for definition in definitions]
+                for row in rows
+            ],
+        )
 
     def load_land_data(_=None):
         try:
-            _load_dataset("land", land_paste.value or "", None, "")
+            _load_dataset("land", land_paste.value or "")
         except NaqshaError as exc:
-            land_load_status.value = str(exc)
+            land_load_status.value = f"NAQ-910 · {exc}"
             land_load_status.color = "#B91C1C"
             page.update()
             return
         except Exception as exc:
-            land_load_status.value = f"Could not read the land data: {exc}"
+            land_load_status.value = (
+                f"NAQ-911 · Could not read the land data: {exc}"
+            )
             land_load_status.color = "#B91C1C"
             page.update()
             return
@@ -232,29 +1130,30 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
 
     def load_land_file(_=None):
         async def run():
-            picked = await _pick_file_bytes("Open the Land Details file")
+            # v0.2.40: picker failures used to escape run_task as a raw
+            # traceback. Report them with a stable reference instead.
+            try:
+                picked = await _pick_file_bytes("Open the Land Details file")
+            except Exception as exc:
+                land_load_status.value = (
+                    f"NAQ-912 · Could not choose the Land Details file: {exc}"
+                )
+                land_load_status.color = "#B91C1C"
+                page.update()
+                return
             if not picked:
                 return
             file_bytes, filename = picked
             try:
-                _load_dataset("land", "", file_bytes, filename)
+                await _offer_sheet_choice("land", file_bytes, filename)
             except NaqshaError as exc:
-                land_load_status.value = str(exc)
+                land_load_status.value = f"NAQ-913 · {exc}"
                 land_load_status.color = "#B91C1C"
             except Exception as exc:
-                land_load_status.value = f"Could not read the land file: {exc}"
-                land_load_status.color = "#B91C1C"
-            else:
-                state = datasets["land"]
-                land_file_text.value = (
-                    f"Land file loaded: {filename} ({len(state['rows'])} rows)"
-                )
                 land_load_status.value = (
-                    f"Land data loaded: {len(state['rows'])} row(s). "
-                    "Check the mapping below."
+                    f"NAQ-914 · Could not read the land file: {exc}"
                 )
-                land_load_status.color = "#166534"
-                land_mapping_row.controls = [_render_mapping("land")]
+                land_load_status.color = "#B91C1C"
             page.update()
 
         if hasattr(page, "run_task"):
@@ -264,14 +1163,16 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
 
     def load_owner_data(_=None):
         try:
-            _load_dataset("owner", owner_paste.value or "", None, "")
+            _load_dataset("owner", owner_paste.value or "")
         except NaqshaError as exc:
-            owner_load_status.value = str(exc)
+            owner_load_status.value = f"NAQ-915 · {exc}"
             owner_load_status.color = "#B91C1C"
             page.update()
             return
         except Exception as exc:
-            owner_load_status.value = f"Could not read the owner data: {exc}"
+            owner_load_status.value = (
+                f"NAQ-916 · Could not read the owner data: {exc}"
+            )
             owner_load_status.color = "#B91C1C"
             page.update()
             return
@@ -290,29 +1191,30 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
 
     def load_owner_file(_=None):
         async def run():
-            picked = await _pick_file_bytes("Open the Owner Details file")
+            # v0.2.40: keep a persistent picker failure inside the task and
+            # show a numbered status rather than leaking a traceback.
+            try:
+                picked = await _pick_file_bytes("Open the Owner Details file")
+            except Exception as exc:
+                owner_load_status.value = (
+                    f"NAQ-917 · Could not choose the Owner Details file: {exc}"
+                )
+                owner_load_status.color = "#B91C1C"
+                page.update()
+                return
             if not picked:
                 return
             file_bytes, filename = picked
             try:
-                _load_dataset("owner", "", file_bytes, filename)
+                await _offer_sheet_choice("owner", file_bytes, filename)
             except NaqshaError as exc:
-                owner_load_status.value = str(exc)
+                owner_load_status.value = f"NAQ-918 · {exc}"
                 owner_load_status.color = "#B91C1C"
             except Exception as exc:
-                owner_load_status.value = f"Could not read the owner file: {exc}"
-                owner_load_status.color = "#B91C1C"
-            else:
-                state = datasets["owner"]
-                owner_file_text.value = (
-                    f"Owner file loaded: {filename} ({len(state['rows'])} rows)"
-                )
                 owner_load_status.value = (
-                    f"Owner data loaded: {len(state['rows'])} row(s). "
-                    "Check the mapping below."
+                    f"NAQ-919 · Could not read the owner file: {exc}"
                 )
-                owner_load_status.color = "#166534"
-                owner_mapping_row.controls = [_render_mapping("owner")]
+                owner_load_status.color = "#B91C1C"
             page.update()
 
         if hasattr(page, "run_task"):
@@ -328,44 +1230,164 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     )
     preview_column = ft.Column(spacing=10)
 
+    def _render_issues(issues: list[dict[str, Any]]) -> ft.Control:
+        """Show issue -> fix guidance; never hide a partial preview."""
+        palette = {
+            "error": ("#B91C1C", "#FEF2F2", "Problem"),
+            "warning": ("#B45309", "#FFFBEB", "Warning"),
+            "info": ("#1D4ED8", "#EFF6FF", "Note"),
+        }
+
+        def issue_text(issue: dict[str, Any]) -> str:
+            _color, _background, label = palette.get(
+                issue.get("severity", "info"), palette["info"]
+            )
+            number = str(issue.get("number") or "")
+            heading = f"{number} · {label}" if number else label
+            return (
+                f"{heading}: {issue.get('message', '')}\n"
+                f"Fix: {issue.get('fix', '')}"
+            )
+
+        if not issues:
+            return ft.Container(
+                ft.Text(
+                    "No preview issues found. Review the totals before saving.",
+                    size=11, color="#166534", selectable=True,
+                ),
+                padding=8, bgcolor="#F0FDF4",
+                border=ft.Border.all(1, "#BBF7D0"), border_radius=6,
+            )
+        controls: list[ft.Control] = [
+            ft.Row([
+                ft.Text("Preview issues and fixes", size=12,
+                        weight=ft.FontWeight.BOLD, color="#1E293B"),
+                text_button(
+                    "Copy all issues",
+                    on_click=lambda _: _copy_text(
+                        "\n\n".join(issue_text(issue) for issue in issues),
+                        "All issues", status,
+                    ),
+                ),
+            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ]
+        for issue in issues:
+            color, background, label = palette.get(
+                issue.get("severity", "info"), palette["info"]
+            )
+            number = str(issue.get("number") or "")
+            heading = f"{number} · {label}" if number else label
+            controls.append(ft.Container(
+                ft.Column([
+                    ft.Text(
+                        f"{heading}: {issue.get('message', '')}",
+                        size=11, weight=ft.FontWeight.BOLD, color=color,
+                        selectable=True,
+                    ),
+                    ft.Text(
+                        f"Fix: {issue.get('fix', '')}",
+                        size=11, color="#475569", selectable=True,
+                    ),
+                    text_button(
+                        "Copy this issue",
+                        on_click=lambda _, issue=issue: _copy_text(
+                            issue_text(issue), f"issue {number}", status
+                        ),
+                    ),
+                ], spacing=2),
+                padding=8, bgcolor=background,
+                border=ft.Border.all(1, color), border_radius=6,
+            ))
+        return ft.Column(controls, spacing=6)
+
     def build_preview(_=None):
         nonlocal preview_groups
+        # Clear the previous preview first: a failed re-build must never leave
+        # an old table that looks like the result of the latest mapping.
+        preview_groups = []
+        preview_column.controls = [
+            ft.Text("Building preview…", size=12, color="#64748B")
+        ]
+        save_section.visible = False
         if not datasets["land"]:
             status.value = "Load the Land Details (Dataset A) first."
+            preview_column.controls = [_render_issues(number_preview_issues([{
+                "number": "NAQ-001",
+                "severity": "error",
+                "message": "Land Details have not been loaded.",
+                "fix": "Paste or load Dataset A, confirm its sheet, then "
+                       "build the preview again.",
+            }]))]
             page.update()
             return
+        correction_warnings: list[str] = []
+        effective_owner_mapping: dict[str, int | None] | None = None
+        effective_owner_rows: list[list[Any]] = []
         try:
+            effective_land = _effective_dataset("land")
+            correction_warnings.extend(effective_land["warnings"])
             land_rows = build_land_rows(
-                datasets["land"]["headers"], datasets["land"]["rows"],
-                datasets["land"]["mapping"],
+                effective_land["headers"], effective_land["rows"],
+                effective_land["mapping"],
             )
             owner_rows: list[dict[str, Any]] = []
             if datasets["owner"]:
+                effective_owner = _effective_dataset("owner")
+                effective_owner_mapping = effective_owner["mapping"]
+                effective_owner_rows = effective_owner["rows"]
+                correction_warnings.extend(effective_owner["warnings"])
                 owner_rows = build_owner_rows(
-                    datasets["owner"]["headers"], datasets["owner"]["rows"],
-                    datasets["owner"]["mapping"],
+                    effective_owner["headers"], effective_owner["rows"],
+                    effective_owner["mapping"],
                 )
             preview_groups = build_naqsha_preview(
                 land_rows, owner_rows,
                 unmatched_owner_khewat=unmatched_khewat_field.value or "",
             )
+            issues = diagnose_naqsha_preview(
+                land_rows, owner_rows, preview_groups,
+                owner_dataset_loaded=bool(datasets["owner"]),
+                owner_mapping=effective_owner_mapping,
+                unmatched_owner_khewat=unmatched_khewat_field.value or "",
+                owner_source_rows=effective_owner_rows,
+            )
         except NaqshaError as exc:
             status.value = str(exc)
+            preview_column.controls = [_render_issues(number_preview_issues([{
+                "number": "NAQ-900",
+                "severity": "error", "message": str(exc),
+                "fix": "Check the mapping and any filled values, then build "
+                       "the preview again.",
+            }]))]
             page.update()
             return
         except Exception as exc:
             status.value = f"Preview failed: {exc}"
+            preview_column.controls = [_render_issues(number_preview_issues([{
+                "number": "NAQ-901",
+                "severity": "error", "message": f"Preview failed: {exc}",
+                "fix": "Check the loaded data and mapping, then build the "
+                       "preview again.",
+            }]))]
             page.update()
             return
-        preview_column.controls = [_render_group(group) for group in preview_groups]
+        preview_column.controls = [
+            _render_issues(issues),
+            *[_render_group(group, issues) for group in preview_groups],
+        ]
         save_section.visible = True
         status.value = (
-            f"Preview ready: {len(preview_groups)} khewat(s). Review the "
-            "checkage below, then save under a location."
+            f"Preview ready: {len(preview_groups)} khewat(s), "
+            f"{len(issues)} issue(s). Review the tables and checkage below, "
+            "then save under a location."
         )
+        if correction_warnings:
+            status.value += " Corrections: " + " ".join(correction_warnings)
         page.update()
 
-    def _render_group(group: dict[str, Any]) -> ft.Control:
+    def _render_group(
+        group: dict[str, Any], issues: list[dict[str, Any]] | None = None,
+    ) -> ft.Control:
         checkage_color = {
             "valid": "#166534", "mismatch": "#B91C1C",
         }.get(group["checkage_status"], "#B45309")
@@ -374,19 +1396,28 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             if group["checkage_ratio"]
             else f"Checkage: {group['checkage_status']}"
         )
+        land_custom_headers, land_custom_cells = _custom_table_values(
+            "land", group["land_rows"]
+        )
         land_table = _data_table(
-            ["Khewat", "Khatoni", "Square", "Killa", "Qism Arazi", "Area"],
+            ["Khewat", "Khatoni", "Square", "Killa", "Qism Arazi", "Area"]
+            + land_custom_headers + ["Status"],
             [[row["khewat_no"], row["khatoni_no"], row["square_no"],
               row["killa_no"], row["land_type"], row["area_text"]]
-             for row in group["land_rows"]],
+             + cells + [_row_status(row, "land", issues)]
+             for row, cells in zip(group["land_rows"], land_custom_cells)],
+        )
+        owner_custom_headers, owner_custom_cells = _custom_table_values(
+            "owner", group["owner_rows"]
         )
         owner_table = _data_table(
             ["Owner", "Relation", "Parent", "Qaum", "Hissa", "Raqba",
-             "Corrected share"],
+             "Corrected share"] + owner_custom_headers + ["Status"],
             [[row["owner_name"] or row["owner_name_raw"], row["relation"],
               row["parent_name"], row["caste"], row["share_text"],
               row["area_text"], row["share_text_corrected"] or "—"]
-             for row in group["owner_rows"]],
+             + cells + [_row_status(row, "owner", issues)]
+             for row, cells in zip(group["owner_rows"], owner_custom_cells)],
         ) if group["owner_rows"] else ft.Text(
             "No owner rows were loaded for this khewat.", size=12,
             color="#64748B",
@@ -417,9 +1448,14 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     [ft.Text(problem, size=11, color="#B91C1C")
                      for problem in group["problems"]], spacing=2,
                 )] if group["problems"] else []),
+                ft.Text("Land Details (Dataset A)", size=12,
+                        weight=ft.FontWeight.BOLD, color="#1E293B"),
                 land_table,
-                ft.Text("Owners (Hissa corrected from the areas)",
-                        size=12, weight=ft.FontWeight.W_500),
+                # A real gap/divider stops the two source tables from looking
+                # like one continuous sheet in the preview.
+                ft.Divider(height=18, color="#CBD5E1", thickness=1),
+                ft.Text("Owner Details (Dataset B)", size=12,
+                        weight=ft.FontWeight.BOLD, color="#1E293B"),
                 owner_table,
             ], spacing=6),
             padding=10,
@@ -598,19 +1634,29 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     size=12, weight=ft.FontWeight.BOLD, color=checkage_color,
                 ),
                 _data_table(
-                    ["Khewat", "Khatoni", "Square", "Killa", "Qism", "Area"],
+                    ["Khewat", "Khatoni", "Square", "Killa", "Qism", "Area"]
+                    + _custom_table_values("land", record["land_rows"])[0],
                     [[row["khewat_no"], row["khatoni_no"], row["square_no"],
                       row["killa_no"], row["land_type"], row["area_text"]]
-                     for row in record["land_rows"]],
+                     + cells
+                     for row, cells in zip(
+                         record["land_rows"],
+                         _custom_table_values("land", record["land_rows"])[1],
+                     )],
                 ),
                 _data_table(
                     ["Owner", "Relation", "Parent", "Qaum", "Hissa",
-                     "Raqba", "Corrected share"],
+                     "Raqba", "Corrected share"]
+                    + _custom_table_values("owner", record["owner_rows"])[0],
                     [[row["owner_name_raw"] or row["owner_name"],
                       row["relation"], row["parent_name"], row["caste"],
                       row["share_text"], row["area_text"],
                       row["share_text_corrected"] or "—"]
-                     for row in record["owner_rows"]],
+                     + cells
+                     for row, cells in zip(
+                         record["owner_rows"],
+                         _custom_table_values("owner", record["owner_rows"])[1],
+                     )],
                 ),
             ], spacing=8, scroll=ft.ScrollMode.AUTO),
             actions=[ft.TextButton("Close",
@@ -656,10 +1702,26 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             "Dataset A (Land Details) and Dataset B (Owner Details) can be "
             "pasted straight from the Punjab Zameen portal or read from "
             ".xlsx / .xls / .ods / .csv files. Columns are detected "
-            "automatically; correct any wrong assignment below. Extra "
-            "portal columns are ignored.",
+            "automatically; correct any wrong assignment below. Missing "
+            "fields (for example Khewat No.) can be filled for every row or "
+            "corrected row by row in the full-table dialog. Extra portal "
+            "columns are ignored.",
             size=12, color="#64748B",
         ),
+        ft.Row([
+            mapping_mode,
+            ft.OutlinedButton(
+                "Add / manage custom fields…",
+                on_click=lambda _: _open_custom_fields_dialog(),
+            ),
+            ft.Text(
+                "Choose dropdowns (one field at a time) or a spreadsheet-style "
+                "grid (one field per column). Add a custom field when a "
+                "needed portal column is missing.",
+                size=11, color="#64748B",
+            ),
+        ], wrap=True, spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Text("Dataset A — Land Details", size=13,
                 weight=ft.FontWeight.W_600),
         land_paste,
@@ -668,7 +1730,15 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ft.OutlinedButton("Load land file…", on_click=load_land_file),
             land_file_text,
         ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        land_load_status,
+        ft.Row([
+            land_load_status,
+            text_button(
+                "Copy land status",
+                on_click=lambda _: _copy_status(
+                    land_load_status, "land status", status
+                ),
+            ),
+        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Container(land_mapping_row),
         ft.Divider(height=8),
         ft.Text("Dataset B — Owner Details", size=13,
@@ -679,7 +1749,15 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ft.OutlinedButton("Load owner file…", on_click=load_owner_file),
             owner_file_text,
         ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        owner_load_status,
+        ft.Row([
+            owner_load_status,
+            text_button(
+                "Copy owner status",
+                on_click=lambda _: _copy_status(
+                    owner_load_status, "owner status", status
+                ),
+            ),
+        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Container(owner_mapping_row),
         unmatched_khewat_field,
         ft.Row([ft.FilledButton("Build preview & checkage",

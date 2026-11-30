@@ -178,6 +178,7 @@ def initialize_database() -> None:
         migrate_client_columns()
         migrate_valuation_columns()
         migrate_tax_rule_columns()
+        migrate_naqsha_custom_columns()
         migrate_khewat_schema()
 
 
@@ -518,6 +519,40 @@ def migrate_tax_rule_columns(database_engine=None) -> None:
                 connection.execute(text(
                     f'ALTER TABLE tax_fee_rules ADD COLUMN "{name}" {sql_type}'
                 ))
+
+
+def migrate_naqsha_custom_columns(database_engine=None) -> None:
+    """Add custom-value JSON columns to older Naqsha row tables.
+
+    Custom mapping fields are definitions in ``app_settings``; their values
+    are snapshots on each saved land/owner row. SQLite ``create_all()`` cannot
+    add these columns to an existing database, so startup inspects the two
+    tables and performs a single additive ``ALTER TABLE`` only when needed.
+    A ``'{}'`` default keeps every pre-existing row valid and empty.
+    """
+    database_engine = database_engine or engine
+    additions = {
+        "naqsha_land_rows": {
+            "custom_values_json": "TEXT NOT NULL DEFAULT '{}'",
+        },
+        "naqsha_owner_rows": {
+            "custom_values_json": "TEXT NOT NULL DEFAULT '{}'",
+        },
+    }
+    with database_engine.begin() as connection:
+        inspector = inspect(connection)
+        tables = set(inspector.get_table_names())
+        for table, columns in additions.items():
+            if table not in tables:
+                continue
+            present = {
+                column["name"] for column in inspector.get_columns(table)
+            }
+            for name, sql_definition in columns.items():
+                if name not in present:
+                    connection.execute(text(
+                        f'ALTER TABLE {table} ADD COLUMN "{name}" {sql_definition}'
+                    ))
 
 
 def migrate_client_columns() -> None:

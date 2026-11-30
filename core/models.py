@@ -996,6 +996,11 @@ class NaqshaLandRow(Base):
     # Normalized area in exact decimal marla (smallest shared unit for the
     # checkage and share math; the raw text stays untouched above).
     area_marla: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 4))
+    # User-defined Naqsha mapping fields are snapshots too: each key/value is
+    # stored as JSON so later custom-field edits never rewrite saved rows.
+    custom_values_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}", nullable=False
+    )
 
     record: Mapped["NaqshaRecord"] = relationship(back_populates="land_rows")
 
@@ -1030,5 +1035,10 @@ class NaqshaOwnerRow(Base):
     share_numerator: Mapped[Optional[int]] = mapped_column(Integer)
     share_denominator: Mapped[Optional[int]] = mapped_column(Integer)
     share_text_corrected: Mapped[str] = mapped_column(String(60), default="", server_default="", nullable=False)
+    # Mirrors NaqshaLandRow.custom_values_json; owner custom fields are saved
+    # beside the built-in Hissa/Area snapshot values.
+    custom_values_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}", nullable=False
+    )
 
     record: Mapped["NaqshaRecord"] = relationship(back_populates="owner_rows")

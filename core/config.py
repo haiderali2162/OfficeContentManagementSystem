@@ -25,6 +25,25 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # Version history: v0.2.30 (app-wide setup warnings) -> v0.2.31
 # (configurable FBR Clients copy fields + setup warning details) -> v0.2.32
 # (per-client ATL surcharge PSIDs, optional challans, and archive/expiry) ->
-# v0.2.33 (optional CNIC dashes on manual entry and per-card copy).
+# v0.2.33 (optional CNIC dashes on manual entry and per-card copy) -> v0.2.34
+# (Naqsha spreadsheet sheet picker and dropdown/full-table column mapping) ->
+# v0.2.35 (user-created Naqsha mapping fields saved with land/owner rows) ->
+# v0.2.36 (manual whole-column values and per-row corrections for missing or
+# wrong Naqsha details) -> v0.2.37 (Naqsha preview refresh, separated/bold
+# land and owner tables, visible row status, and actionable issue/fix guidance)
+# -> v0.2.38 (owner mapping/row-editor persistence and blank-owner diagnostics)
+# -> v0.2.39 (editing-mode checkboxes for both datasets, safer blank-row
+# diagnostics, and numbered preview issues) -> v0.2.40 (narrow retry for the
+# transient CPython signal-race OSError during file picking/workbook reading,
+# plus numbered, readable load-error statuses) -> v0.2.41 (guard signal.signal
+# at startup so the race is retried at its source, and one-click copy for
+# numbered Naqsha issues/load errors) -> v0.2.42 (worker-thread workbook scan
+# and exact unraisable filter for the CPython signal-race message) -> v0.2.43
+# (236C/236K schedule-choice control, rural FBR support, and DC fallback when
+# no FBR schedule resolves) -> v0.2.44 (Naqsha worksheet dialog shows after a
+# header-only scan; full rows are read only for the confirmed sheet) -> v0.2.45
+# (large confirmed-sheet reads report row progress and use a faster empty-column
+# scan) -> v0.2.46 (Naqsha XLSX reads stop at the last real data row instead of
+# walking Excel's format-only maximum row, with the skipped tail reported).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.33"
+APP_VERSION = "0.2.46"

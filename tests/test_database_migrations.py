@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from core.database import (
     migrate_khewat_schema,
+    migrate_naqsha_custom_columns,
     migrate_tax_rule_columns,
     migrate_valuation_columns,
 )
@@ -58,6 +59,79 @@ def test_tax_rule_migration_is_a_noop_on_current_tables(tmp_path):
         migrate_tax_rule_columns(engine)
         columns = {item["name"] for item in inspect(engine).get_columns("tax_fee_rules")}
         assert "percentage_threshold" in columns
+    finally:
+        engine.dispose()
+
+
+def test_legacy_naqsha_rows_get_custom_value_column_additively(tmp_path):
+    """Old land/owner rows gain empty JSON snapshots without data loss."""
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'legacy_naqsha.sqlite3').as_posix()}"
+    )
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                CREATE TABLE naqsha_land_rows (
+                    id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL,
+                    area_text VARCHAR(60) NOT NULL DEFAULT ''
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE naqsha_owner_rows (
+                    id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL,
+                    share_text VARCHAR(60) NOT NULL DEFAULT ''
+                )
+            """)
+            connection.exec_driver_sql(
+                "INSERT INTO naqsha_land_rows (id, record_id, area_text) "
+                "VALUES (7, 1, '2-0-0')"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO naqsha_owner_rows (id, record_id, share_text) "
+                "VALUES (9, 1, '1/4')"
+            )
+
+        migrate_naqsha_custom_columns(engine)
+        migrate_naqsha_custom_columns(engine)  # startup runs it every launch
+
+        for table in ("naqsha_land_rows", "naqsha_owner_rows"):
+            columns = {
+                item["name"] for item in inspect(engine).get_columns(table)
+            }
+            assert "custom_values_json" in columns
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql(
+                "SELECT area_text, custom_values_json FROM naqsha_land_rows WHERE id=7"
+            ).first() == ("2-0-0", "{}")
+            assert connection.exec_driver_sql(
+                "SELECT share_text, custom_values_json FROM naqsha_owner_rows WHERE id=9"
+            ).first() == ("1/4", "{}")
+    finally:
+        engine.dispose()
+
+
+def test_naqsha_custom_column_migration_is_a_noop_on_current_tables(tmp_path):
+    from core.database import Base
+    from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord  # noqa: F401
+
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'current_naqsha.sqlite3').as_posix()}"
+    )
+    try:
+        Base.metadata.create_all(
+            engine,
+            tables=[
+                NaqshaRecord.__table__,
+                NaqshaLandRow.__table__,
+                NaqshaOwnerRow.__table__,
+            ],
+        )
+        migrate_naqsha_custom_columns(engine)
+        columns = {
+            item["name"]
+            for item in inspect(engine).get_columns("naqsha_land_rows")
+        }
+        assert list(columns).count("custom_values_json") == 1
     finally:
         engine.dispose()
 

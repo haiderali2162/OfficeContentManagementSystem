@@ -20,12 +20,30 @@ total (Hissa correction), because portal share values are often corrupted.
 Areas are normalized to exact decimal marla through the existing area
 engine (``core.area_engine.parse_area_expression``), so K-M-F, "10k5m",
 "5m", "100f", and plain kanal numbers are all accepted.
+
+v0.2.34 (NAQ-1) adds sheet suggestions for multi-sheet workbooks and helper
+functions for the page's dropdown/full-table column mapping choice. Suggestions
+are only a starting point; the user always confirms the worksheet and mapping.
+Completely blank source columns are detected so the table mapper can ignore
+them or let the user assign a field later. v0.2.35 adds user-created custom
+mapping fields: their definitions live in the additive ``app_settings`` JSON
+table, while each row's custom values are saved as JSON on that row so old
+records are never rewritten. v0.2.36 adds whole-column manual values and
+per-row corrections for fields missing or wrong in the source file; they are
+applied before row building so preview, checkage, and saving all use them.
+v0.2.37 adds actionable preview diagnostics and keeps the owner table visible
+with its row errors instead of leaving a stale preview on screen. v0.2.38 also
+reports owner rows whose mapped cells are all blank, so an empty Dataset B is
+never mistaken for a successful preview. v0.2.39 gives every advisory issue a
+unique reference number and only reports blank Dataset B rows when the mapped
+source columns themselves have no data.
 """
 
 from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
@@ -38,6 +56,7 @@ from core.area_engine import AreaError, AreaSettings, parse_area_expression
 from core.database import SessionLocal
 from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord
 from core.search import like_pattern
+from services.settings_service import get_setting, set_setting
 
 # Hierarchy fields saved on every record (order matters for display).
 LOCATION_FIELDS = ("district", "tehsil", "qanoongoi", "mauza", "province")
@@ -188,6 +207,417 @@ def suggest_column_mapping(
     return mapping
 
 
+# v0.2.34 (NAQ-1): workbook sheet choice and full-table mapping conversion.
+# These helpers are deliberately pure so the UI can offer a suggestion without
+# silently choosing a sheet or changing a saved import.
+EMPTY_COLUMN_KEY = "__empty__"
+
+# v0.2.35: user-created mapping fields. Definitions are global per dataset in
+# the existing app_settings JSON table; values are snapshots on saved rows.
+NAQSHA_CUSTOM_FIELDS_KEY = "naqsha.custom_fields"
+CUSTOM_FIELD_PREFIX = "custom_"
+_CUSTOM_DATASETS = ("land", "owner")
+_MAX_CUSTOM_LABEL_LENGTH = 80
+_MAX_CUSTOM_FIELDS_PER_DATASET = 50
+
+_SHEET_NAME_KEYWORDS = {
+    "land": ("khasran", "khasra", "land", "arazi", "raqba", "murabba"),
+    "owner": ("owner", "malkan", "malik", "hissa"),
+}
+
+
+def sheet_mapping_score(sheet: dict[str, Any], dataset: str) -> int:
+    """Score how strongly one worksheet matches a Naqsha dataset.
+
+    Required-header matches are the main signal; a suggestive worksheet name
+    is only a tie-breaker. This is advisory — the page still asks the user to
+    confirm the selected sheet before loading any rows.
+    """
+    mapping = suggest_column_mapping(sheet.get("headers", []), dataset)
+    score = sum(1 for index in mapping.values() if index is not None)
+    name = str(sheet.get("name", "")).strip().casefold()
+    if any(word in name for word in _SHEET_NAME_KEYWORDS.get(dataset, ())):
+        score += 1
+    return score
+
+
+def suggest_sheet_index(sheets: Iterable[dict[str, Any]], dataset: str) -> int:
+    """Return the zero-based index of the most likely worksheet.
+
+    An empty input returns 0 so callers can raise their own clear error. On a
+    tie the first worksheet wins; nothing is mutated here.
+    """
+    materialized = list(sheets)
+    if not materialized:
+        return 0
+    scores = [sheet_mapping_score(sheet, dataset) for sheet in materialized]
+    return max(range(len(scores)), key=lambda index: scores[index])
+
+
+def _builtin_fields_and_labels(dataset: str) -> tuple[tuple[str, ...], dict[str, str]]:
+    if dataset == "land":
+        return LAND_FIELDS, dict(LAND_FIELD_LABELS)
+    if dataset == "owner":
+        return OWNER_FIELDS, dict(OWNER_FIELD_LABELS)
+    raise NaqshaError(f"Unknown Naqsha dataset '{dataset}'.")
+
+
+def _normalize_custom_definitions(values: Any) -> dict[str, list[dict[str, str]]]:
+    """Sanitize stored/UI custom-field definitions without inventing keys."""
+    result: dict[str, list[dict[str, str]]] = {
+        dataset: [] for dataset in _CUSTOM_DATASETS
+    }
+    if not isinstance(values, dict):
+        return result
+    for dataset in _CUSTOM_DATASETS:
+        raw_fields = values.get(dataset, [])
+        if isinstance(raw_fields, (str, bytes)) or not isinstance(
+            raw_fields, (list, tuple)
+        ):
+            continue
+        builtin_labels = {
+            label.casefold()
+            for label in _builtin_fields_and_labels(dataset)[1].values()
+        }
+        seen_keys: set[str] = set()
+        seen_labels: set[str] = set()
+        for item in raw_fields:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("key") or "").strip()
+            label = str(item.get("label") or "").strip()[:_MAX_CUSTOM_LABEL_LENGTH]
+            if not key.startswith(CUSTOM_FIELD_PREFIX) or not label:
+                continue
+            folded = label.casefold()
+            if key in seen_keys or folded in seen_labels or folded in builtin_labels:
+                continue
+            seen_keys.add(key)
+            seen_labels.add(folded)
+            result[dataset].append({"key": key, "label": label})
+    return result
+
+
+def _custom_definitions() -> dict[str, list[dict[str, str]]]:
+    """Read custom-field definitions defensively from app settings."""
+    return _normalize_custom_definitions(
+        get_setting(NAQSHA_CUSTOM_FIELDS_KEY, {})
+    )
+
+
+def _coerce_custom_fields(
+    dataset: str, custom_fields: Any,
+) -> list[dict[str, str]]:
+    """Accept explicit UI definitions, or read them from settings when absent."""
+    if custom_fields is None:
+        return get_custom_fields(dataset)
+    if isinstance(custom_fields, (str, bytes)) or not isinstance(
+        custom_fields, (list, tuple)
+    ):
+        return []
+    return _normalize_custom_definitions({dataset: list(custom_fields)})[dataset]
+
+
+def get_custom_fields(dataset: str) -> list[dict[str, str]]:
+    """Return the saved custom fields for one dataset (``land``/``owner``)."""
+    if dataset not in _CUSTOM_DATASETS:
+        raise NaqshaError(f"Unknown Naqsha dataset '{dataset}'.")
+    return [dict(item) for item in _custom_definitions()[dataset]]
+
+
+def add_custom_field(dataset: str, label: Any) -> dict[str, str]:
+    """Create and persist one custom field; never duplicate a built-in name."""
+    if dataset not in _CUSTOM_DATASETS:
+        raise NaqshaError(f"Unknown Naqsha dataset '{dataset}'.")
+    clean = re.sub(r"\s+", " ", str(label or "")).strip()[:_MAX_CUSTOM_LABEL_LENGTH]
+    if not clean:
+        raise NaqshaError("Enter a name for the custom field.")
+    definitions = _custom_definitions()
+    builtin_labels = {
+        value.casefold()
+        for value in _builtin_fields_and_labels(dataset)[1].values()
+    }
+    existing_labels = {
+        item["label"].casefold() for item in definitions[dataset]
+    }
+    if clean.casefold() in builtin_labels | existing_labels:
+        raise NaqshaError(
+            f"A field named '{clean}' already exists in this dataset."
+        )
+    if len(definitions[dataset]) >= _MAX_CUSTOM_FIELDS_PER_DATASET:
+        raise NaqshaError(
+            f"Only {_MAX_CUSTOM_FIELDS_PER_DATASET} custom fields are allowed "
+            "per dataset."
+        )
+    used_keys = {item["key"] for item in definitions[dataset]}
+    number = 1
+    while (key := f"{CUSTOM_FIELD_PREFIX}{dataset}_{number}") in used_keys:
+        number += 1
+    created = {"key": key, "label": clean}
+    definitions[dataset].append(created)
+    try:
+        set_setting(NAQSHA_CUSTOM_FIELDS_KEY, definitions)
+    except Exception as exc:
+        raise NaqshaError(f"Could not save the custom field: {exc}") from exc
+    return dict(created)
+
+
+def delete_custom_field(dataset: str, key: str) -> bool:
+    """Remove a custom-field definition; saved row values stay untouched."""
+    if dataset not in _CUSTOM_DATASETS:
+        raise NaqshaError(f"Unknown Naqsha dataset '{dataset}'.")
+    definitions = _custom_definitions()
+    remaining = [
+        item for item in definitions[dataset]
+        if item["key"] != str(key or "").strip()
+    ]
+    if len(remaining) == len(definitions[dataset]):
+        return False
+    definitions[dataset] = remaining
+    try:
+        set_setting(NAQSHA_CUSTOM_FIELDS_KEY, definitions)
+    except Exception as exc:
+        raise NaqshaError(f"Could not remove the custom field: {exc}") from exc
+    return True
+
+
+def fields_for_dataset(
+    dataset: str, custom_fields: Any = None,
+) -> tuple[str, ...]:
+    """Built-in fields followed by saved custom field keys, in display order."""
+    builtin, _labels = _builtin_fields_and_labels(dataset)
+    return tuple(builtin) + tuple(
+        item["key"] for item in _coerce_custom_fields(dataset, custom_fields)
+    )
+
+
+def field_labels(
+    dataset: str, custom_fields: Any = None,
+) -> dict[str, str]:
+    """Labels for built-in and custom fields, used by mapping dropdowns."""
+    _fields, labels = _builtin_fields_and_labels(dataset)
+    for item in _coerce_custom_fields(dataset, custom_fields):
+        labels[item["key"]] = item["label"]
+    return labels
+
+
+def mapping_to_column_fields(
+    mapping: dict[str, int | None], dataset: str, custom_fields: Any = None,
+) -> dict[int, str]:
+    """Invert ``field -> column`` into ``column -> field`` for grid editing."""
+    fields = fields_for_dataset(dataset, custom_fields)
+    return {
+        column: field for field in fields
+        if (column := mapping.get(field)) is not None and column >= 0
+    }
+
+
+def find_empty_columns(
+    headers: Iterable[Any], rows: Iterable[Iterable[Any]],
+) -> set[int]:
+    """Return zero-based columns whose data cells are all blank.
+
+    Header text is used only to size the table: a named column with no data is
+    still empty, while a blank header over populated cells is not. This lets
+    the full-table mapper ignore placeholder/export columns automatically
+    without discarding the user's ability to assign them later.
+    """
+    header_list = list(headers)
+    column_count = len(header_list)
+    has_value = [False] * column_count
+    for row in rows:
+        if len(row) > column_count:
+            column_count = len(row)
+            has_value.extend([False] * (column_count - len(has_value)))
+        for index, value in enumerate(row):
+            if not has_value[index] and str(value).strip():
+                has_value[index] = True
+    return {
+        index for index, found in enumerate(has_value) if not found
+    }
+
+
+def column_fields_to_mapping(
+    column_fields: dict[int, str | None], dataset: str,
+    custom_fields: Any = None,
+) -> tuple[dict[str, int | None], list[str]]:
+    """Convert grid ``column -> field`` choices back to the row-builder mapping.
+
+    Invalid fields, negative columns, and duplicate field assignments are
+    ignored and returned as warnings; custom fields are validated against the
+    saved definitions so stale keys cannot silently create new columns.
+    """
+    fields = fields_for_dataset(dataset, custom_fields)
+    labels = field_labels(dataset, custom_fields)
+    mapping: dict[str, int | None] = {field: None for field in fields}
+    warnings: list[str] = []
+    claimed_fields: dict[str, int] = {}
+    claimed_columns: dict[int, str] = {}
+    for column in sorted(column_fields):
+        field = column_fields[column]
+        if not field or field == EMPTY_COLUMN_KEY:
+            continue
+        if not isinstance(column, int) or column < 0:
+            warnings.append(f"Ignored an invalid column for {labels.get(field, field)}.")
+            continue
+        if field not in fields:
+            warnings.append(f"Ignored unknown field '{field}' in column {column + 1}.")
+            continue
+        if field in claimed_fields:
+            warnings.append(
+                f"{labels[field]} is already assigned to column "
+                f"{claimed_fields[field] + 1}; column {column + 1} was ignored."
+            )
+            continue
+        if column in claimed_columns:
+            warnings.append(
+                f"Column {column + 1} is already assigned to "
+                f"{labels[claimed_columns[column]]}; {labels[field]} was ignored."
+            )
+            continue
+        mapping[field] = column
+        claimed_fields[field] = column
+        claimed_columns[column] = field
+    return mapping, warnings
+
+
+def apply_naqsha_corrections(
+    headers: list[Any],
+    rows: list[list[Any]],
+    mapping: dict[str, int | None],
+    *,
+    dataset: str,
+    custom_fields: Any = None,
+    manual_values: dict[str, Any] | None = None,
+    row_overrides: dict[int | str, dict[str, Any]] | None = None,
+    row_numbers: Iterable[Any] | None = None,
+    empty_columns: set[int] | None = None,
+) -> dict[str, Any]:
+    """Apply whole-column and per-row manual values without mutating inputs.
+
+    A whole-column value is used only when the field has no usable source
+    column (unmapped, out of range, or marked empty). It is appended as a
+    virtual column, or written into a column the user explicitly marked
+    empty. A row override is applied afterwards and always wins for that
+    row, including on virtual columns. Blank row values clear the cell;
+    blank whole-column values are ignored so an empty box cannot erase
+    source data.
+
+    The returned mapping/headers/rows feed the existing row builders, so
+    grouping, area parsing, custom snapshots, and saving need no separate
+    correction path.
+    """
+    fields = fields_for_dataset(dataset, custom_fields)
+    labels = field_labels(dataset, custom_fields)
+    effective_headers = [str(header or "") for header in headers]
+    effective_rows = [
+        [str(cell or "") if cell is not None else "" for cell in row]
+        for row in rows
+    ]
+    effective_mapping = {field: mapping.get(field) for field in fields}
+    effective_empty = set(empty_columns or ())
+    warnings: list[str] = []
+    virtual_columns: dict[int, str] = {}
+    next_virtual = len(effective_headers)
+
+    def usable_column(field: str, *, allow_virtual: bool = True) -> int | None:
+        column = effective_mapping.get(field)
+        if column is None or column < 0 or column >= len(effective_headers):
+            return None
+        if column in effective_empty:
+            return None
+        if not allow_virtual and column in virtual_columns:
+            return None
+        return column
+
+    def ensure_virtual_column(field: str) -> int:
+        nonlocal next_virtual
+        column = next_virtual
+        next_virtual += 1
+        effective_headers.append(labels.get(field, field))
+        for row in effective_rows:
+            row.append("")
+        effective_mapping[field] = column
+        virtual_columns[column] = field
+        return column
+
+    def column_for_correction(field: str) -> int:
+        column = usable_column(field)
+        if column is not None:
+            return column
+        current = effective_mapping.get(field)
+        if current is not None and 0 <= current < len(effective_headers):
+            # The user marked this column empty/ignored; reuse it rather than
+            # adding a second column for the same field.
+            effective_empty.discard(current)
+            effective_headers[current] = labels.get(field, field)
+            return current
+        return ensure_virtual_column(field)
+
+    for field, raw_value in (manual_values or {}).items():
+        if field not in fields:
+            warnings.append(f"Ignored manual value for unknown field '{field}'.")
+            continue
+        value = _clean_cell(raw_value)
+        if not value:
+            continue
+        if usable_column(field, allow_virtual=False) is not None:
+            # A populated source column wins; use a row override to change it.
+            # Virtual columns created by earlier row edits are not a source
+            # column, so a whole-column value may still fill them.
+            continue
+        column = column_for_correction(field)
+        for row in effective_rows:
+            while len(row) <= column:
+                row.append("")
+            row[column] = value
+
+    numbers = (
+        list(row_numbers) if row_numbers is not None
+        else list(range(2, len(effective_rows) + 2))
+    )
+    number_to_offset: dict[int, int] = {}
+    for offset, raw_number in enumerate(numbers):
+        try:
+            number = int(raw_number)
+        except (TypeError, ValueError):
+            continue
+        number_to_offset.setdefault(number, offset)
+
+    for raw_number, changes in (row_overrides or {}).items():
+        try:
+            number = int(raw_number)
+        except (TypeError, ValueError):
+            warnings.append(f"Ignored correction for invalid row '{raw_number}'.")
+            continue
+        offset = number_to_offset.get(number)
+        if offset is None or offset >= len(effective_rows):
+            warnings.append(
+                f"Row {number} is not in the loaded data; correction ignored."
+            )
+            continue
+        if isinstance(changes, (str, bytes)) or not isinstance(changes, dict):
+            warnings.append(f"Ignored invalid correction for row {number}.")
+            continue
+        for field, raw_value in changes.items():
+            if field not in fields:
+                warnings.append(f"Row {number}: ignored unknown field '{field}'.")
+                continue
+            column = column_for_correction(field)
+            row = effective_rows[offset]
+            while len(row) <= column:
+                row.append("")
+            row[column] = _clean_cell(raw_value)
+
+    return {
+        "headers": effective_headers,
+        "rows": effective_rows,
+        "mapping": effective_mapping,
+        "empty_columns": effective_empty,
+        "virtual_columns": virtual_columns,
+        "warnings": warnings,
+    }
+
+
 def parse_owner_name(raw: Any) -> tuple[str, str, str]:
     """Split '[Owner] s/o|d/o|w/o|widow of [Parent]' into its parts.
 
@@ -238,6 +668,18 @@ def _clean_cell(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
+def _custom_values_from_mapping(
+    row: list[Any], mapping: dict[str, int | None],
+) -> dict[str, str]:
+    """Snapshot mapped custom-field cells as plain text key/value pairs."""
+    return {
+        field: _clean_cell(_cell(row, mapping.get(field)))
+        for field, column in mapping.items()
+        if field.startswith(CUSTOM_FIELD_PREFIX) and column is not None
+        and column >= 0
+    }
+
+
 def build_land_rows(
     headers: list[str], rows: list[list[Any]], mapping: dict[str, int | None],
 ) -> list[dict[str, Any]]:
@@ -266,6 +708,7 @@ def build_land_rows(
             "land_type": values["land_type"],
             "area_text": values["area"],
             "area_marla": area_marla,
+            "custom_values": _custom_values_from_mapping(row, mapping),
             "problem": problem,
         })
     return parsed
@@ -301,6 +744,7 @@ def build_owner_rows(
             "share_text": values["share"],
             "area_text": values["area"],
             "area_marla": area_marla,
+            "custom_values": _custom_values_from_mapping(row, mapping),
             "problem": problem,
         })
     return parsed
@@ -475,6 +919,215 @@ def build_naqsha_preview(
     return summaries
 
 
+def _fix_for_preview_problem(problem: str) -> str:
+    """Suggest a concrete next action for a row-level preview problem."""
+    text = problem.casefold()
+    if "area" in text:
+        return (
+            "Open the full-table dialog and correct the Raqba cell. Use "
+            "K-M-S, 10k5m, 5m, 100f, or a plain kanal number."
+        )
+    if "khewat" in text:
+        return (
+            "Map or fill Khewat No. in the relevant dataset, or edit that "
+            "row in the full-table dialog before saving."
+        )
+    return (
+        "Open the full-table dialog, correct the reported cell, then build "
+        "the preview again."
+    )
+
+
+def number_preview_issues(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach a unique, human-readable reference to each advisory issue.
+
+    Issues created by ``diagnose_naqsha_preview`` already carry a stable
+    ``NAQ-xxx`` code; this helper supplies a display-order fallback for callers
+    that build their own error (for example a failed preview). Existing numbers
+    are never overwritten.
+    """
+    for sequence, issue in enumerate(issues, start=1):
+        issue.setdefault("number", f"NAQ-{sequence:03d}")
+    return issues
+
+
+def diagnose_naqsha_preview(
+    land_rows: list[dict[str, Any]],
+    owner_rows: list[dict[str, Any]],
+    groups: list[dict[str, Any]],
+    *,
+    owner_dataset_loaded: bool = True,
+    owner_mapping: dict[str, int | None] | None = None,
+    unmatched_owner_khewat: str = "",
+    owner_source_rows: list[list[Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Return actionable, numbered ``severity``/``message``/``fix`` issues.
+
+    This is advisory diagnostics, not legal or valuation logic. It points the
+    user at the exact mapping/fill/cell that needs attention so a failed or
+    partial preview is never mistaken for a successful check.
+    """
+    issues: list[dict[str, Any]] = []
+    used_codes: dict[str, int] = {}
+
+    def add(
+        severity: str, message: str, fix: str, *, code: str,
+        row_number: Any | None = None,
+    ) -> None:
+        # Codes are stable per problem type; a repeated type gets a numbered
+        # suffix so every displayed issue still has a unique reference.
+        seen = used_codes.get(code, 0) + 1
+        used_codes[code] = seen
+        issue: dict[str, Any] = {
+            "number": code if seen == 1 else f"{code}-{seen}",
+            "severity": severity, "message": message, "fix": fix,
+        }
+        if row_number is not None:
+            issue["row_number"] = row_number
+        issues.append(issue)
+
+    if not land_rows:
+        add(
+            "error", "No land rows were built.",
+            "Load Land Details and map/fill Khewat No., Square/Killa, and Raqba.",
+            code="NAQ-001",
+        )
+
+    if not owner_dataset_loaded:
+        add(
+            "info", "Owner Details were not loaded.",
+            "Paste or load Dataset B if owners are needed for this khewat.",
+            code="NAQ-002",
+        )
+    else:
+        mapping = owner_mapping or {}
+        for field in ("owner_name", "area"):
+            if mapping.get(field) is None:
+                add(
+                    "warning",
+                    f"{OWNER_FIELD_LABELS[field]} has no mapped column.",
+                    "Choose a source column in the Owner Details mapping, or "
+                    "use the full-table dialog to fill/correct it.",
+                    code="NAQ-003" if field == "owner_name" else "NAQ-004",
+                )
+        khewats = {
+            str(row.get("khewat_no") or "").strip().casefold()
+            for row in land_rows
+        }
+        khewats.discard("")
+        if (
+            len(khewats) > 1
+            and mapping.get("khewat_no") is None
+            and not str(unmatched_owner_khewat or "").strip()
+        ):
+            add(
+                "warning",
+                "Owner rows have no Khewat No. column while the land data "
+                "has several khewats.",
+                "Map or fill Khewat No. in Owner Details, or type the correct "
+                "number in 'Unmatched owners belong to Khewat No.'.",
+                code="NAQ-005",
+            )
+        blank_owner_rows = [
+            row for row in owner_rows
+            if not str(row.get("owner_name") or "").strip()
+            and not str(row.get("area_text") or "").strip()
+        ]
+
+        def mapped_column_has_values(field: str) -> bool:
+            column = mapping.get(field)
+            if column is None or column < 0:
+                return False
+            return any(
+                column < len(row) and str(row[column]).strip()
+                for row in (owner_source_rows or [])
+            )
+
+        # Only call this a mapping failure when the source columns chosen for
+        # Owner Name/Raqba are themselves empty. A mapped column with data that
+        # did not reach the row builder is a different problem and is reported
+        # separately instead of falsely blaming the user's mapping.
+        mapped_source_has_values = any(
+            mapped_column_has_values(field) for field in ("owner_name", "area")
+        )
+        if blank_owner_rows and not mapped_source_has_values:
+            for row in blank_owner_rows:
+                row_number = row.get("row_number", "?")
+                add(
+                    "error",
+                    f"Row {row_number}: blank owner cells — no mapped value "
+                    "reached Dataset B.",
+                    "Open full table mapping — Owner Details, map Owner Name and "
+                    "Raqba (or fill them for every row), then build the preview "
+                    "again.",
+                    code="NAQ-006", row_number=row_number,
+                )
+        elif blank_owner_rows:
+            row_number = blank_owner_rows[0].get("row_number", "?")
+            add(
+                "error",
+                "Mapped owner values did not reach the Dataset B rows.",
+                "Close and reopen full table mapping — Owner Details, confirm "
+                "Owner Name and Raqba still point at the populated columns, "
+                "then build the preview again.",
+                code="NAQ-007", row_number=row_number,
+            )
+
+    seen: set[str] = set()
+    for row in [*land_rows, *owner_rows]:
+        problem = str(row.get("problem") or "").strip()
+        if not problem:
+            continue
+        message = f"Row {row.get('row_number', '?')}: {problem}"
+        if message in seen:
+            continue
+        seen.add(message)
+        add(
+            "error", message, _fix_for_preview_problem(message),
+            code="NAQ-008", row_number=row.get("row_number"),
+        )
+
+    orphan_rows = 0
+    for group in groups:
+        khewat = group["khewat_no"]
+        status = group["checkage_status"]
+        if status == "mismatch":
+            add(
+                "warning",
+                f"Khewat {khewat}: owner total "
+                f"{group['owner_total_text']} marla does not match land total "
+                f"{group['land_total_text']} marla.",
+                "Compare the Raqba cells in both tables; correct the wrong "
+                "row using the full-table row editor.",
+                code="NAQ-009",
+            )
+        elif status == "owners missing":
+            add(
+                "warning", f"Khewat {khewat}: no owner area was loaded.",
+                "Load/paste Owner Details and map its Raqba column.",
+                code="NAQ-010",
+            )
+        elif status == "land missing":
+            add(
+                "error", f"Khewat {khewat}: no land area was loaded.",
+                "Load/paste Land Details and map its Raqba column.",
+                code="NAQ-011",
+            )
+        if str(khewat).startswith("("):
+            orphan_rows += len(group["owner_rows"])
+
+    if orphan_rows:
+        add(
+            "warning",
+            f"{orphan_rows} owner row(s) could not be paired with a land "
+            "khewat.",
+            "Fill Owner Details Khewat No., or set 'Unmatched owners belong "
+            "to Khewat No.' to the correct khewat.",
+            code="NAQ-012",
+        )
+    return number_preview_issues(issues)
+
+
 # ---------------------------------------------------------------------------
 # Hierarchical storage (District -> Tehsil -> Qanoongoi -> Mauza -> Khewat)
 # ---------------------------------------------------------------------------
@@ -499,6 +1152,42 @@ def _validated_context(values: dict[str, Any]) -> dict[str, str]:
         "khatoni_no": _clean_cell(values.get("khatoni_no")),
         "source_note": _clean_cell(values.get("source_note")),
     }
+
+
+def _serialize_custom_values(row: dict[str, Any]) -> str:
+    """Store only custom-field keys; built-in columns already have fields."""
+    values = {
+        str(key): str(value)
+        for key, value in (row.get("custom_values") or {}).items()
+        if str(key).startswith(CUSTOM_FIELD_PREFIX)
+    }
+    return json.dumps(values, ensure_ascii=False, sort_keys=True)
+
+
+def _decode_custom_values(value: Any) -> dict[str, str]:
+    """Read a saved JSON snapshot defensively (legacy rows stay empty)."""
+    try:
+        parsed = json.loads(value or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {
+        str(key): str(item)
+        for key, item in parsed.items()
+        if str(key).startswith(CUSTOM_FIELD_PREFIX)
+    }
+
+
+def _merge_custom_values(stored_json: Any, incoming: dict[str, Any]) -> str:
+    """Fill blank custom values on a duplicate row without overwriting data."""
+    merged = _decode_custom_values(stored_json)
+    for key, value in (incoming or {}).items():
+        key = str(key)
+        text = str(value or "")
+        if key.startswith(CUSTOM_FIELD_PREFIX) and text.strip() and not merged.get(key, "").strip():
+            merged[key] = text
+    return json.dumps(merged, ensure_ascii=False, sort_keys=True)
 
 
 def save_naqsha_records(
@@ -550,7 +1239,7 @@ def save_naqsha_records(
             elif values["khatoni_no"] and not record.khatoni_no:
                 record.khatoni_no = values["khatoni_no"]
             existing_land = {
-                (row.square_no, row.killa_no, row.land_type, row.area_text)
+                (row.square_no, row.killa_no, row.land_type, row.area_text): row
                 for row in session.scalars(
                     select(NaqshaLandRow).where(
                         NaqshaLandRow.record_id == record.id)
@@ -560,9 +1249,15 @@ def save_naqsha_records(
                 key = (row["square_no"], row["killa_no"], row["land_type"],
                        row["area_text"])
                 if key in existing_land:
+                    # Keep the old duplicate-skip behavior, but do not lose a
+                    # newly mapped custom value on an already-stored row.
+                    stored = existing_land[key]
+                    stored.custom_values_json = _merge_custom_values(
+                        stored.custom_values_json, row.get("custom_values") or {}
+                    )
                     skipped += 1
                     continue
-                session.add(NaqshaLandRow(
+                new_land = NaqshaLandRow(
                     record_id=record.id,
                     khewat_no=row["khewat_no"],
                     khatoni_no=row["khatoni_no"],
@@ -571,12 +1266,14 @@ def save_naqsha_records(
                     land_type=row["land_type"],
                     area_text=row["area_text"],
                     area_marla=row["area_marla"],
-                ))
-                existing_land.add(key)
+                    custom_values_json=_serialize_custom_values(row),
+                )
+                session.add(new_land)
+                existing_land[key] = new_land
                 land_added += 1
             existing_owner = {
                 (row.owner_name, row.relation, row.parent_name, row.caste,
-                 row.share_text, row.area_text)
+                 row.share_text, row.area_text): row
                 for row in session.scalars(
                     select(NaqshaOwnerRow).where(
                         NaqshaOwnerRow.record_id == record.id)
@@ -591,9 +1288,13 @@ def save_naqsha_records(
                 key = (row["owner_name"], row["relation"], row["parent_name"],
                        row["caste"], row["share_text"], row["area_text"])
                 if key in existing_owner:
+                    stored = existing_owner[key]
+                    stored.custom_values_json = _merge_custom_values(
+                        stored.custom_values_json, row.get("custom_values") or {}
+                    )
                     skipped += 1
                     continue
-                session.add(NaqshaOwnerRow(
+                new_owner = NaqshaOwnerRow(
                     record_id=record.id,
                     owner_name=row["owner_name"],
                     relation=row["relation"],
@@ -605,8 +1306,10 @@ def save_naqsha_records(
                     share_numerator=row.get("share_numerator"),
                     share_denominator=row.get("share_denominator"),
                     share_text_corrected=row.get("share_text_corrected", ""),
-                ))
-                existing_owner.add(key)
+                    custom_values_json=_serialize_custom_values(row),
+                )
+                session.add(new_owner)
+                existing_owner[key] = new_owner
                 owner_added += 1
     return {
         "records": saved_records,
@@ -637,6 +1340,7 @@ def _record_dict(record: NaqshaRecord) -> dict[str, Any]:
                 "land_type": row.land_type,
                 "area_text": row.area_text,
                 "area_marla": row.area_marla,
+                "custom_values": _decode_custom_values(row.custom_values_json),
             }
             for row in record.land_rows
         ],
@@ -660,6 +1364,7 @@ def _record_dict(record: NaqshaRecord) -> dict[str, Any]:
                 "share_text_corrected": row.share_text_corrected,
                 "share_numerator": row.share_numerator,
                 "share_denominator": row.share_denominator,
+                "custom_values": _decode_custom_values(row.custom_values_json),
             }
             for row in record.owner_rows
         ],

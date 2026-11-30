@@ -2055,6 +2055,92 @@ def test_urban_236_fees_use_the_found_fbr_schedule(monkeypatch):
     assert bases["stamp_fee"] == "dc_value"
 
 
+@pytest.mark.parametrize(
+    "fbr_available,basis,expected_base",
+    [
+        (True, "fbr_when_available", "fbr_value"),
+        (False, "fbr_when_available", "dc_value"),
+        (True, "dc", "dc_value"),
+    ],
+    ids=["rural_fbr_available", "rural_no_fbr_fallback", "explicit_dc_basis"],
+)
+def test_rural_236_fees_follow_selected_schedule_basis(
+    monkeypatch, fbr_available, basis, expected_base
+):
+    """v0.2.43: FBR works in rural; no FBR falls back to DC by filer status."""
+    matches = [_location_row(7)]
+    fbr_row = dict(_dc_rate(31, 7), schedule_type="fbr", rate_value="300")
+    _patch_estimate_services(monkeypatch, matches=matches, rates={"dc": [_dc_rate(11, 7)]})
+
+    def rates_for_calculation(**kwargs):
+        schedule = kwargs.get("schedule_type")
+        if schedule == "fbr":
+            return [fbr_row] if fbr_available else []
+        return [_dc_rate(11, 7)] if schedule == "dc" else []
+
+    monkeypatch.setattr(valuation, "list_dc_rates", rates_for_calculation)
+
+    captured = {}
+
+    def fake_party_charges(*, rules, transaction_date, context, parties, jurisdiction):
+        captured["rules"] = rules
+        captured["context"] = context
+        return {"charges": [], "totals_by_currency": {}, "total_charges": Decimal("0"),
+                "total_currency": "PKR", "warnings": [], "skipped_rules": []}
+
+    monkeypatch.setattr(valuation, "calculate_charges_for_parties", fake_party_charges)
+    # Presets are saved with base=fbr_value; the calculation must switch only
+    # its own copy, keeping the buyer's ATL condition intact.
+    rules = [
+        {"id": 5, "name": "236K (Active filer)", "category": "236k",
+         "jurisdiction": "Punjab", "effective_from": valuation.date(2020, 1, 1),
+         "effective_to": None, "calculation_method": "percentage",
+         "rate_value": "1.25", "currency_code": "PKR",
+         "verification_status": "unverified",
+         "eligibility_conditions_json": json.dumps({
+             "base": "fbr_value", "payer": "buyer",
+             "when": {"buyer_filer_status": "ATL"},
+         }, sort_keys=True)},
+        {"id": 6, "name": "Stamp fee", "category": "stamp_fee",
+         "jurisdiction": "Punjab", "effective_from": valuation.date(2020, 1, 1),
+         "effective_to": None, "calculation_method": "percentage",
+         "rate_value": "1", "currency_code": "PKR",
+         "verification_status": "unverified",
+         "eligibility_conditions_json": json.dumps(
+             {"base": "dc_value", "payer": "buyer"}, sort_keys=True)},
+    ]
+    monkeypatch.setattr(valuation, "list_tax_fee_rules", lambda: rules)
+
+    root = valuation.build_valuation_page(LoadingPage())
+    _stub_control_updates(root)
+    controls = list(walk_controls(root))
+    basis_control = _dropdown(controls, "236C/236K basis")
+    assert basis_control.value == "fbr_when_available"
+    basis_control.value = basis
+    mauza = _auto(controls, "mauza")
+    mauza.value = "Chak 1"
+    mauza.on_change(SimpleNamespace(control=mauza))
+    area = next(control for control in walk_controls(root)
+                if isinstance(control, ft.TextField)
+                and control.label == "Area (K-M-F or 10k5m)")
+    area.value = "0-20-0"
+    button = next(control for control in walk_controls(root)
+                  if isinstance(control, ft.Button)
+                  and getattr(control, "content", None) == "Calculate estimate")
+    button.on_click(SimpleNamespace(control=button))
+
+    assert not _form_error(root).value
+    by_category = {rule["category"]: rule for rule in captured["rules"]}
+    conditions = json.loads(by_category["236k"]["eligibility_conditions_json"])
+    assert conditions["base"] == expected_base
+    assert conditions["payer"] == "buyer"
+    assert conditions["when"] == {"buyer_filer_status": "ATL"}
+    assert by_category["stamp_fee"] is rules[1]
+    # The saved rule record is never rewritten.
+    assert json.loads(rules[0]["eligibility_conditions_json"])["base"] == "fbr_value"
+    assert (captured["context"]["fbr_value"] is not None) is fbr_available
+
+
 def test_fbr_pin_clears_when_location_changes(monkeypatch):
     """A pinned extended-search rate never leaks into the next entry."""
     matches = [_location_row(7)]
@@ -2449,6 +2535,10 @@ def test_save_estimate_sends_identity_fields_and_shows_generated_name(monkeypatc
     assert saved, "Save estimate did not call the estimate service"
     assert saved[0]["inputs"]["waseeka_name"] == "Deed A"
     assert saved[0]["inputs"]["registry_area"] == "Zone B"
+    # v0.2.43: the requested and applied 236C/236K bases travel with the saved
+    # estimate snapshot so later rule edits cannot reinterpret this result.
+    assert saved[0]["inputs"]["filer_tax_basis"] == "fbr_when_available"
+    assert saved[0]["inputs"]["filer_tax_basis_applied"] == "dc_value"
     # v0.2.29: an unlinked client is valid with the default identity rule.
     assert saved[0]["client_id"] is None
     assert field("Task no. (printed at the top of PDF/print)").value == "T-GENERATED"

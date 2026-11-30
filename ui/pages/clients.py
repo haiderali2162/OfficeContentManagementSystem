@@ -2261,7 +2261,10 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                     ft.DataTable(
                         columns=data_columns, rows=data_rows,
                         column_spacing=6, heading_row_height=34,
-                        data_row_height=30,
+                        # Flet 1.0.4 replaced data_row_height with min/max
+                        # bounds; both together keep the old fixed height.
+                        data_row_min_height=30,
+                        data_row_max_height=30,
                     ),
                 ], scroll=ft.ScrollMode.AUTO),
             ]

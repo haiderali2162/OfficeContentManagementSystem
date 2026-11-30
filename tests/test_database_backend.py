@@ -454,12 +454,19 @@ def test_initialize_database_runs_migrations_on_sqlite_dialects(monkeypatch):
         core_database, "migrate_tax_rule_columns", lambda: calls.append("tax_rules")
     )
     monkeypatch.setattr(
+        core_database, "migrate_naqsha_custom_columns",
+        lambda: calls.append("naqsha_custom"),
+    )
+    monkeypatch.setattr(
         core_database, "migrate_khewat_schema", lambda: calls.append("khewat")
     )
 
     core_database.initialize_database()
 
-    assert calls == ["create_all", "client", "valuation", "tax_rules", "khewat"]
+    assert calls == [
+        "create_all", "client", "valuation", "tax_rules", "naqsha_custom",
+        "khewat",
+    ]
 
 
 # --------------------------------------------------------------------------

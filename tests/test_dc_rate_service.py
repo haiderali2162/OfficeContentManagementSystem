@@ -3,6 +3,8 @@
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+import re
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from openpyxl import Workbook
@@ -66,6 +68,54 @@ def _location_values(**overrides):
     }
     values.update(overrides)
     return values
+
+
+def _xlsx_with_fake_excel_max_dimension() -> bytes:
+    """Build a small sheet declaring Excel's maximum row with an empty tail."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Owners"
+    sheet.append(["Name of Owner", "Hissa"])
+    sheet.append(["Ali", "1/4"])
+    sheet.append(["Bakar", "3/4"])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+
+    source = BytesIO(buffer.getvalue())
+    output = BytesIO()
+    with ZipFile(source, "r") as source_zip, ZipFile(
+        output, "w", ZIP_DEFLATED
+    ) as target_zip:
+        for item in source_zip.infolist():
+            data = source_zip.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                text = data.decode("utf-8")
+                if "<dimension " in text:
+                    text = re.sub(
+                        r'<dimension ref="[^"]+"',
+                        '<dimension ref="A1:B1048576"',
+                        text,
+                        count=1,
+                    )
+                else:
+                    text = text.replace(
+                        "<sheetData>",
+                        '<dimension ref="A1:B1048576"/><sheetData>',
+                        1,
+                    )
+                trailing = (
+                    '<row r="1048576">'
+                    '<c r="A1048576"/><c r="B1048576"/>'
+                    "</row>"
+                )
+                assert "</sheetData>" in text
+                text = text.replace(
+                    "</sheetData>", trailing + "</sheetData>", 1
+                )
+                data = text.encode("utf-8")
+            target_zip.writestr(item, data)
+    return output.getvalue()
 
 
 def _workbook_bytes(rows, headers=None):
@@ -316,6 +366,246 @@ def test_read_schedule_sheets_reads_every_worksheet_with_row_numbers():
     ]
     assert groups[0]["row_numbers"] == [2, 2, 3]
     assert groups[0]["row_sheets"] == ["Mauza A", "Mauza B", "Mauza B"]
+
+
+def test_signal_race_helper_checks_wrapped_exceptions():
+    """Only the exact transient signal-race OSError may be retried."""
+    raw = OSError("Signal 2 ignored due to race condition")
+    assert dc_rate_service.is_signal_race_error(raw)
+    wrapped = dc_rate_service.DCRateServiceError(
+        "Could not open Excel workbook: Signal 2 ignored due to race condition"
+    )
+    wrapped.__cause__ = raw
+    assert dc_rate_service.is_signal_race_error(wrapped)
+    assert not dc_rate_service.is_signal_race_error(OSError("Permission denied"))
+    assert not dc_rate_service.is_signal_race_error(
+        ValueError("Signal 2 ignored due to race condition")
+    )
+
+
+def test_read_schedule_sheets_retries_wrapped_signal_race(monkeypatch):
+    """A workbook reader that wraps the race error gets one safe retry."""
+    sentinel = [{
+        "name": "Owners",
+        "headers": ["Name of Owner"],
+        "rows": [["Ali"]],
+        "row_numbers": [2],
+    }]
+    calls = {"count": 0}
+
+    def flaky_read(_file_bytes, _filename):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raw = OSError("Signal 2 ignored due to race condition")
+            raise dc_rate_service.DCRateServiceError(
+                "Could not open Excel workbook: signal race"
+            ) from raw
+        return sentinel
+
+    monkeypatch.setattr(dc_rate_service, "_read_schedule_sheets_once", flaky_read)
+    assert dc_rate_service.read_schedule_sheets(b"data", "book.xlsx") is sentinel
+    assert calls["count"] == 2
+
+
+def test_read_schedule_sheets_stops_retrying_ordinary_errors(monkeypatch):
+    calls = {"count": 0}
+
+    def broken_read(_file_bytes, _filename):
+        calls["count"] += 1
+        raise dc_rate_service.DCRateServiceError("Malformed workbook")
+
+    monkeypatch.setattr(dc_rate_service, "_read_schedule_sheets_once", broken_read)
+    with pytest.raises(dc_rate_service.DCRateServiceError, match="Malformed workbook"):
+        dc_rate_service.read_schedule_sheets(b"data", "book.xlsx")
+    assert calls["count"] == 1
+
+
+def test_read_schedule_sheets_reports_repeated_signal_race(monkeypatch):
+    calls = {"count": 0}
+
+    def always_racing(_file_bytes, _filename):
+        calls["count"] += 1
+        raw = OSError("Signal 2 ignored due to race condition")
+        raise dc_rate_service.DCRateServiceError("Could not open Excel workbook") from raw
+
+    monkeypatch.setattr(dc_rate_service, "_read_schedule_sheets_once", always_racing)
+    with pytest.raises(
+        dc_rate_service.DCRateServiceError, match="interrupted by a signal race"
+    ):
+        dc_rate_service.read_schedule_sheets(b"data", "book.xlsx")
+    assert calls["count"] == 3
+
+
+def test_describe_schedule_sheets_reads_only_sheet_names_and_headers(monkeypatch):
+    """The worksheet dialog must not wait for thousands of data rows."""
+    workbook = Workbook()
+    first = workbook.active
+    first.title = "Notes"
+    first.append(["Serial", "Remarks"])
+    first.append(["1", "ignore me"])
+    second = workbook.create_sheet("Khasran")
+    second.append(["Khewat No", "Raqba"])
+    for number in range(1, 501):
+        second.append([str(number), "1-0-0"])
+    empty = workbook.create_sheet("Empty")
+    empty.append([None, None])
+    payload = BytesIO()
+    workbook.save(payload)
+    workbook.close()
+
+    def forbidden_full_sheet(*_args, **_kwargs):
+        raise AssertionError("The summary scan must not build full sheet rows")
+
+    monkeypatch.setattr(dc_rate_service, "_sheet_from_rows", forbidden_full_sheet)
+    summaries = dc_rate_service.describe_schedule_sheets(
+        payload.getvalue(), "book.xlsx"
+    )
+    assert summaries == [
+        {"name": "Notes", "headers": ["Serial", "Remarks"]},
+        {"name": "Khasran", "headers": ["Khewat No", "Raqba"]},
+    ]
+
+
+def test_read_named_schedule_sheet_reads_only_the_selected_sheet():
+    workbook = Workbook()
+    workbook.active.title = "Notes"
+    workbook.active.append(["Serial", "Remarks"])
+    workbook.active.append(["1", "not loaded"])
+    selected = workbook.create_sheet("Owners")
+    selected.append(["Name of Owner", "Hissa"])
+    selected.append(["Ali", "1/4"])
+    selected.append(["Bakar", "3/4"])
+    payload = BytesIO()
+    workbook.save(payload)
+    workbook.close()
+
+    sheet = dc_rate_service.read_named_schedule_sheet(
+        payload.getvalue(), "book.xlsx", "Owners"
+    )
+    assert sheet["name"] == "Owners"
+    assert sheet["headers"] == ["Name of Owner", "Hissa"]
+    assert sheet["rows"] == [["Ali", "1/4"], ["Bakar", "3/4"]]
+    assert sheet["row_numbers"] == [2, 3]
+
+
+def test_named_sheet_read_reports_large_sheet_progress():
+    """A large confirmed sheet must show activity instead of a frozen label."""
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = "malkan"
+    worksheet.append(["Name of Owner", "Hissa"])
+    for number in range(2500):
+        worksheet.append([f"Owner {number}", "1/4"])
+    payload = BytesIO()
+    workbook.save(payload)
+    workbook.close()
+
+    progress_calls: list[tuple[int, int | None]] = []
+    sheet = dc_rate_service.read_named_schedule_sheet(
+        payload.getvalue(),
+        "book.xlsx",
+        "malkan",
+        progress=lambda done, total: progress_calls.append((done, total)),
+    )
+    assert len(sheet["rows"]) == 2500
+    assert progress_calls[0] == (0, None)
+    assert (2000, 2501) in progress_calls
+    assert progress_calls[-1] == (2501, 2501)
+
+
+def test_xlsx_extent_ignores_format_only_rows_at_excel_maximum():
+    """A declared A1:B1048576 range must not become 1,048,576 data rows."""
+    payload = _xlsx_with_fake_excel_max_dimension()
+    workbook = dc_rate_service.load_workbook(
+        BytesIO(payload), read_only=True, data_only=True
+    )
+    try:
+        worksheet = workbook["Owners"]
+        assert worksheet.max_row == 1048576
+        assert dc_rate_service._xlsx_last_data_extent(workbook, worksheet) == (3, 2)
+    finally:
+        workbook.close()
+
+
+def test_named_sheet_read_stops_at_last_real_row_with_max_declared_range():
+    """Progress and returned rows use the real data extent, not Excel's cap."""
+    payload = _xlsx_with_fake_excel_max_dimension()
+    progress_calls: list[tuple[int, int | None]] = []
+
+    sheet = dc_rate_service.read_named_schedule_sheet(
+        payload,
+        "book.xlsx",
+        "Owners",
+        progress=lambda done, total: progress_calls.append((done, total)),
+    )
+
+    assert sheet["headers"] == ["Name of Owner", "Hissa"]
+    assert sheet["rows"] == [["Ali", "1/4"], ["Bakar", "3/4"]]
+    assert sheet["row_numbers"] == [2, 3]
+    assert sheet["declared_max_row"] == 1048576
+    assert sheet["last_data_row"] == 3
+    assert sheet["skipped_trailing_rows"] == 1048573
+    assert progress_calls[0] == (0, None)
+    assert progress_calls[-1] == (3, 3)
+    assert all(total != 1048576 for _done, total in progress_calls)
+
+
+def test_describe_and_named_read_retry_signal_race(monkeypatch):
+    summary = [{"name": "Owners", "headers": ["Name of Owner"]}]
+    sheet = {
+        "name": "Owners",
+        "headers": ["Name of Owner"],
+        "rows": [["Ali"]],
+        "row_numbers": [2],
+    }
+    calls = {"describe": 0, "named": 0}
+
+    def flaky_describe(_file_bytes, _filename):
+        calls["describe"] += 1
+        if calls["describe"] == 1:
+            raw = OSError("Signal 2 ignored due to race condition")
+            raise dc_rate_service.DCRateServiceError("Could not open workbook") from raw
+        return summary
+
+    def flaky_named(_file_bytes, _filename, _sheet_name, progress=None):
+        calls["named"] += 1
+        if calls["named"] == 1:
+            raw = OSError("Signal 2 ignored due to race condition")
+            raise dc_rate_service.DCRateServiceError("Could not open workbook") from raw
+        return sheet
+
+    monkeypatch.setattr(
+        dc_rate_service, "_describe_schedule_sheets_once", flaky_describe
+    )
+    monkeypatch.setattr(
+        dc_rate_service, "_read_named_schedule_sheet_once", flaky_named
+    )
+    assert dc_rate_service.describe_schedule_sheets(b"data", "book.xlsx") is summary
+    assert dc_rate_service.read_named_schedule_sheet(
+        b"data", "book.xlsx", "Owners"
+    ) is sheet
+    assert calls == {"describe": 2, "named": 2}
+
+
+def test_csv_summaries_and_named_read_use_the_csv_sheet_name():
+    payload = (
+        "Name of Owner,Hissa\nAli,1/4\nBakar,3/4\n"
+    ).encode("utf-8")
+    summaries = dc_rate_service.describe_schedule_sheets(payload, "owners.csv")
+    assert summaries == [{
+        "name": "owners",
+        "headers": ["Name of Owner", "Hissa"],
+    }]
+
+    sheet = dc_rate_service.read_named_schedule_sheet(
+        payload, "owners.csv", "owners"
+    )
+    assert sheet["rows"] == [["Ali", "1/4"], ["Bakar", "3/4"]]
+    assert sheet["row_numbers"] == [2, 3]
+    with pytest.raises(dc_rate_service.DCRateServiceError, match="not found"):
+        dc_rate_service.read_named_schedule_sheet(
+            payload, "owners.csv", "Wrong name"
+        )
 
 
 def test_group_schedule_sheets_keeps_different_layouts_separate():

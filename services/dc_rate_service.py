@@ -12,7 +12,7 @@ import sqlite3
 import sys
 import re
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import delete, func, or_, select, update
@@ -3170,6 +3170,206 @@ def _rate_header_key(value: Any) -> str:
     return "_".join(tokens)
 
 
+def _row_has_values(values: Iterable[Any]) -> bool:
+    """Return whether a worksheet row contains at least one visible value."""
+    return any(value is not None and str(value).strip() for value in values)
+
+
+# Worksheet XML is scanned as bytes: only row/cell coordinates and value text
+# are needed, and avoiding ElementTree objects keeps the scan responsive.
+_XML_TAG_PREFIX = rb"(?:[A-Za-z_][\w.-]*:)?"
+_XLSX_ROW_RE = re.compile(
+    rb"<" + _XML_TAG_PREFIX + rb"row\b([^>]*)>(.*?)</"
+    + _XML_TAG_PREFIX + rb"row\s*>",
+    re.DOTALL,
+)
+_XLSX_CELL_RE = re.compile(
+    rb"<" + _XML_TAG_PREFIX + rb"c\b([^>]*)>(.*?)</"
+    + _XML_TAG_PREFIX + rb"c\s*>",
+    re.DOTALL,
+)
+_XLSX_VALUE_RE = re.compile(
+    rb"<" + _XML_TAG_PREFIX + rb"v\b[^>]*>([^<]*)</"
+    + _XML_TAG_PREFIX + rb"v\s*>",
+    re.DOTALL,
+)
+_XLSX_INLINE_RE = re.compile(
+    rb"<" + _XML_TAG_PREFIX + rb"is\b[^>]*>(.*?)</"
+    + _XML_TAG_PREFIX + rb"is\s*>",
+    re.DOTALL,
+)
+_XLSX_FORMULA_RE = re.compile(rb"<" + _XML_TAG_PREFIX + rb"f\b")
+_XLSX_TAG_RE = re.compile(rb"<[^>]+>")
+_XLSX_R_ATTR_RE = re.compile(rb"\br\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+_XLSX_COORDINATE_RE = re.compile(rb"([A-Za-z]+)(\d+)")
+
+
+def _xlsx_r_attribute(attributes: bytes) -> bytes | None:
+    """Read a row/cell ``r`` attribute with either quote style."""
+    match = _XLSX_R_ATTR_RE.search(attributes)
+    if match is None:
+        return None
+    return match.group(1) if match.group(1) is not None else match.group(2)
+
+
+def _xlsx_column_number(letters: bytes) -> int:
+    """Convert XLSX column letters (A, B, ..., XFD) to a one-based index."""
+    column = 0
+    for char in letters.upper():
+        if not 65 <= char <= 90:
+            raise ValueError(f"invalid column letters: {letters!r}")
+        column = column * 26 + (char - 64)
+    return column
+
+
+def _xlsx_cell_body_has_value(body: bytes) -> bool:
+    """Return whether a cell XML body holds a value, string, or formula."""
+    if _XLSX_FORMULA_RE.search(body):
+        # A formula can have no cached value; count it so the reader never
+        # stops before a row the user may regard as populated.
+        return True
+    if any(match.group(1).strip() for match in _XLSX_VALUE_RE.finditer(body)):
+        return True
+    for inline in _XLSX_INLINE_RE.finditer(body):
+        if _XLSX_TAG_RE.sub(b"", inline.group(1)).strip():
+            return True
+    return False
+
+
+def _xlsx_parse_row(row_xml: bytes, fallback_row: int) -> tuple[int, int, bool]:
+    """Return ``(row number, last populated column, has data)`` for one row."""
+    match = _XLSX_ROW_RE.search(row_xml)
+    if match is None:
+        return max(1, fallback_row), 0, False
+    raw_row = _xlsx_r_attribute(match.group(1))
+    try:
+        row_number = max(1, int(raw_row)) if raw_row else max(1, fallback_row)
+    except (TypeError, ValueError):
+        row_number = max(1, fallback_row)
+    effective_row = row_number
+    last_column = 0
+    column_counter = 0
+    for cell_match in _XLSX_CELL_RE.finditer(match.group(2)):
+        column_counter += 1
+        if not _xlsx_cell_body_has_value(cell_match.group(2)):
+            continue
+        cell_row = row_number
+        cell_column = column_counter
+        coordinate = _xlsx_r_attribute(cell_match.group(1))
+        if coordinate:
+            parsed = _XLSX_COORDINATE_RE.fullmatch(coordinate)
+            if parsed is not None:
+                try:
+                    cell_row = max(1, int(parsed.group(2)))
+                    cell_column = _xlsx_column_number(parsed.group(1))
+                except ValueError:
+                    cell_row = row_number
+                    cell_column = column_counter
+        effective_row = max(effective_row, cell_row)
+        last_column = max(last_column, cell_column)
+    return effective_row, last_column, last_column > 0
+
+
+def _xlsx_last_data_extent_from_end(xml: bytes) -> tuple[int, int]:
+    """Inspect rows backwards so a format-only tail is skipped immediately."""
+    section_start = xml.find(b"<sheetData>")
+    if section_start < 0:
+        section_start = 0
+    section_end = xml.rfind(b"</sheetData>")
+    if section_end < 0:
+        section_end = len(xml)
+    close_tag = b"</row>"
+    cursor = section_end
+    while cursor > section_start:
+        close = xml.rfind(close_tag, section_start, cursor)
+        if close < 0:
+            break
+        start = xml.rfind(b"<row", section_start, close)
+        if start < 0:
+            break
+        row_number, last_column, has_data = _xlsx_parse_row(
+            xml[start:close + len(close_tag)], 0
+        )
+        if has_data:
+            return row_number, last_column
+        cursor = start
+    return 0, 0
+
+
+def _xlsx_last_data_extent_forward(xml: bytes) -> tuple[int, int]:
+    """Fallback scan for prefixed or otherwise unusual worksheet XML."""
+    last_row = 0
+    last_column = 0
+    row_counter = 0
+    for row_match in _XLSX_ROW_RE.finditer(xml):
+        row_number, row_column, has_data = _xlsx_parse_row(
+            row_match.group(0), row_counter + 1
+        )
+        row_counter = max(row_counter, row_number)
+        if has_data:
+            last_row = max(last_row, row_number)
+            last_column = max(last_column, row_column)
+    return last_row, last_column
+
+
+def _xlsx_last_data_extent(workbook: Any, worksheet: Any) -> tuple[int, int]:
+    """Find the last XLSX row/column that actually holds data.
+
+    Excel permits a declared used range ending at row 1,048,576 even when only
+    the first few rows contain values. Passing that declared range to openpyxl
+    makes it walk every format-only row. This scans worksheet XML directly and
+    ignores rows/cells that carry only style or structural markup.
+    """
+    worksheet_path = getattr(worksheet, "_worksheet_path", None)
+    archive = getattr(workbook, "_archive", None)
+    if not worksheet_path or archive is None:
+        return 0, 0
+    try:
+        with archive.open(str(worksheet_path)) as source:
+            xml = source.read()
+        last_row, last_column = _xlsx_last_data_extent_from_end(xml)
+        if last_row == 0:
+            # Self-closing/prefixed rows can defeat the reverse tag search.
+            last_row, last_column = _xlsx_last_data_extent_forward(xml)
+    except Exception as exc:
+        raise DCRateServiceError(
+            f"Could not inspect Excel sheet '{getattr(worksheet, 'title', '?')}': {exc}"
+        ) from exc
+    return last_row, last_column
+
+
+def _header_values(values: Iterable[Any]) -> list[str]:
+    """Normalize the first non-empty row into sheet headers."""
+    return [str(value or "").strip() for value in values]
+
+
+def _decode_csv_bytes(file_bytes: bytes) -> str:
+    """Decode spreadsheet CSV bytes with the project's existing fallbacks."""
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            return file_bytes.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise DCRateServiceError(
+        "Could not decode this CSV file. Save it as UTF-8 and try again."
+    )
+
+
+def _ods_row_values(row: Any) -> list[Any]:
+    """Expand one ODS row, honoring repeated cells as the full reader does."""
+    from odf import teletype
+    from odf.table import TableCell
+
+    values: list[Any] = []
+    for cell in row.getElementsByType(TableCell):
+        repeat = int(cell.getAttribute("numbercolumnsrepeated") or 1)
+        raw = cell.getAttribute("datevalue") or cell.getAttribute("value")
+        if raw is None:
+            raw = teletype.extractText(cell)
+        values.extend([raw] * min(repeat, 256))
+    return values
+
+
 def _sheet_from_rows(
     name: str, rows: list[tuple[int, list[Any]]]
 ) -> dict[str, Any] | None:
@@ -3177,12 +3377,12 @@ def _sheet_from_rows(
     nonempty = [
         (row_number, list(values))
         for row_number, values in rows
-        if any(value is not None and str(value).strip() for value in values)
+        if _row_has_values(values)
     ]
     if not nonempty:
         return None
     _header_row, header_values = nonempty[0]
-    headers = [str(value or "").strip() for value in header_values]
+    headers = _header_values(header_values)
     data = nonempty[1:]
     return {
         "name": name,
@@ -3192,7 +3392,57 @@ def _sheet_from_rows(
     }
 
 
+def is_signal_race_error(exc: BaseException) -> bool:
+    """Recognize CPython's transient ``Signal N ignored due to race`` OSError.
+
+    A signal can arrive while CPython is changing a handler (seen during the
+    desktop file picker on Python 3.14). The signal was ignored, so retrying
+    the interrupted pure-Python work is safe. Workbook readers often wrap the
+    OSError in a :class:`DCRateServiceError`, so the exception chain is checked
+    too. Other errors keep their normal meaning and are never swallowed.
+    """
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        text = str(current).casefold()
+        if (
+            isinstance(current, OSError)
+            and "signal" in text
+            and "ignored due to race condition" in text
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _read_with_signal_race_retry(operation: Callable[[], Any]) -> Any:
+    """Run a workbook reader, retrying only the exact transient signal race."""
+    for attempt in range(3):
+        try:
+            return operation()
+        except (OSError, DCRateServiceError) as exc:
+            if not is_signal_race_error(exc):
+                raise
+            if attempt < 2:
+                continue
+            raise DCRateServiceError(
+                "The spreadsheet read was interrupted by a signal race. "
+                "Please choose the file again."
+            ) from exc
+    raise DCRateServiceError("The spreadsheet could not be read.")
+
+
 def read_schedule_sheets(
+    file_bytes: bytes, filename: str
+) -> list[dict[str, Any]]:
+    """Read every non-empty worksheet, retrying a transient signal race."""
+    return _read_with_signal_race_retry(
+        lambda: _read_schedule_sheets_once(file_bytes, filename)
+    )
+
+
+def _read_schedule_sheets_once(
     file_bytes: bytes, filename: str
 ) -> list[dict[str, Any]]:
     """Read every non-empty worksheet from a CSV, XLSX, or ODS workbook.
@@ -3204,17 +3454,7 @@ def read_schedule_sheets(
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     sheets: list[dict[str, Any]] = []
     if extension == "csv":
-        decoded = None
-        for encoding in ("utf-8-sig", "cp1252"):
-            try:
-                decoded = file_bytes.decode(encoding)
-                break
-            except UnicodeDecodeError:
-                continue
-        if decoded is None:
-            raise DCRateServiceError(
-                "Could not decode this CSV file. Save it as UTF-8 and try again."
-            )
+        decoded = _decode_csv_bytes(file_bytes)
         try:
             rows = list(csv.reader(decoded.splitlines()))
         except csv.Error as exc:
@@ -3242,8 +3482,7 @@ def read_schedule_sheets(
     elif extension == "ods":
         try:
             from odf.opendocument import load as load_ods
-            from odf.table import Table, TableCell, TableRow
-            from odf import teletype
+            from odf.table import Table, TableRow
 
             document = load_ods(BytesIO(file_bytes))
             tables = document.spreadsheet.getElementsByType(Table)
@@ -3254,14 +3493,7 @@ def read_schedule_sheets(
                 for row_number, row in enumerate(
                     table.getElementsByType(TableRow), start=1
                 ):
-                    values = []
-                    for cell in row.getElementsByType(TableCell):
-                        repeat = int(cell.getAttribute("numbercolumnsrepeated") or 1)
-                        raw = cell.getAttribute("datevalue") or cell.getAttribute("value")
-                        if raw is None:
-                            raw = teletype.extractText(cell)
-                        values.extend([raw] * min(repeat, 256))
-                    rows.append((row_number, values))
+                    rows.append((row_number, _ods_row_values(row)))
                 sheet = _sheet_from_rows(
                     table.getAttribute("name") or f"Sheet {len(sheets) + 1}",
                     rows,
@@ -3277,6 +3509,240 @@ def read_schedule_sheets(
     if not sheets:
         raise DCRateServiceError("The selected spreadsheet is empty.")
     return sheets
+
+
+def describe_schedule_sheets(
+    file_bytes: bytes, filename: str
+) -> list[dict[str, Any]]:
+    """Return non-empty sheet summaries without reading their data rows.
+
+    The worksheet chooser only needs ``name`` and ``headers`` to suggest a
+    sheet. Reading every data row before showing the dialog made large files
+    appear to hang, so this deliberately stops at the first non-empty row of
+    each sheet. The full row read happens only for the confirmed sheet.
+    """
+    return _read_with_signal_race_retry(
+        lambda: _describe_schedule_sheets_once(file_bytes, filename)
+    )
+
+
+def _describe_schedule_sheets_once(
+    file_bytes: bytes, filename: str
+) -> list[dict[str, Any]]:
+    """Build lightweight sheet summaries from CSV, XLSX, or ODS bytes."""
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    summaries: list[dict[str, Any]] = []
+    if extension == "csv":
+        decoded = _decode_csv_bytes(file_bytes)
+        try:
+            for values in csv.reader(decoded.splitlines()):
+                if _row_has_values(values):
+                    summaries.append({
+                        "name": Path(filename).stem or "CSV",
+                        "headers": _header_values(values),
+                    })
+                    break
+        except csv.Error as exc:
+            raise DCRateServiceError(f"Could not read CSV file: {exc}") from exc
+    elif extension == "xlsx":
+        workbook = None
+        try:
+            workbook = load_workbook(
+                BytesIO(file_bytes), read_only=True, data_only=True
+            )
+            for worksheet in workbook.worksheets:
+                for values in worksheet.iter_rows(values_only=True):
+                    if _row_has_values(values):
+                        summaries.append({
+                            "name": worksheet.title,
+                            "headers": _header_values(values),
+                        })
+                        break
+        except DCRateServiceError:
+            raise
+        except Exception as exc:
+            raise DCRateServiceError(f"Could not open Excel workbook: {exc}") from exc
+        finally:
+            if workbook is not None:
+                workbook.close()
+    elif extension == "ods":
+        try:
+            from odf.opendocument import load as load_ods
+            from odf.table import Table, TableRow
+
+            document = load_ods(BytesIO(file_bytes))
+            tables = document.spreadsheet.getElementsByType(Table)
+            if not tables:
+                raise DCRateServiceError("The ODS file has no worksheet.")
+            for table in tables:
+                name = (
+                    table.getAttribute("name")
+                    or f"Sheet {len(summaries) + 1}"
+                )
+                for row in table.getElementsByType(TableRow):
+                    values = _ods_row_values(row)
+                    if _row_has_values(values):
+                        summaries.append({
+                            "name": name,
+                            "headers": _header_values(values),
+                        })
+                        break
+        except DCRateServiceError:
+            raise
+        except Exception as exc:
+            raise DCRateServiceError(f"Could not open ODS workbook: {exc}") from exc
+    else:
+        raise DCRateServiceError("Choose a CSV, XLSX, or ODS spreadsheet.")
+    if not summaries:
+        raise DCRateServiceError("The selected spreadsheet is empty.")
+    return summaries
+
+
+def read_named_schedule_sheet(
+    file_bytes: bytes,
+    filename: str,
+    sheet_name: str,
+    progress: Callable[[int, int | None], None] | None = None,
+) -> dict[str, Any]:
+    """Fully read one confirmed worksheet, retrying a transient signal race.
+
+    ``progress`` receives ``(rows_read, total_rows)`` periodically so a large
+    sheet can show activity without blocking the UI thread. ``total_rows`` may
+    be ``None`` when the format cannot supply it cheaply.
+    """
+    return _read_with_signal_race_retry(
+        lambda: _read_named_schedule_sheet_once(
+            file_bytes, filename, sheet_name, progress
+        )
+    )
+
+
+def _emit_read_progress(
+    progress: Callable[[int, int | None], None] | None,
+    rows_read: int,
+    total_rows: int | None,
+) -> None:
+    """Report progress if a caller supplied a callback."""
+    if progress is not None:
+        progress(rows_read, total_rows)
+
+
+def _read_named_schedule_sheet_once(
+    file_bytes: bytes,
+    filename: str,
+    sheet_name: str,
+    progress: Callable[[int, int | None], None] | None = None,
+) -> dict[str, Any]:
+    """Read only ``sheet_name`` with the same row numbers as the full reader."""
+    _emit_read_progress(progress, 0, None)
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if extension == "csv":
+        name = Path(filename).stem or "CSV"
+        if sheet_name != name:
+            raise DCRateServiceError(
+                f"Worksheet '{sheet_name}' was not found in the CSV file."
+            )
+        decoded = _decode_csv_bytes(file_bytes)
+        rows: list[list[Any]] = []
+        try:
+            for row_number, values in enumerate(
+                csv.reader(decoded.splitlines()), start=1
+            ):
+                rows.append(values)
+                if row_number % 2000 == 0:
+                    _emit_read_progress(progress, row_number, None)
+        except csv.Error as exc:
+            raise DCRateServiceError(f"Could not read CSV file: {exc}") from exc
+        sheet = _sheet_from_rows(name, list(enumerate(rows, start=1)))
+        _emit_read_progress(progress, len(rows), len(rows))
+        if sheet is None:
+            raise DCRateServiceError("The selected spreadsheet is empty.")
+        return sheet
+    if extension == "xlsx":
+        workbook = None
+        try:
+            workbook = load_workbook(
+                BytesIO(file_bytes), read_only=True, data_only=True
+            )
+            for worksheet in workbook.worksheets:
+                if worksheet.title != sheet_name:
+                    continue
+                last_row, _last_column = _xlsx_last_data_extent(workbook, worksheet)
+                declared_rows = getattr(worksheet, "max_row", None)
+                total_rows = last_row or declared_rows
+                rows: list[tuple[int, Any]] = []
+                if last_row:
+                    iter_options: dict[str, Any] = {
+                        "max_row": last_row,
+                        "values_only": True,
+                    }
+                    for row_number, values in enumerate(
+                        worksheet.iter_rows(**iter_options), start=1
+                    ):
+                        rows.append((row_number, values))
+                        if row_number % 2000 == 0:
+                            _emit_read_progress(progress, row_number, total_rows)
+                sheet = _sheet_from_rows(worksheet.title, rows)
+                _emit_read_progress(progress, len(rows), total_rows or len(rows))
+                if sheet is None:
+                    raise DCRateServiceError(
+                        f"Worksheet '{sheet_name}' is empty."
+                    )
+                if last_row and isinstance(declared_rows, int) and declared_rows > last_row:
+                    sheet["declared_max_row"] = declared_rows
+                    sheet["last_data_row"] = last_row
+                    sheet["skipped_trailing_rows"] = declared_rows - last_row
+                return sheet
+            raise DCRateServiceError(
+                f"Worksheet '{sheet_name}' was not found in the Excel workbook."
+            )
+        except DCRateServiceError:
+            raise
+        except Exception as exc:
+            raise DCRateServiceError(f"Could not open Excel workbook: {exc}") from exc
+        finally:
+            if workbook is not None:
+                workbook.close()
+    if extension == "ods":
+        try:
+            from odf.opendocument import load as load_ods
+            from odf.table import Table, TableRow
+
+            document = load_ods(BytesIO(file_bytes))
+            tables = document.spreadsheet.getElementsByType(Table)
+            if not tables:
+                raise DCRateServiceError("The ODS file has no worksheet.")
+            seen = 0
+            for table in tables:
+                name = table.getAttribute("name") or f"Sheet {seen + 1}"
+                table_rows = list(table.getElementsByType(TableRow))
+                if name != sheet_name:
+                    if any(
+                        _row_has_values(_ods_row_values(row))
+                        for row in table_rows
+                    ):
+                        seen += 1
+                    continue
+                rows: list[tuple[int, list[Any]]] = []
+                for row_number, row in enumerate(table_rows, start=1):
+                    rows.append((row_number, _ods_row_values(row)))
+                    if row_number % 2000 == 0:
+                        _emit_read_progress(progress, row_number, len(table_rows))
+                sheet = _sheet_from_rows(name, rows)
+                _emit_read_progress(progress, len(rows), len(table_rows))
+                if sheet is None:
+                    raise DCRateServiceError(
+                        f"Worksheet '{sheet_name}' is empty."
+                    )
+                return sheet
+            raise DCRateServiceError(
+                f"Worksheet '{sheet_name}' was not found in the ODS workbook."
+            )
+        except DCRateServiceError:
+            raise
+        except Exception as exc:
+            raise DCRateServiceError(f"Could not open ODS workbook: {exc}") from exc
+    raise DCRateServiceError("Choose a CSV, XLSX, or ODS spreadsheet.")
 
 
 def group_schedule_sheets(

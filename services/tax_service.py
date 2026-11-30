@@ -33,6 +33,10 @@ PERCENTAGE_BASES = {
     "property_value", "transferred_value", "declared_consideration",
     "dc_value", "fbr_value", "registry_written_value", "building_material_value",
 }
+# Sections 236C and 236K are the filer-status taxes whose schedule basis is
+# selected on the valuation page. Their saved rules keep the preferred FBR
+# base; only calculation-time copies are switched to DC when needed.
+FILER_TAX_CATEGORIES = {"236c", "236k"}
 PAYER_ROLES = {"buyer", "seller", "other"}
 CONDITION_FIELDS = {
     "transaction_type", "filer_status", "property_type", "classification",
@@ -112,6 +116,41 @@ def _conditions(value: Any) -> dict[str, Any]:
     if minimum is not None and maximum is not None and maximum < minimum:
         raise TaxRuleError("maximum_base cannot be less than minimum_base.")
     return value
+
+
+def apply_236_schedule_basis(
+    rules: Iterable[dict[str, Any]], *, use_fbr_schedule: bool
+) -> list[dict[str, Any]]:
+    """Return calculation copies of 236C/236K rules on the requested base.
+
+    v0.2.43: an FBR schedule is valid for either rural or urban deeds, but only
+    when one actually resolved. Callers pass ``False`` for "FBR when available"
+    when no FBR schedule was found and for an explicit DC selection. Saved
+    rules are never mutated, and ``payer``/``when``/``exempt_when`` conditions
+    — including the filer status — stay intact in the charge snapshot.
+    """
+    base = "fbr_value" if use_fbr_schedule else "dc_value"
+    adjusted_rules: list[dict[str, Any]] = []
+    for rule in rules:
+        if str(rule.get("category") or "").casefold() not in FILER_TAX_CATEGORIES:
+            adjusted_rules.append(rule)
+            continue
+        adjusted = dict(rule)
+        try:
+            # _conditions returns the caller's dict unchanged when conditions
+            # are already a dict; copy it before changing the base so a saved
+            # rule record is never mutated.
+            conditions = dict(_conditions(adjusted.get("eligibility_conditions_json")))
+        except TaxRuleError:
+            # Leave an invalid rule untouched so calculate_charges reports the
+            # original configuration problem instead of silently repairing it.
+            adjusted_rules.append(rule)
+            continue
+        if conditions.get("base") != base:
+            conditions["base"] = base
+            adjusted["eligibility_conditions_json"] = json.dumps(conditions, sort_keys=True)
+        adjusted_rules.append(adjusted)
+    return adjusted_rules
 
 
 def _rule_data(values: dict[str, Any]) -> dict[str, Any]:
