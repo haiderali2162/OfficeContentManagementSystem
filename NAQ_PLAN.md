@@ -1,6 +1,6 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
-**Last updated:** 2026-11-29  
+**Last updated:** 2026-11-30
 **Current authorized stage:** NAQ-1 only  
 **Rule:** Do not begin NAQ-2 or any later stage until the developer explicitly approves it.
 
@@ -84,6 +84,20 @@ FBR/DC basis selector. This does not start NAQ-2 templates or any later stage.
   row, source row numbers stay unchanged, formulas still count as data, and the
   load status reports any skipped empty tail. Excel's row maximum is a format
   limit; more rows require a different file format such as CSV or ODS.
+- **Clear loaded data (v0.2.47):** a single button clears all unsaved Naqsha
+  files/data, mappings, corrections, and preview state. Saved khewat records and
+  custom field definitions are not touched.
+- **Totals and share sources (v0.2.48):** both preview tables now have one
+  totals-unit control (marla, sq ft, kanal, sarsahi). Corrected shares use one
+  unit for numerator and denominator; each side can come from owner Raqba, owner
+  total, selected land rows, or a manual value as appropriate. A plain manual
+  number uses the selected unit, while explicit area forms remain accepted. The
+  selected unit, sources, values, and land rows are snapshotted with each saved
+  owner row through an additive `share_calculation_json` column. `NAQ-009` now
+  shows exact unrounded totals and the exact difference; `NAQ-013` reports share
+  calculation problems rather than silently falling back. **Clear all loaded
+  files/data** resets these controls too. Saved khewat records and custom field
+  definitions remain untouched.
 - This stage does **not** add templates, Alif/Bay/Jeem document rendering,
   exports, history, legal rates, or tax logic.
 

@@ -44,6 +44,9 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # header-only scan; full rows are read only for the confirmed sheet) -> v0.2.45
 # (large confirmed-sheet reads report row progress and use a faster empty-column
 # scan) -> v0.2.46 (Naqsha XLSX reads stop at the last real data row instead of
-# walking Excel's format-only maximum row, with the skipped tail reported).
+# walking Excel's format-only maximum row, with the skipped tail reported) ->
+# v0.2.47 (one-click clear for all unsaved Naqsha files/data) -> v0.2.48
+# (configurable Naqsha total/share units and share sources, saved share
+# snapshots, and exact checkage warnings).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.46"
+APP_VERSION = "0.2.48"

@@ -36,7 +36,9 @@ with its row errors instead of leaving a stale preview on screen. v0.2.38 also
 reports owner rows whose mapped cells are all blank, so an empty Dataset B is
 never mistaken for a successful preview. v0.2.39 gives every advisory issue a
 unique reference number and only reports blank Dataset B rows when the mapped
-source columns themselves have no data.
+source columns themselves have no data. v0.2.48 adds user-selected total/share
+units and numerator/denominator sources, saves the calculation snapshot beside
+each owner row, and shows exact (unrounded) totals in checkage warnings.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ import csv
 import io
 import json
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from typing import Any, Iterable
 
@@ -111,6 +113,32 @@ _RELATION_TOKENS = ("widow of", "s/o", "d/o", "w/o", "so", "do", "wo")
 
 _AREA_SETTINGS = AreaSettings()
 SARSAHI_PER_MARLA = Decimal(_AREA_SETTINGS.sarsahi_per_marla)
+
+# Display units shared by the preview total rows and corrected-share controls.
+# Square feet uses the configured square-feet-per-marla convention; kanal and
+# sarsahi use the same AreaSettings values as the area engine.
+AREA_UNITS = ("marla", "square_feet", "kanal", "sarsahi")
+AREA_UNIT_LABELS = {
+    "marla": "marla",
+    "square_feet": "sq ft",
+    "kanal": "kanal",
+    "sarsahi": "sarsahi",
+}
+NUMERATOR_SOURCES = ("owner_area", "owner_total", "manual")
+DENOMINATOR_SOURCES = (
+    "land_total", "selected_land_rows", "owner_total", "manual",
+)
+NUMERATOR_SOURCE_LABELS = {
+    "owner_area": "Each owner's Raqba",
+    "owner_total": "Owner total",
+    "manual": "Manual value",
+}
+DENOMINATOR_SOURCE_LABELS = {
+    "land_total": "Whole khewat land total",
+    "selected_land_rows": "Selected land rows",
+    "owner_total": "Owner total",
+    "manual": "Manual value",
+}
 
 
 class NaqshaError(ValueError):
@@ -761,45 +789,280 @@ def _cell(row: list[Any], index: int | None) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _decimal_or_none(value: Any) -> Decimal | None:
+    """Normalize numeric caller inputs to Decimal without float rounding."""
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
+def _decimal_text(value: Decimal) -> str:
+    """Render a Decimal exactly, never in scientific notation."""
+    return f"{value.normalize():f}"
+
+
+def _share_display_text(value: Decimal) -> str:
+    """Keep share display compact; exact values remain in the snapshot."""
+    text = _decimal_text(value)
+    if len(text) <= 18:
+        return text
+    with localcontext() as context:
+        context.prec = max(30, len(value.as_tuple().digits) + 10)
+        rounded = value.quantize(Decimal("0.000001"))
+    return _decimal_text(rounded)
+
+
 def _marla_text(area_marla: Decimal | None) -> str:
-    """Format an exact marla value for display (2 decimals at most)."""
+    """Format an exact marla value for diagnostics (no hidden rounding)."""
     if area_marla is None:
         return "—"
-    quantized = area_marla.quantize(Decimal("0.01"))
-    text = f"{quantized.normalize():f}"
-    return text
+    return _decimal_text(area_marla)
+
+
+def _fraction_to_decimal(value: Fraction) -> Decimal:
+    """Turn an exact Fraction into Decimal without losing whole numbers."""
+    if value.denominator == 1:
+        return Decimal(value.numerator)
+    with localcontext() as context:
+        context.prec = max(
+            50, len(str(abs(value.numerator))) + len(str(value.denominator)) + 20
+        )
+        result = Decimal(value.numerator) / Decimal(value.denominator)
+        # Only claim exactness when the division really terminates; otherwise
+        # the extended precision result is still a finite display value.
+        if result * value.denominator == value.numerator:
+            return result
+        return result
+
+
+def _marla_to_unit(area_marla: Decimal, unit: str) -> Decimal:
+    """Convert exact marla into the requested display unit."""
+    if unit == "marla":
+        return area_marla
+    exact = Fraction(area_marla)
+    if unit == "square_feet":
+        return _fraction_to_decimal(
+            exact * _AREA_SETTINGS.square_feet_per_marla
+        )
+    if unit == "kanal":
+        return _fraction_to_decimal(exact / _AREA_SETTINGS.marla_per_kanal)
+    if unit == "sarsahi":
+        return _fraction_to_decimal(
+            exact * _AREA_SETTINGS.sarsahi_per_marla
+        )
+    raise NaqshaError(f"Unknown area unit '{unit}'.")
+
+
+def format_area_in_unit(
+    area_marla: Decimal | None, unit: str = "marla", *, with_unit: bool = False,
+) -> str:
+    """Display a normalized marla area in a user-selected unit."""
+    if area_marla is None:
+        return "—"
+    if unit not in AREA_UNIT_LABELS:
+        raise NaqshaError(f"Unknown area unit '{unit}'.")
+    text = _decimal_text(_marla_to_unit(area_marla, unit))
+    return f"{text} {AREA_UNIT_LABELS[unit]}" if with_unit else text
+
+
+def parse_manual_share_value(raw: Any, unit: str) -> Decimal | None:
+    """Read a manual numerator/denominator as exact marla.
+
+    A plain number is interpreted in the selected share unit; explicit forms
+    such as ``10k5m`` or ``10-5-0`` are parsed by the area engine as usual.
+    """
+    text = str(raw or "").replace("\xa0", " ").strip()
+    if not text:
+        return None
+    if unit not in AREA_UNIT_LABELS:
+        raise NaqshaError(f"Unknown area unit '{unit}'.")
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        value = Fraction(Decimal(text))
+        if unit == "marla":
+            return Decimal(text)
+        if unit == "square_feet":
+            return _fraction_to_decimal(
+                value / _AREA_SETTINGS.square_feet_per_marla
+            )
+        if unit == "kanal":
+            return _fraction_to_decimal(
+                value * _AREA_SETTINGS.marla_per_kanal
+            )
+        return _fraction_to_decimal(value / _AREA_SETTINGS.sarsahi_per_marla)
+    try:
+        return parse_area_expression(text, settings=_AREA_SETTINGS)
+    except AreaError as exc:
+        raise NaqshaError(
+            f"Cannot read the manual area '{text}': {exc}"
+        ) from exc
+
+
+def _empty_share_result(
+    problem: str, *, unit: str, numerator_source: str,
+    denominator_source: str, raw_numerator: str = "", raw_denominator: str = "",
+    selected_rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """A blank share with a visible reason and a complete saved snapshot."""
+    return {
+        "share_text_corrected": "",
+        "share_numerator": None,
+        "share_denominator": None,
+        "share_numerator_display": "",
+        "share_denominator_display": "",
+        "share_problem": problem,
+        "share_calculation": {
+            "unit": unit,
+            "numerator_source": numerator_source,
+            "denominator_source": denominator_source,
+            "numerator_value_marla": "",
+            "denominator_value_marla": "",
+            "manual_numerator_text": raw_numerator
+            if numerator_source == "manual" else "",
+            "manual_denominator_text": raw_denominator
+            if denominator_source == "manual" else "",
+            "selected_land_rows": selected_rows or [],
+            "problem": problem,
+            "display_decimals_max": 6,
+        },
+    }
+
+
+def calculate_corrected_share(
+    *,
+    owner_marla: Decimal | None,
+    land_total_marla: Decimal | None = None,
+    owner_total_marla: Decimal | None = None,
+    selected_land_marla: Decimal | None = None,
+    manual_numerator_marla: Decimal | None = None,
+    manual_denominator_marla: Decimal | None = None,
+    unit: str = "marla",
+    numerator_source: str = "owner_area",
+    denominator_source: str = "land_total",
+    raw_numerator: str = "",
+    raw_denominator: str = "",
+    selected_rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Recompute a share from selectable source values and units.
+
+    Both sides are converted to ``unit`` before display; the underlying exact
+    marla values drive the fraction so a unit choice never changes the ratio.
+    The returned ``share_calculation`` snapshot is saved with each owner row.
+    """
+    if unit not in AREA_UNIT_LABELS:
+        raise NaqshaError(f"Unknown share unit '{unit}'.")
+    if numerator_source not in NUMERATOR_SOURCES:
+        raise NaqshaError(f"Unknown numerator source '{numerator_source}'.")
+    if denominator_source not in DENOMINATOR_SOURCES:
+        raise NaqshaError(f"Unknown denominator source '{denominator_source}'.")
+
+    owner_marla = _decimal_or_none(owner_marla)
+    land_total_marla = _decimal_or_none(land_total_marla)
+    owner_total_marla = _decimal_or_none(owner_total_marla)
+    selected_land_marla = _decimal_or_none(selected_land_marla)
+    manual_numerator_marla = _decimal_or_none(manual_numerator_marla)
+    manual_denominator_marla = _decimal_or_none(manual_denominator_marla)
+
+    def blank(problem: str) -> dict[str, Any]:
+        return _empty_share_result(
+            problem, unit=unit, numerator_source=numerator_source,
+            denominator_source=denominator_source, raw_numerator=raw_numerator,
+            raw_denominator=raw_denominator, selected_rows=selected_rows,
+        )
+
+    if numerator_source == "owner_area":
+        numerator = owner_marla
+    elif numerator_source == "owner_total":
+        numerator = owner_total_marla
+    else:
+        numerator = manual_numerator_marla
+        if numerator is None:
+            return blank("Enter a manual numerator value.")
+
+    if denominator_source == "land_total":
+        denominator = land_total_marla
+    elif denominator_source == "selected_land_rows":
+        denominator = selected_land_marla
+        if denominator is None:
+            return blank("Select at least one land row for the denominator.")
+    elif denominator_source == "owner_total":
+        denominator = owner_total_marla
+    else:
+        denominator = manual_denominator_marla
+        if denominator is None:
+            return blank("Enter a manual denominator value.")
+
+    if numerator is None:
+        return blank("No owner area was available for the numerator.")
+    if numerator < 0 or denominator is None or denominator < 0:
+        return blank("Share values cannot be negative.")
+    if denominator <= 0:
+        return blank("The share denominator is zero.")
+
+    numerator_unit = _marla_to_unit(numerator, unit)
+    denominator_unit = _marla_to_unit(denominator, unit)
+    both_whole = all(
+        value == value.to_integral_value()
+        for value in (numerator_unit, denominator_unit)
+    )
+    if both_whole:
+        numerator_text = str(int(numerator_unit))
+        denominator_text = str(int(denominator_unit))
+        stored_numerator = int(numerator_unit)
+        stored_denominator = int(denominator_unit)
+    else:
+        reduced = Fraction(numerator) / Fraction(denominator)
+        stored_numerator = reduced.numerator
+        stored_denominator = reduced.denominator
+        if unit == "marla":
+            # Preserve the original exact-fraction display for the default unit.
+            numerator_text = str(stored_numerator)
+            denominator_text = str(stored_denominator)
+        else:
+            numerator_text = _share_display_text(numerator_unit)
+            denominator_text = _share_display_text(denominator_unit)
+    legacy_text = unit == "marla"
+    suffix = "" if legacy_text else f" {AREA_UNIT_LABELS[unit]}"
+    share_text = f"{numerator_text}/{denominator_text}{suffix}"
+    return {
+        "share_text_corrected": share_text,
+        "share_numerator": stored_numerator,
+        "share_denominator": stored_denominator,
+        "share_numerator_display": numerator_text,
+        "share_denominator_display": denominator_text,
+        "share_problem": "",
+        "share_calculation": {
+            "unit": unit,
+            "numerator_source": numerator_source,
+            "denominator_source": denominator_source,
+            "numerator_value_marla": _decimal_text(numerator),
+            "denominator_value_marla": _decimal_text(denominator),
+            "manual_numerator_text": raw_numerator
+            if numerator_source == "manual" else "",
+            "manual_denominator_text": raw_denominator
+            if denominator_source == "manual" else "",
+            "selected_land_rows": selected_rows or [],
+            "problem": "",
+            "display_decimals_max": 6,
+        },
+    }
 
 
 def corrected_share_text(
-    owner_marla: Decimal | None, total_marla: Decimal | None,
+    owner_marla: Decimal | None,
+    total_marla: Decimal | None,
+    *,
+    unit: str = "marla",
 ) -> tuple[str, int | None, int | None]:
-    """Recompute an owner's share from their area and the khewat total.
-
-    Returns ``(text, numerator, denominator)``. The fraction is shown as
-    whole marlas when both sides are whole ("20/80"), otherwise in whole
-    sarsahis, otherwise as the exact reduced fraction.
-    """
-    if owner_marla is None or total_marla is None or total_marla <= 0:
-        return "", None, None
-    if owner_marla < 0:
-        raise NaqshaError("Owner areas cannot be negative.")
-    owner_fraction = Fraction(owner_marla) / Fraction(total_marla)
-    _, owner_den = owner_marla.as_integer_ratio()
-    _, total_den = total_marla.as_integer_ratio()
-    if owner_den == 1 and total_den == 1:
-        return f"{int(owner_marla)}/{int(total_marla)}", int(owner_marla), int(total_marla)
-    owner_sarsahi = owner_marla * SARSAHI_PER_MARLA
-    total_sarsahi = total_marla * SARSAHI_PER_MARLA
-    _, owner_sarsahi_den = owner_sarsahi.as_integer_ratio()
-    _, total_sarsahi_den = total_sarsahi.as_integer_ratio()
-    if owner_sarsahi_den == 1 and total_sarsahi_den == 1:
-        return (
-            f"{int(owner_sarsahi)}/{int(total_sarsahi)}",
-            int(owner_sarsahi), int(total_sarsahi),
-        )
+    """Compatibility wrapper for the original owner-area / land-total share."""
+    result = calculate_corrected_share(
+        owner_marla=owner_marla, land_total_marla=total_marla, unit=unit,
+    )
     return (
-        f"{owner_fraction.numerator}/{owner_fraction.denominator}",
-        owner_fraction.numerator, owner_fraction.denominator,
+        result["share_text_corrected"],
+        result["share_numerator"],
+        result["share_denominator"],
     )
 
 
@@ -826,12 +1089,21 @@ def _sum_marla(rows: Iterable[dict[str, Any]]) -> Decimal | None:
 def summarize_khewat_group(
     land_rows: list[dict[str, Any]],
     owner_rows: list[dict[str, Any]],
+    *,
+    share_unit: str = "marla",
+    numerator_source: str = "owner_area",
+    denominator_source: str = "land_total",
+    manual_numerator_marla: Decimal | None = None,
+    manual_denominator_marla: Decimal | None = None,
+    raw_numerator: str = "",
+    raw_denominator: str = "",
+    selected_land_rows: set[Any] | None = None,
 ) -> dict[str, Any]:
     """Totals, checkage, and corrected shares for one khewat group.
 
-    ``checkage`` is ``"1/1"`` when the owner total equals the land total;
-    otherwise it is the mismatch ratio (Total Owner Area / Total Land
-    Area) with a note naming which total is off.
+    ``checkage`` compares exact Decimal totals. Shares may use a selected
+    unit and source; the calculation snapshot returned on each owner row is
+    saved with the record so historical results keep their context.
     """
     land_total = _sum_marla(land_rows)
     owner_total = _sum_marla(owner_rows)
@@ -848,17 +1120,43 @@ def summarize_khewat_group(
         status, ratio = "owners missing", ""
     else:
         status, ratio = "land missing", ""
+
+    selected_total: Decimal | None = None
+    selected_snapshot: list[dict[str, Any]] = []
+    for row in land_rows:
+        if row.get("row_number") not in (selected_land_rows or set()):
+            continue
+        area = row.get("area_marla")
+        selected_snapshot.append({
+            "row_number": str(row.get("row_number", "")),
+            "square_no": str(row.get("square_no") or ""),
+            "killa_no": str(row.get("killa_no") or ""),
+            "land_type": str(row.get("land_type") or ""),
+            "area_text": str(row.get("area_text") or ""),
+            "area_marla": _decimal_text(area) if area is not None else "",
+        })
+        if area is not None:
+            selected_total = (
+                area if selected_total is None else selected_total + area
+            )
+
     corrected = []
     for owner in owner_rows:
-        share, numerator, denominator = corrected_share_text(
-            owner.get("area_marla"), land_total,
+        share = calculate_corrected_share(
+            owner_marla=owner.get("area_marla"),
+            land_total_marla=land_total,
+            owner_total_marla=owner_total,
+            selected_land_marla=selected_total,
+            manual_numerator_marla=manual_numerator_marla,
+            manual_denominator_marla=manual_denominator_marla,
+            unit=share_unit,
+            numerator_source=numerator_source,
+            denominator_source=denominator_source,
+            raw_numerator=raw_numerator,
+            raw_denominator=raw_denominator,
+            selected_rows=selected_snapshot,
         )
-        corrected.append({
-            **owner,
-            "share_numerator": numerator,
-            "share_denominator": denominator,
-            "share_text_corrected": share,
-        })
+        corrected.append({**owner, **share})
     return {
         "khewat_no": land_rows[0]["khewat_no"] if land_rows else (
             owner_rows[0].get("khewat_no", "") if owner_rows else ""
@@ -883,6 +1181,12 @@ def build_naqsha_preview(
     owner_rows: list[dict[str, Any]],
     *,
     unmatched_owner_khewat: str = "",
+    share_unit: str = "marla",
+    numerator_source: str = "owner_area",
+    denominator_source: str = "land_total",
+    manual_numerator: str = "",
+    manual_denominator: str = "",
+    selected_land_rows: dict[str, set[Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Group both datasets by khewat and summarize each group.
 
@@ -891,7 +1195,8 @@ def build_naqsha_preview(
     land dataset has exactly one, otherwise they are reported as
     unmatched so nothing is guessed. When the caller passes
     ``unmatched_owner_khewat`` (the import UI asks the user), unmatched
-    owner rows join that khewat instead.
+    owner rows join that khewat instead. Share options are applied to every
+    group; selected land rows are keyed by case-folded khewat number.
     """
     groups = group_land_rows(land_rows)
     khewat_numbers = list(groups)
@@ -908,12 +1213,39 @@ def build_naqsha_preview(
             paired[forced_key].append(row)
         else:
             unmatched.append(row)
+    manual_num = (
+        parse_manual_share_value(manual_numerator, share_unit)
+        if numerator_source == "manual" else None
+    )
+    manual_den = (
+        parse_manual_share_value(manual_denominator, share_unit)
+        if denominator_source == "manual" else None
+    )
     summaries = [
-        summarize_khewat_group(rows, paired[key])
+        summarize_khewat_group(
+            rows, paired[key],
+            share_unit=share_unit,
+            numerator_source=numerator_source,
+            denominator_source=denominator_source,
+            manual_numerator_marla=manual_num,
+            manual_denominator_marla=manual_den,
+            raw_numerator=manual_numerator,
+            raw_denominator=manual_denominator,
+            selected_land_rows=(selected_land_rows or {}).get(key),
+        )
         for key, rows in groups.items()
     ]
     if unmatched:
-        orphan = summarize_khewat_group([], unmatched)
+        orphan = summarize_khewat_group(
+            [], unmatched,
+            share_unit=share_unit,
+            numerator_source=numerator_source,
+            denominator_source=denominator_source,
+            manual_numerator_marla=manual_num,
+            manual_denominator_marla=manual_den,
+            raw_numerator=manual_numerator,
+            raw_denominator=manual_denominator,
+        )
         orphan["khewat_no"] = "(khewat not in the land dataset)"
         summaries.append(orphan)
     return summaries
@@ -1092,13 +1424,22 @@ def diagnose_naqsha_preview(
         khewat = group["khewat_no"]
         status = group["checkage_status"]
         if status == "mismatch":
+            owner_total = group.get("owner_total_marla")
+            land_total = group.get("land_total_marla")
+            difference = ""
+            if owner_total is not None and land_total is not None:
+                difference = (
+                    f" Difference {_decimal_text(abs(owner_total - land_total))} "
+                    "marla."
+                )
             add(
                 "warning",
                 f"Khewat {khewat}: owner total "
                 f"{group['owner_total_text']} marla does not match land total "
-                f"{group['land_total_text']} marla.",
+                f"{group['land_total_text']} marla.{difference}",
                 "Compare the Raqba cells in both tables; correct the wrong "
-                "row using the full-table row editor.",
+                "row using the full-table row editor. Checkage always uses "
+                "exact areas, not the selected display unit.",
                 code="NAQ-009",
             )
         elif status == "owners missing":
@@ -1125,6 +1466,26 @@ def diagnose_naqsha_preview(
             "to Khewat No.' to the correct khewat.",
             code="NAQ-012",
         )
+
+    seen_share_problems: set[tuple[str, str]] = set()
+    for group in groups:
+        for row in group.get("owner_rows", []):
+            problem = str(row.get("share_problem") or "").strip()
+            if not problem:
+                continue
+            marker = (str(group["khewat_no"]), problem)
+            if marker in seen_share_problems:
+                continue
+            seen_share_problems.add(marker)
+            add(
+                "warning",
+                f"Khewat {group['khewat_no']}: corrected share not calculated "
+                f"— {problem}",
+                "Adjust the share unit/source controls above the preview, or "
+                "fill the selected land rows/manual value, then build the "
+                "preview again.",
+                code="NAQ-013",
+            )
     return number_preview_issues(issues)
 
 
@@ -1188,6 +1549,21 @@ def _merge_custom_values(stored_json: Any, incoming: dict[str, Any]) -> str:
         if key.startswith(CUSTOM_FIELD_PREFIX) and text.strip() and not merged.get(key, "").strip():
             merged[key] = text
     return json.dumps(merged, ensure_ascii=False, sort_keys=True)
+
+
+def _serialize_share_calculation(row: dict[str, Any]) -> str:
+    """Save the unit/source snapshot used to produce the corrected share."""
+    snapshot = row.get("share_calculation") or {}
+    return json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
+
+
+def _decode_share_calculation(value: Any) -> dict[str, Any]:
+    """Read a saved share snapshot defensively (legacy rows stay empty)."""
+    try:
+        parsed = json.loads(value or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def save_naqsha_records(
@@ -1306,6 +1682,7 @@ def save_naqsha_records(
                     share_numerator=row.get("share_numerator"),
                     share_denominator=row.get("share_denominator"),
                     share_text_corrected=row.get("share_text_corrected", ""),
+                    share_calculation_json=_serialize_share_calculation(row),
                     custom_values_json=_serialize_custom_values(row),
                 )
                 session.add(new_owner)
@@ -1364,6 +1741,9 @@ def _record_dict(record: NaqshaRecord) -> dict[str, Any]:
                 "share_text_corrected": row.share_text_corrected,
                 "share_numerator": row.share_numerator,
                 "share_denominator": row.share_denominator,
+                "share_calculation": _decode_share_calculation(
+                    row.share_calculation_json
+                ),
                 "custom_values": _decode_custom_values(row.custom_values_json),
             }
             for row in record.owner_rows

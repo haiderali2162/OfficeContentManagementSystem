@@ -1035,6 +1035,12 @@ class NaqshaOwnerRow(Base):
     share_numerator: Mapped[Optional[int]] = mapped_column(Integer)
     share_denominator: Mapped[Optional[int]] = mapped_column(Integer)
     share_text_corrected: Mapped[str] = mapped_column(String(60), default="", server_default="", nullable=False)
+    # Unit/source snapshot for the corrected share (v0.2.48). Keeping it on
+    # the row preserves the original calculation context after controls or
+    # conventions change; legacy rows keep an empty '{}' snapshot.
+    share_calculation_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}", nullable=False
+    )
     # Mirrors NaqshaLandRow.custom_values_json; owner custom fields are saved
     # beside the built-in Hissa/Area snapshot values.
     custom_values_json: Mapped[str] = mapped_column(

@@ -1,6 +1,7 @@
 """Naqsha module tests on temporary SQLite databases (step 1)."""
 
 import json
+from decimal import Decimal
 
 import pytest
 
@@ -764,3 +765,151 @@ def test_naqsha_page_builds_against_installed_flet_api():
 
     root = naqsha.build_naqsha_page(FakePage())
     assert isinstance(root, ft.Control)
+
+
+def _area_row(khewat: str, row_number: int, marla: Decimal) -> dict:
+    """Minimal normalized row for calculation/diagnostic tests."""
+    return {
+        "khewat_no": khewat,
+        "row_number": row_number,
+        "khatoni_no": "101",
+        "square_no": "5",
+        "killa_no": str(row_number),
+        "land_type": "Nehri",
+        "area_text": str(marla),
+        "area_marla": marla,
+        "custom_values": {},
+        "problem": "",
+    }
+
+
+def test_total_units_and_exact_checkage_warning():
+    assert naqsha_service.format_area_in_unit(Decimal("501"), "marla") == "501"
+    assert naqsha_service.format_area_in_unit(
+        Decimal("501"), "square_feet"
+    ) == "136272"
+    assert naqsha_service.format_area_in_unit(
+        Decimal("501"), "kanal"
+    ) == "25.05"
+    assert naqsha_service.format_area_in_unit(
+        Decimal("501"), "sarsahi"
+    ) == "4509"
+
+    land = [_area_row("959", 2, Decimal("500.996"))]
+    owner = [{
+        **_area_row("959", 2, Decimal("501.004")),
+        "owner_name": "Ali",
+        "owner_name_raw": "Ali s/o Muhammad",
+        "relation": "s/o",
+        "parent_name": "Muhammad",
+        "caste": "Rajput",
+        "share_text": "1/1",
+    }]
+    group = naqsha_service.summarize_khewat_group(land, owner)
+    issues = naqsha_service.diagnose_naqsha_preview(
+        land, owner, [group],
+        owner_mapping={"owner_name": 0, "area": 1, "khewat_no": 0},
+        owner_source_rows=[["Ali s/o Muhammad", "501m1.088f", "959"]],
+    )
+    checkage = next(
+        issue for issue in issues if issue["number"] == "NAQ-009"
+    )
+    assert group["checkage_status"] == "mismatch"
+    assert "500.996" in checkage["message"]
+    assert "501.004" in checkage["message"]
+    assert "Difference 0.008 marla" in checkage["message"]
+
+
+def test_share_unit_converts_both_sides_without_changing_the_ratio():
+    assert naqsha_service.corrected_share_text(
+        20, 80, unit="square_feet"
+    ) == ("5440/21760 sq ft", 5440, 21760)
+    assert naqsha_service.corrected_share_text(
+        20, 80, unit="sarsahi"
+    ) == ("180/720 sarsahi", 180, 720)
+    assert naqsha_service.corrected_share_text(
+        20, 80, unit="kanal"
+    ) == ("1/4 kanal", 1, 4)
+    result = naqsha_service.calculate_corrected_share(
+        owner_marla=Decimal("20.5"), land_total_marla=Decimal("80"),
+        unit="square_feet",
+    )
+    assert result["share_numerator"] == 5576
+    assert result["share_denominator"] == 21760
+    assert result["share_numerator_display"] == "5576"
+    assert result["share_denominator_display"] == "21760"
+    assert result["share_text_corrected"] == "5576/21760 sq ft"
+    assert result["share_calculation"]["numerator_value_marla"] == "20.5"
+
+
+def test_share_sources_selected_rows_owner_total_and_manual_values():
+    land_rows = _land_sample()
+    owner_rows = _owner_sample()
+
+    selected = naqsha_service.build_naqsha_preview(
+        land_rows, owner_rows,
+        denominator_source="selected_land_rows",
+        selected_land_rows={"12": {2, 3}},
+    )[0]
+    ali = next(row for row in selected["owner_rows"] if row["owner_name"] == "Ali")
+    assert ali["share_text_corrected"] == "20/80"
+    assert ali["share_calculation"]["denominator_value_marla"] == "80"
+    assert len(ali["share_calculation"]["selected_land_rows"]) == 2
+
+    owner_total = naqsha_service.build_naqsha_preview(
+        land_rows, owner_rows, denominator_source="owner_total",
+    )[0]
+    assert owner_total["owner_rows"][0]["share_text_corrected"] == "20/120"
+
+    manual = naqsha_service.build_naqsha_preview(
+        land_rows, owner_rows,
+        share_unit="square_feet",
+        numerator_source="manual", denominator_source="manual",
+        manual_numerator="100", manual_denominator="501",
+    )[0]
+    manual_ali = manual["owner_rows"][0]
+    assert manual_ali["share_text_corrected"] == "100/501 sq ft"
+    assert manual_ali["share_calculation"]["manual_numerator_text"] == "100"
+    assert manual_ali["share_calculation"]["manual_denominator_text"] == "501"
+
+
+def test_missing_selected_land_rows_reports_a_share_problem():
+    land_rows = _land_sample()
+    owner_rows = _owner_sample()
+    groups = naqsha_service.build_naqsha_preview(
+        land_rows, owner_rows, denominator_source="selected_land_rows",
+    )
+    assert groups[0]["owner_rows"][0]["share_text_corrected"] == ""
+    assert "Select at least one land row" in (
+        groups[0]["owner_rows"][0]["share_problem"]
+    )
+    issues = naqsha_service.diagnose_naqsha_preview(
+        land_rows, owner_rows, groups,
+        owner_mapping={"owner_name": 0, "area": 3, "khewat_no": None},
+    )
+    assert any(
+        issue["number"].startswith("NAQ-013") for issue in issues
+    )
+
+
+def test_saved_owner_row_keeps_share_calculation_snapshot(naqsha_database):
+    groups = naqsha_service.build_naqsha_preview(
+        _land_sample(), _owner_sample(), share_unit="sarsahi",
+    )
+    result = naqsha_service.save_naqsha_records({
+        "province": "Punjab", "district": "Lahore", "tehsil": "Lahore",
+        "qanoongoi": "Lahore", "mauza": "Snapshot Mauza",
+        "source_note": "synthetic test data",
+    }, groups)
+    assert result["owner_rows_added"] == 4
+    records = naqsha_service.list_naqsha_records(mauza="Snapshot Mauza")
+    owner = next(
+        row for row in records[0]["owner_rows"] if row["owner_name"] == "Ali"
+    )
+    assert owner["share_text_corrected"] == "180/2565 sarsahi"
+    snapshot = owner["share_calculation"]
+    assert snapshot["unit"] == "sarsahi"
+    assert snapshot["numerator_source"] == "owner_area"
+    assert snapshot["denominator_source"] == "land_total"
+    assert snapshot["numerator_value_marla"] == "20"
+    assert snapshot["denominator_value_marla"] == "285"

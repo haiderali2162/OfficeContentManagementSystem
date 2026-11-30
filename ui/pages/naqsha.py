@@ -33,7 +33,10 @@ confirmed sheet's full rows, so large workbooks no longer delay the dialog.
 v0.2.45 reports row progress during a large confirmed-sheet read and separates
 column preparation from the reading status. v0.2.46 stops at the last row with
 real data instead of Excel's format-only maximum row, and reports any skipped
-empty tail in the load status.
+empty tail in the load status. v0.2.47 adds one button to clear all unsaved
+files/data without touching saved khewat records. v0.2.48 adds selectable unit
+totals, selectable corrected-share units/sources, land-row selection for the
+denominator, and exact checkage warning values.
 """
 
 from __future__ import annotations
@@ -44,7 +47,13 @@ from typing import Any
 import flet as ft
 
 from services.naqsha_service import (
+    AREA_UNIT_LABELS,
+    AREA_UNITS,
+    DENOMINATOR_SOURCE_LABELS,
+    DENOMINATOR_SOURCES,
     EMPTY_COLUMN_KEY,
+    NUMERATOR_SOURCE_LABELS,
+    NUMERATOR_SOURCES,
     NaqshaError,
     add_custom_field,
     apply_naqsha_corrections,
@@ -58,6 +67,7 @@ from services.naqsha_service import (
     field_labels,
     fields_for_dataset,
     find_empty_columns,
+    format_area_in_unit,
     get_custom_fields,
     list_naqsha_context_suggestions,
     list_naqsha_records,
@@ -117,25 +127,59 @@ def _collapsible_card(
     )
 
 
-def _data_table(headers: list[str], rows: list[list[str]]) -> ft.Control:
-    """Compact read-only table; falls back to plain text when empty."""
-    if not rows:
+def _data_table(
+    headers: list[str],
+    rows: list[list[str]],
+    *,
+    selection_column: bool = False,
+    selected_indices: set[int] | None = None,
+    on_selection=None,
+    total_row: list[str] | None = None,
+) -> ft.Control:
+    """Compact table; optionally selectable rows with a bold TOTAL row."""
+    if not rows and total_row is None:
         return ft.Text("No rows.", size=12, color="#64748B")
+    columns = list(headers)
+    if selection_column:
+        columns.insert(0, "Use")
+    selected = selected_indices or set()
+
+    def cell(text: str, *, bold: bool = False) -> ft.DataCell:
+        return ft.DataCell(ft.Container(
+            ft.Text(
+                str(text), size=11, max_lines=2,
+                overflow=ft.TextOverflow.ELLIPSIS,
+                weight=ft.FontWeight.BOLD if bold else None,
+            ),
+            width=110,
+        ))
+
+    data_rows: list[ft.DataRow] = []
+    for index, row in enumerate(rows):
+        cells: list[ft.DataCell] = []
+        if selection_column:
+            cells.append(ft.DataCell(ft.Checkbox(
+                value=index in selected,
+                on_change=(
+                    lambda event, index=index: on_selection(
+                        index, bool(event.value)
+                    )
+                ) if on_selection else None,
+            )))
+        cells.extend(cell(value) for value in row)
+        data_rows.append(ft.DataRow(cells=cells))
+    if total_row is not None:
+        values = list(total_row)
+        if selection_column:
+            values.insert(0, "")
+        data_rows.append(ft.DataRow(
+            cells=[cell(value, bold=True) for value in values]
+        ))
     return ft.DataTable(
         columns=[ft.DataColumn(ft.Text(header, size=11,
                                        weight=ft.FontWeight.BOLD))
-                 for header in headers],
-        rows=[
-            ft.DataRow(cells=[
-                ft.DataCell(ft.Container(
-                    ft.Text(str(value), size=11, max_lines=2,
-                            overflow=ft.TextOverflow.ELLIPSIS),
-                    width=110,
-                ))
-                for value in row
-            ])
-            for row in rows
-        ],
+                 for header in columns],
+        rows=data_rows,
         column_spacing=12,
         heading_row_height=30,
         # Flet 1.0.4 replaced data_row_height with min/max bounds. Setting both
@@ -195,6 +239,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     # and the confirmed worksheet name. Nothing here is persisted yet.
     datasets: dict[str, dict[str, Any]] = {"land": {}, "owner": {}}
     preview_groups: list[dict[str, Any]] = []
+    # Selected source row numbers for "Selected land rows" denominators,
+    # keyed by case-folded khewat. Held in the current import only; saved rows
+    # keep their own share-calculation snapshot.
+    selected_land_rows: dict[str, set[Any]] = {}
     # Custom fields are loaded once and refreshed after add/remove. Passing
     # this list into mapping helpers keeps dropdowns and tables consistent
     # without repeated settings reads for every dropdown.
@@ -1228,6 +1276,53 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     unmatched_khewat_field = ft.TextField(
         label="Unmatched owners belong to Khewat No. (optional)", width=280,
     )
+
+    def _unit_dropdown(label: str) -> ft.Dropdown:
+        return ft.Dropdown(
+            label=label,
+            value="marla",
+            width=190,
+            options=[
+                ft.dropdown.Option(key, AREA_UNIT_LABELS[key])
+                for key in AREA_UNITS
+            ],
+        )
+
+    totals_unit_dropdown = _unit_dropdown("Totals unit (both tables)")
+    share_unit_dropdown = _unit_dropdown("Corrected share unit")
+    numerator_source_dropdown = ft.Dropdown(
+        label="Share numerator",
+        value="owner_area",
+        width=210,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in NUMERATOR_SOURCE_LABELS.items()
+        ],
+    )
+    denominator_source_dropdown = ft.Dropdown(
+        label="Share denominator",
+        value="land_total",
+        width=230,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in DENOMINATOR_SOURCE_LABELS.items()
+        ],
+    )
+    manual_numerator_field = ft.TextField(
+        label="Manual numerator (selected unit)", width=220,
+        hint_text="e.g. 100 or 10k5m",
+    )
+    manual_denominator_field = ft.TextField(
+        label="Manual denominator (selected unit)", width=220,
+        hint_text="e.g. 501 or 25-0-0",
+    )
+    apply_share_options_button = ft.OutlinedButton("Apply share options")
+    preview_options_note = ft.Text(
+        "Totals and both sides of the corrected share use the selected unit. "
+        "A plain manual number means that unit; explicit forms such as 10k5m "
+        "are also accepted.",
+        size=11, color="#64748B",
+    )
     preview_column = ft.Column(spacing=10)
 
     def _render_issues(issues: list[dict[str, Any]]) -> ft.Control:
@@ -1300,8 +1395,18 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ))
         return ft.Column(controls, spacing=6)
 
+    def refresh_share_option_visibility() -> None:
+        """Show manual inputs only for the sources that use them."""
+        manual_numerator_field.visible = (
+            (numerator_source_dropdown.value or "owner_area") == "manual"
+        )
+        manual_denominator_field.visible = (
+            (denominator_source_dropdown.value or "land_total") == "manual"
+        )
+
     def build_preview(_=None):
         nonlocal preview_groups
+        refresh_share_option_visibility()
         # Clear the previous preview first: a failed re-build must never leave
         # an old table that looks like the result of the latest mapping.
         preview_groups = []
@@ -1343,6 +1448,16 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             preview_groups = build_naqsha_preview(
                 land_rows, owner_rows,
                 unmatched_owner_khewat=unmatched_khewat_field.value or "",
+                share_unit=share_unit_dropdown.value or "marla",
+                numerator_source=(
+                    numerator_source_dropdown.value or "owner_area"
+                ),
+                denominator_source=(
+                    denominator_source_dropdown.value or "land_total"
+                ),
+                manual_numerator=manual_numerator_field.value or "",
+                manual_denominator=manual_denominator_field.value or "",
+                selected_land_rows=selected_land_rows,
             )
             issues = diagnose_naqsha_preview(
                 land_rows, owner_rows, preview_groups,
@@ -1385,9 +1500,47 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             status.value += " Corrections: " + " ".join(correction_warnings)
         page.update()
 
+    def _share_options_changed(_=None) -> None:
+        refresh_share_option_visibility()
+        build_preview()
+
+    totals_unit_dropdown.on_change = lambda _event: build_preview()
+    share_unit_dropdown.on_change = lambda _event: _share_options_changed()
+    numerator_source_dropdown.on_change = (
+        lambda _event: _share_options_changed()
+    )
+    denominator_source_dropdown.on_change = (
+        lambda _event: _share_options_changed()
+    )
+    apply_share_options_button.on_click = build_preview
+    refresh_share_option_visibility()
+
     def _render_group(
         group: dict[str, Any], issues: list[dict[str, Any]] | None = None,
     ) -> ft.Control:
+        totals_unit = totals_unit_dropdown.value or "marla"
+        denominator_source = (
+            denominator_source_dropdown.value or "land_total"
+        )
+        use_selected_rows = denominator_source == "selected_land_rows"
+        group_key = str(group["khewat_no"]).strip().casefold()
+        selected_numbers = selected_land_rows.get(group_key, set())
+        selected_indices = {
+            index for index, row in enumerate(group["land_rows"])
+            if row.get("row_number") in selected_numbers
+        }
+
+        def toggle_land_row(index: int, checked: bool) -> None:
+            row = group["land_rows"][index]
+            row_number = row.get("row_number")
+            if row_number is None:
+                return
+            numbers = selected_land_rows.setdefault(group_key, set())
+            if checked:
+                numbers.add(row_number)
+            else:
+                numbers.discard(row_number)
+
         checkage_color = {
             "valid": "#166534", "mismatch": "#B91C1C",
         }.get(group["checkage_status"], "#B45309")
@@ -1399,25 +1552,47 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         land_custom_headers, land_custom_cells = _custom_table_values(
             "land", group["land_rows"]
         )
-        land_table = _data_table(
+        land_headers = (
             ["Khewat", "Khatoni", "Square", "Killa", "Qism Arazi", "Area"]
-            + land_custom_headers + ["Status"],
+            + land_custom_headers + ["Status"]
+        )
+        land_total_row = (
+            ["TOTAL", "", "", "", "",
+             format_area_in_unit(group["land_total_marla"], totals_unit)]
+            + [""] * len(land_custom_headers) + [""]
+        )
+        land_table = _data_table(
+            land_headers,
             [[row["khewat_no"], row["khatoni_no"], row["square_no"],
               row["killa_no"], row["land_type"], row["area_text"]]
              + cells + [_row_status(row, "land", issues)]
              for row, cells in zip(group["land_rows"], land_custom_cells)],
+            selection_column=use_selected_rows,
+            selected_indices=selected_indices,
+            on_selection=toggle_land_row,
+            total_row=land_total_row,
         )
         owner_custom_headers, owner_custom_cells = _custom_table_values(
             "owner", group["owner_rows"]
         )
-        owner_table = _data_table(
+        owner_headers = (
             ["Owner", "Relation", "Parent", "Qaum", "Hissa", "Raqba",
-             "Corrected share"] + owner_custom_headers + ["Status"],
+             "Corrected share"] + owner_custom_headers + ["Status"]
+        )
+        owner_total_row = (
+            ["TOTAL", "", "", "", "",
+             format_area_in_unit(group["owner_total_marla"], totals_unit),
+             ""]
+            + [""] * len(owner_custom_headers) + [""]
+        )
+        owner_table = _data_table(
+            owner_headers,
             [[row["owner_name"] or row["owner_name_raw"], row["relation"],
               row["parent_name"], row["caste"], row["share_text"],
               row["area_text"], row["share_text_corrected"] or "—"]
              + cells + [_row_status(row, "owner", issues)]
              for row, cells in zip(group["owner_rows"], owner_custom_cells)],
+            total_row=owner_total_row,
         ) if group["owner_rows"] else ft.Text(
             "No owner rows were loaded for this khewat.", size=12,
             color="#64748B",
@@ -1430,9 +1605,12 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ),
                 ft.Text(
                     f"Land rows: {len(group['land_rows'])} · "
-                    f"Total land area: {group['land_total_text']} marla · "
-                    f"Owners: {len(group['owner_rows'])} · "
-                    f"Total owner area: {group['owner_total_text']} marla",
+                    f"Total land area: " + format_area_in_unit(
+                        group["land_total_marla"], totals_unit, with_unit=True,
+                    ) + f" · Owners: {len(group['owner_rows'])} · "
+                    f"Total owner area: " + format_area_in_unit(
+                        group["owner_total_marla"], totals_unit, with_unit=True,
+                    ),
                     size=11, color="#64748B",
                 ),
                 ft.Text(checkage_text, size=12, weight=ft.FontWeight.BOLD,
@@ -1693,6 +1871,40 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ],
         ))
 
+    def clear_all_loaded_data(_=None) -> None:
+        """Clear the current import only; saved khewats stay untouched."""
+        nonlocal preview_groups
+        for dataset in ("land", "owner"):
+            datasets[dataset] = {}
+        preview_groups = []
+        preview_column.controls = [ft.Text(
+            "No preview yet. Load both datasets, map columns, then build "
+            "the preview.",
+            size=12, color="#64748B",
+        )]
+        for control in (
+            land_paste, owner_paste, land_file_text, owner_file_text,
+            land_load_status, owner_load_status, unmatched_khewat_field,
+            manual_numerator_field, manual_denominator_field,
+        ):
+            control.value = ""
+        selected_land_rows.clear()
+        totals_unit_dropdown.value = "marla"
+        share_unit_dropdown.value = "marla"
+        numerator_source_dropdown.value = "owner_area"
+        denominator_source_dropdown.value = "land_total"
+        refresh_share_option_visibility()
+        for status_text in (land_load_status, owner_load_status):
+            status_text.color = "#64748B"
+        save_section.visible = False
+        status.value = (
+            "Loaded Naqsha files/data cleared. "
+            "Saved khewat records were not changed."
+        )
+        status.color = "#166534"
+        refresh_mapping_rows()
+        page.update()
+
     # ------------------------------------------------------------------
     # Layout (save_section is built here, after `save_records` exists,
     # so the button can reference the handler)
@@ -1713,6 +1925,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ft.OutlinedButton(
                 "Add / manage custom fields…",
                 on_click=lambda _: _open_custom_fields_dialog(),
+            ),
+            ft.OutlinedButton(
+                "Clear all loaded files/data",
+                on_click=clear_all_loaded_data,
             ),
             ft.Text(
                 "Choose dropdowns (one field at a time) or a spreadsheet-style "
@@ -1764,6 +1980,25 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                                 on_click=build_preview)], spacing=8),
     ])
     preview_section = _collapsible_card(page, "2. Preview, totals & checkage", [
+        ft.Column([
+            ft.Row(
+                [totals_unit_dropdown, share_unit_dropdown],
+                wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.Row(
+                [numerator_source_dropdown, denominator_source_dropdown,
+                 apply_share_options_button],
+                wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.Row(
+                [manual_numerator_field, manual_denominator_field],
+                wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            preview_options_note,
+        ], spacing=8),
         preview_column,
     ])
     save_section = _collapsible_card(page, "Save location", [

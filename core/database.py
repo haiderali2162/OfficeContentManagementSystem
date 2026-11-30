@@ -179,6 +179,7 @@ def initialize_database() -> None:
         migrate_valuation_columns()
         migrate_tax_rule_columns()
         migrate_naqsha_custom_columns()
+        migrate_naqsha_share_metadata_columns()
         migrate_khewat_schema()
 
 
@@ -553,6 +554,32 @@ def migrate_naqsha_custom_columns(database_engine=None) -> None:
                     connection.execute(text(
                         f'ALTER TABLE {table} ADD COLUMN "{name}" {sql_definition}'
                     ))
+
+
+def migrate_naqsha_share_metadata_columns(database_engine=None) -> None:
+    """Add the corrected-share snapshot column to older owner rows.
+
+    v0.2.48 lets the user choose the share unit and numerator/denominator
+    sources. The JSON snapshot keeps those choices with each saved row. This
+    additive SQLite migration never rewrites or drops existing data, and an
+    empty ``'{}'`` default keeps legacy rows valid.
+    """
+    database_engine = database_engine or engine
+    with database_engine.begin() as connection:
+        inspector = inspect(connection)
+        tables = set(inspector.get_table_names())
+        if "naqsha_owner_rows" not in tables:
+            return
+        present = {
+            column["name"]
+            for column in inspector.get_columns("naqsha_owner_rows")
+        }
+        if "share_calculation_json" not in present:
+            connection.execute(text(
+                "ALTER TABLE naqsha_owner_rows "
+                "ADD COLUMN \"share_calculation_json\" "
+                "TEXT NOT NULL DEFAULT '{}'"
+            ))
 
 
 def migrate_client_columns() -> None:

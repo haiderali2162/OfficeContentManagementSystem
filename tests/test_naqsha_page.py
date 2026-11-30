@@ -839,6 +839,67 @@ def test_clear_all_manual_values_restores_the_loaded_sheet(monkeypatch):
     assert any("No manual values yet." in text for text in _dialog_texts(dialog))
 
 
+def test_clear_all_loaded_data_resets_import_and_preview(monkeypatch):
+    """The new button clears unsaved data but leaves saved records alone."""
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(root, "Khewat No\tRaqba\n12\t2-0-0\n")
+    _load_owner_paste(root, "Name of Owner\tRaqba\nAli s/o Muhammad\t2-0-0\n")
+    _dropdown(root, "Totals unit (both tables)").value = "square_feet"
+    _dropdown(root, "Corrected share unit").value = "kanal"
+    _dropdown(root, "Share numerator").value = "manual"
+    _dropdown(root, "Share denominator").value = "manual"
+    _text_field(root, "Manual numerator (selected unit)").value = "1"
+    _text_field(root, "Manual denominator (selected unit)").value = "4"
+    _button(root, "Apply share options").on_click(object())
+
+    save_sections = [
+        item for item in _walk(root)
+        if isinstance(item, ft.Container)
+        and any(
+            isinstance(child, ft.Text) and child.value == "Save location"
+            for child in _walk(item)
+        )
+    ]
+    assert save_sections
+    save_section = save_sections[-1]
+    assert save_section.visible is True
+
+    _button(root, "Clear all loaded files/data").on_click(object())
+
+    status = _text_containing(root, "Loaded Naqsha files/data cleared.")
+    assert "Saved khewat records were not changed." in status.value
+    assert save_section.visible is False
+    assert _text_containing(root, "Load the Land Details data first.")
+    assert _text_containing(root, "Load the Owner Details data first.")
+    assert _text_containing(root, "No preview yet.")
+    assert _text_containing(root, "No saved khewat matches.")
+    assert _find(
+        root,
+        lambda item: isinstance(item, ft.Text)
+        and "Land Details loaded from sheet" in (item.value or ""),
+    ) is None
+    for label in (
+        "Paste Land Details here",
+        "Paste Owner Details here",
+    ):
+        paste = _find(
+            root,
+            lambda item, label=label: isinstance(item, ft.TextField)
+            and label in (item.label or ""),
+        )
+        assert paste.value == ""
+    assert _dropdown(root, "Totals unit (both tables)").value == "marla"
+    assert _dropdown(root, "Corrected share unit").value == "marla"
+    assert _dropdown(root, "Share numerator").value == "owner_area"
+    assert _dropdown(root, "Share denominator").value == "land_total"
+    assert _text_field(root, "Manual numerator (selected unit)").value == ""
+    assert _text_field(root, "Manual denominator (selected unit)").value == ""
+    assert _text_field(root, "Manual numerator (selected unit)").visible is False
+    assert _text_field(root, "Manual denominator (selected unit)").visible is False
+
+
 def _owner_preview_table(root):
     tables = [
         control for control in _walk(root) if isinstance(control, ft.DataTable)
@@ -847,6 +908,98 @@ def _owner_preview_table(root):
         table for table in tables
         if any(text == "Owner" for text in _datatable_texts(table))
     )
+
+
+def _land_preview_table(root):
+    tables = [
+        control for control in _walk(root) if isinstance(control, ft.DataTable)
+    ]
+    return next(
+        table for table in tables
+        if any(text == "Khewat" for text in _datatable_texts(table))
+    )
+
+
+def test_preview_totals_and_share_use_selected_units(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(root, "Khewat No\tRaqba\n12\t2-0-0\n")
+    _load_owner_paste(root, "Name of Owner\tRaqba\nAli s/o Muhammad\t1-0-0\n")
+    _button(root, "Build preview & checkage").on_click(object())
+
+    land_texts = _datatable_texts(_land_preview_table(root))
+    owner_texts = _datatable_texts(_owner_preview_table(root))
+    assert "TOTAL" in land_texts and "40" in land_texts
+    assert "TOTAL" in owner_texts and "20" in owner_texts
+    assert "20/40" in owner_texts
+
+    _dropdown(root, "Totals unit (both tables)").value = "square_feet"
+    _dropdown(root, "Totals unit (both tables)").on_change(object())
+    _dropdown(root, "Corrected share unit").value = "square_feet"
+    _dropdown(root, "Corrected share unit").on_change(object())
+
+    land_texts = _datatable_texts(_land_preview_table(root))
+    owner_texts = _datatable_texts(_owner_preview_table(root))
+    assert "10880" in land_texts
+    assert "5440" in owner_texts and "20/40" not in owner_texts
+    assert "5440/10880 sq ft" in owner_texts
+    assert _text_containing(root, "Total land area: 10880 sq ft")
+    assert _text_containing(root, "Total owner area: 5440 sq ft")
+
+
+def test_selected_land_rows_denominator_survives_unit_change(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(
+        root,
+        "Khewat No\tSquare\tRaqba\n12\t5\t1-0-0\n"
+        "12\t5\t1-0-0\n12\t6\t2-0-0\n",
+    )
+    _load_owner_paste(root, "Name of Owner\tRaqba\nAli s/o Muhammad\t1-0-0\n")
+    _dropdown(root, "Share denominator").value = "selected_land_rows"
+    _dropdown(root, "Share denominator").on_change(object())
+
+    table = _land_preview_table(root)
+    checkboxes = [
+        control
+        for row in table.rows for cell in row.cells
+        for control in _walk(cell) if isinstance(control, ft.Checkbox)
+    ]
+    assert len(checkboxes) == 3
+    checkboxes[0].on_change(SimpleNamespace(value=True))
+    checkboxes[1].on_change(SimpleNamespace(value=True))
+    _button(root, "Apply share options").on_click(object())
+    assert "20/40" in _datatable_texts(_owner_preview_table(root))
+
+    _dropdown(root, "Totals unit (both tables)").value = "kanal"
+    _dropdown(root, "Totals unit (both tables)").on_change(object())
+    assert "20/40" in _datatable_texts(_owner_preview_table(root))
+    selected_again = [
+        control
+        for row in _land_preview_table(root).rows for cell in row.cells
+        for control in _walk(cell) if isinstance(control, ft.Checkbox)
+    ]
+    assert [control.value for control in selected_again] == [True, True, False]
+
+
+def test_checkage_warning_shows_exact_unrounded_totals(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(root, "Khewat No\tRaqba\n959\t500m270.912f\n")
+    _load_owner_paste(
+        root, "Name of Owner\tRaqba\nAli s/o Muhammad\t501m1.088f\n"
+    )
+    _button(root, "Build preview & checkage").on_click(object())
+
+    texts = [_text_containing(root, snippet).value for snippet in (
+        "owner total 501.004 marla",
+        "land total 500.996 marla",
+        "Difference 0.008 marla",
+    )]
+    assert all(texts)
 
 
 def test_preview_refreshes_after_owner_mapping_is_fixed(monkeypatch):

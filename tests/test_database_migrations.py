@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from core.database import (
     migrate_khewat_schema,
     migrate_naqsha_custom_columns,
+    migrate_naqsha_share_metadata_columns,
     migrate_tax_rule_columns,
     migrate_valuation_columns,
 )
@@ -132,6 +133,70 @@ def test_naqsha_custom_column_migration_is_a_noop_on_current_tables(tmp_path):
             for item in inspect(engine).get_columns("naqsha_land_rows")
         }
         assert list(columns).count("custom_values_json") == 1
+    finally:
+        engine.dispose()
+
+
+def test_legacy_owner_rows_get_share_snapshot_column_additively(tmp_path):
+    """Old owner rows gain share_calculation_json without changing values."""
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'legacy_naqsha_share.sqlite3').as_posix()}"
+    )
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                CREATE TABLE naqsha_owner_rows (
+                    id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL,
+                    owner_name VARCHAR(200) NOT NULL DEFAULT '',
+                    share_text_corrected VARCHAR(60) NOT NULL DEFAULT ''
+                )
+            """)
+            connection.exec_driver_sql(
+                "INSERT INTO naqsha_owner_rows "
+                "(id, record_id, owner_name, share_text_corrected) "
+                "VALUES (9, 1, 'Ali', '20/80')"
+            )
+
+        migrate_naqsha_share_metadata_columns(engine)
+        migrate_naqsha_share_metadata_columns(engine)
+
+        columns = {
+            item["name"]
+            for item in inspect(engine).get_columns("naqsha_owner_rows")
+        }
+        assert "share_calculation_json" in columns
+        with engine.connect() as connection:
+            row = connection.exec_driver_sql(
+                "SELECT owner_name, share_text_corrected, "
+                "share_calculation_json FROM naqsha_owner_rows WHERE id=9"
+            ).first()
+            assert row == ("Ali", "20/80", "{}")
+    finally:
+        engine.dispose()
+
+
+def test_share_snapshot_migration_is_a_noop_on_current_tables(tmp_path):
+    from core.database import Base
+    from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord  # noqa: F401
+
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'current_naqsha_share.sqlite3').as_posix()}"
+    )
+    try:
+        Base.metadata.create_all(
+            engine,
+            tables=[
+                NaqshaRecord.__table__,
+                NaqshaLandRow.__table__,
+                NaqshaOwnerRow.__table__,
+            ],
+        )
+        migrate_naqsha_share_metadata_columns(engine)
+        columns = {
+            item["name"]
+            for item in inspect(engine).get_columns("naqsha_owner_rows")
+        }
+        assert list(columns).count("share_calculation_json") == 1
     finally:
         engine.dispose()
 
