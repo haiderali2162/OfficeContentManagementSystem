@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from core.database import (
     migrate_khewat_schema,
     migrate_naqsha_custom_columns,
+    migrate_naqsha_rounding_columns,
     migrate_naqsha_share_metadata_columns,
     migrate_tax_rule_columns,
     migrate_valuation_columns,
@@ -197,6 +198,69 @@ def test_share_snapshot_migration_is_a_noop_on_current_tables(tmp_path):
             for item in inspect(engine).get_columns("naqsha_owner_rows")
         }
         assert list(columns).count("share_calculation_json") == 1
+    finally:
+        engine.dispose()
+
+
+def test_legacy_naqsha_records_get_rounding_context_column_additively(tmp_path):
+    """Old khewat records gain rounding_json without changing saved rows."""
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'legacy_naqsha_rounding.sqlite3').as_posix()}"
+    )
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                CREATE TABLE naqsha_records (
+                    id INTEGER PRIMARY KEY,
+                    mauza VARCHAR(200) NOT NULL DEFAULT '',
+                    khewat_no VARCHAR(100) NOT NULL DEFAULT ''
+                )
+            """)
+            connection.exec_driver_sql(
+                "INSERT INTO naqsha_records (id, mauza, khewat_no) "
+                "VALUES (4, 'Anmba', '12')"
+            )
+
+        migrate_naqsha_rounding_columns(engine)
+        migrate_naqsha_rounding_columns(engine)  # startup runs every launch
+
+        columns = {
+            item["name"]
+            for item in inspect(engine).get_columns("naqsha_records")
+        }
+        assert "rounding_json" in columns
+        with engine.connect() as connection:
+            row = connection.exec_driver_sql(
+                "SELECT mauza, khewat_no, rounding_json "
+                "FROM naqsha_records WHERE id=4"
+            ).first()
+            assert row == ("Anmba", "12", "{}")
+    finally:
+        engine.dispose()
+
+
+def test_naqsha_rounding_migration_is_a_noop_on_current_tables(tmp_path):
+    from core.database import Base
+    from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord  # noqa: F401
+
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'current_naqsha_rounding.sqlite3').as_posix()}"
+    )
+    try:
+        Base.metadata.create_all(
+            engine,
+            tables=[
+                NaqshaRecord.__table__,
+                NaqshaLandRow.__table__,
+                NaqshaOwnerRow.__table__,
+            ],
+        )
+        migrate_naqsha_rounding_columns(engine)
+        columns = {
+            item["name"]
+            for item in inspect(engine).get_columns("naqsha_records")
+        }
+        assert list(columns).count("rounding_json") == 1
     finally:
         engine.dispose()
 

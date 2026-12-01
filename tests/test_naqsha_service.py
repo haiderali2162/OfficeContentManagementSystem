@@ -913,3 +913,184 @@ def test_saved_owner_row_keeps_share_calculation_snapshot(naqsha_database):
     assert snapshot["denominator_source"] == "land_total"
     assert snapshot["numerator_value_marla"] == "20"
     assert snapshot["denominator_value_marla"] == "285"
+
+
+def test_rounding_options_validate_methods_precision_and_columns():
+    defaults = naqsha_service.normalize_rounding_options()
+    assert defaults["scope"] == "display_checkage"
+    assert defaults["precision_mode"] == "global"
+    assert defaults["method"] == "none"
+    assert defaults["decimals"] == 2
+    assert set(defaults["columns"]) == set(naqsha_service.ROUNDING_COLUMNS)
+
+    invalid = naqsha_service.normalize_rounding_options({
+        "scope": "invented", "precision_mode": "other", "method": "up",
+        "decimals": 99,
+    })
+    assert invalid["scope"] == "display_checkage"
+    assert invalid["precision_mode"] == "global"
+    assert invalid["method"] == "none"
+    assert invalid["decimals"] == 6  # capped to a deliberate safe maximum
+
+    per_column = naqsha_service.normalize_rounding_options({
+        "scope": "stored_values", "precision_mode": "per_column",
+        "method": "round", "decimals": 4,
+        "columns": {
+            "land_area": {"method": "floor", "decimals": 0},
+            "owner_area": {"method": "ceiling", "decimals": 1},
+        },
+    })
+    assert naqsha_service.rounding_for_column(
+        per_column, "land_area"
+    ) == ("floor", 0)
+    assert naqsha_service.rounding_for_column(
+        per_column, "owner_area"
+    ) == ("ceiling", 1)
+    assert naqsha_service.rounding_for_column(
+        per_column, "corrected_share"
+    ) == ("round", 4)
+
+    fixed = naqsha_service.normalize_rounding_options({
+        "precision_mode": "fixed_2", "method": "ceiling", "decimals": 5,
+    })
+    assert naqsha_service.rounding_for_column(
+        fixed, "totals"
+    ) == ("ceiling", 2)
+
+    assert naqsha_service.round_decimal(
+        Decimal("1.25"), "round", 1
+    ) == Decimal("1.3")
+    assert naqsha_service.round_decimal(
+        Decimal("1.29"), "floor", 1
+    ) == Decimal("1.2")
+    assert naqsha_service.round_decimal(
+        Decimal("1.21"), "ceiling", 1
+    ) == Decimal("1.3")
+    assert naqsha_service.round_decimal(
+        Decimal("1.23456789"), "none", 0
+    ) == Decimal("1.23456789")
+
+
+def test_rounding_scope_controls_checkage_without_rewriting_source_values():
+    exact_artifact = Decimal("501.0000000000000000000000001")
+    land = [_area_row("959", 2, exact_artifact)]
+    owner = [{
+        **_area_row("959", 2, Decimal("501")),
+        "owner_name": "Ali",
+        "owner_name_raw": "Ali s/o Muhammad",
+        "relation": "s/o",
+        "parent_name": "Muhammad",
+        "caste": "Rajput",
+        "share_text": "1/1",
+    }]
+    rounded_checkage = naqsha_service.normalize_rounding_options({
+        "scope": "display_checkage", "precision_mode": "global",
+        "method": "round", "decimals": 0,
+    })
+    group = naqsha_service.summarize_khewat_group(
+        land, owner, rounding=rounded_checkage,
+    )
+    assert group["land_total_marla"] == exact_artifact
+    assert group["land_total_text"] == "501"
+    assert group["owner_total_text"] == "501"
+    assert group["checkage_status"] == "valid"
+    issues = naqsha_service.diagnose_naqsha_preview(
+        land, owner, [group], rounding=rounded_checkage,
+    )
+    assert not any(issue["number"] == "NAQ-009" for issue in issues)
+
+    display_only = naqsha_service.normalize_rounding_options({
+        "scope": "display_only", "precision_mode": "global",
+        "method": "round", "decimals": 0,
+    })
+    display_group = naqsha_service.summarize_khewat_group(
+        land, owner, rounding=display_only,
+    )
+    assert display_group["land_total_text"] == "501"
+    assert display_group["checkage_status"] == "mismatch"
+    assert display_group["land_total_compare_marla"] == exact_artifact
+    display_issues = naqsha_service.diagnose_naqsha_preview(
+        land, owner, [display_group], rounding=display_only,
+    )
+    checkage = next(
+        issue for issue in display_issues if issue["number"] == "NAQ-009"
+    )
+    assert "Difference 0.0000000000000000000000001 marla" in checkage["message"]
+    assert "Checkage always uses exact areas" in checkage["fix"]
+
+    row = {"area_text": "500m270.912f", "area_marla": Decimal("500.996")}
+    assert naqsha_service.format_row_area_in_unit(
+        row, "marla", rounding=None, column="land_area",
+    ) == "500m270.912f"
+    assert naqsha_service.format_row_area_in_unit(
+        row, "marla", rounding=rounded_checkage, column="land_area",
+    ) == "501"
+
+
+def test_stored_values_scope_rounds_parsed_areas_and_saves_context(
+    naqsha_database,
+):
+    options = naqsha_service.normalize_rounding_options({
+        "scope": "stored_values", "precision_mode": "per_column",
+        "method": "none", "decimals": 2,
+        "columns": {
+            "land_area": {"method": "round", "decimals": 0},
+            "owner_area": {"method": "round", "decimals": 0},
+            "corrected_share": {"method": "round", "decimals": 0},
+            "totals": {"method": "round", "decimals": 0},
+        },
+    })
+    exact_artifact = Decimal("501.0000000000000000000000001")
+    land = [_area_row("959", 2, exact_artifact)]
+    owner = [{
+        **_area_row("959", 2, Decimal("501")),
+        "owner_name": "Ali",
+        "owner_name_raw": "Ali s/o Muhammad",
+        "relation": "s/o",
+        "parent_name": "Muhammad",
+        "caste": "Rajput",
+        "share_text": "1/1",
+    }]
+    groups = naqsha_service.build_naqsha_preview(
+        land, owner, rounding=options,
+    )
+    assert groups[0]["land_rows"][0]["area_marla"] == Decimal("501")
+    # The raw cell text is preserved; only the parsed numeric value is rounded.
+    assert groups[0]["land_rows"][0]["area_text"] == str(exact_artifact)
+
+    result = naqsha_service.save_naqsha_records(
+        {
+            "province": "Punjab", "district": "Lahore", "tehsil": "Lahore",
+            "qanoongoi": "Q1", "mauza": "Rounded Mauza",
+            "source_note": "synthetic rounding test",
+        },
+        groups,
+    )
+    assert result["records"] == 1
+    record = naqsha_service.list_naqsha_records(mauza="Rounded Mauza")[0]
+    assert record["rounding"]["scope"] == "stored_values"
+    assert record["land_rows"][0]["area_marla"] == Decimal("501")
+    assert record["land_rows"][0]["area_text"] == str(exact_artifact)
+    summary = naqsha_service.summarize_naqsha_record(record)
+    assert summary["land_total_text"] == "501"
+    assert summary["checkage_status"] == "valid"
+
+    # Saving without an explicit argument still stores the preview's context.
+    assert groups[0]["rounding"]["precision_mode"] == "per_column"
+
+
+def test_saved_record_without_rounding_context_remains_exact(naqsha_database):
+    # The database stores four decimal places (the existing model precision),
+    # so this test uses a value that survives that storage unchanged.
+    stored_exact = Decimal("501.1234")
+    groups = naqsha_service.build_naqsha_preview(
+        [_area_row("959", 2, stored_exact)], [],
+    )
+    naqsha_service.save_naqsha_records(
+        {"mauza": "Exact Mauza", "district": "Lahore"}, groups,
+    )
+    record = naqsha_service.list_naqsha_records(mauza="Exact Mauza")[0]
+    assert record["rounding"] == {}
+    assert record["land_rows"][0]["area_marla"] == stored_exact
+    summary = naqsha_service.summarize_naqsha_record(record)
+    assert summary["land_total_text"] == "501.1234"

@@ -37,6 +37,12 @@ empty tail in the load status. v0.2.47 adds one button to clear all unsaved
 files/data without touching saved khewat records. v0.2.48 adds selectable unit
 totals, selectable corrected-share units/sources, land-row selection for the
 denominator, and exact checkage warning values.
+v0.2.49 adds opt-in rounding controls: scope (display+checkage, parsed areas
+before storage, or display only), precision mode (one global method/decimals,
+fixed two decimals, or per-column settings), method, and decimal places. The
+choices drive the preview rows, totals, checkage, and saved rounding context
+so tiny arithmetic artifacts can be cleared without silently rewriting source
+text unless the user explicitly chooses the stored-values scope.
 """
 
 from __future__ import annotations
@@ -54,6 +60,10 @@ from services.naqsha_service import (
     EMPTY_COLUMN_KEY,
     NUMERATOR_SOURCE_LABELS,
     NUMERATOR_SOURCES,
+    PRECISION_MODE_LABELS,
+    ROUNDING_COLUMNS,
+    ROUNDING_METHOD_LABELS,
+    ROUNDING_SCOPE_LABELS,
     NaqshaError,
     add_custom_field,
     apply_naqsha_corrections,
@@ -68,13 +78,17 @@ from services.naqsha_service import (
     fields_for_dataset,
     find_empty_columns,
     format_area_in_unit,
+    format_row_area_in_unit,
     get_custom_fields,
+    get_rounding_options,
     list_naqsha_context_suggestions,
     list_naqsha_records,
     mapping_to_column_fields,
+    normalize_rounding_options,
     number_preview_issues,
     parse_pasted_table,
     save_naqsha_records,
+    save_rounding_options,
     suggest_column_mapping,
     suggest_sheet_index,
     summarize_naqsha_record,
@@ -1323,7 +1337,148 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         "are also accepted.",
         size=11, color="#64748B",
     )
+
+    # v0.2.49: rounding is opt-in. Scope, precision mode, method, and decimal
+    # places are all visible so the user can choose the result that suits the
+    # current khewat. Identifiers are never rounded; only Raqba/share/totals.
+    saved_rounding = get_rounding_options()
+    rounding_scope_dropdown = ft.Dropdown(
+        label="Rounding scope",
+        value=saved_rounding["scope"],
+        width=360,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in ROUNDING_SCOPE_LABELS.items()
+        ],
+    )
+    rounding_precision_dropdown = ft.Dropdown(
+        label="Rounding precision",
+        value=saved_rounding["precision_mode"],
+        width=310,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in PRECISION_MODE_LABELS.items()
+        ],
+    )
+    rounding_method_dropdown = ft.Dropdown(
+        label="Rounding method",
+        value=saved_rounding["method"],
+        width=210,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in ROUNDING_METHOD_LABELS.items()
+        ],
+    )
+    rounding_decimals_dropdown = ft.Dropdown(
+        label="Decimal places",
+        value=str(saved_rounding["decimals"]),
+        width=140,
+        options=[
+            ft.dropdown.Option(str(value), str(value))
+            for value in range(0, 7)
+        ],
+    )
+    rounding_column_controls: dict[str, dict[str, ft.Dropdown]] = {}
+    rounding_column_rows: list[ft.Control] = []
+    for column, column_label in ROUNDING_COLUMNS.items():
+        column_settings = saved_rounding["columns"].get(
+            column, {"method": saved_rounding["method"],
+                     "decimals": saved_rounding["decimals"]},
+        )
+        method_control = ft.Dropdown(
+            label=f"{column_label} method",
+            value=column_settings["method"],
+            width=210,
+            options=[
+                ft.dropdown.Option(key, text)
+                for key, text in ROUNDING_METHOD_LABELS.items()
+            ],
+        )
+        decimals_control = ft.Dropdown(
+            label=f"{column_label} decimals",
+            value=str(column_settings["decimals"]),
+            width=160,
+            options=[
+                ft.dropdown.Option(str(value), str(value))
+                for value in range(0, 7)
+            ],
+        )
+        rounding_column_controls[column] = {
+            "method": method_control, "decimals": decimals_control,
+        }
+        rounding_column_rows.append(ft.Row(
+            [
+                ft.Text(column_label, size=11, width=150),
+                method_control, decimals_control,
+            ],
+            wrap=True, spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ))
+    rounding_column_container = ft.Column(
+        rounding_column_rows, spacing=6, visible=False,
+    )
+    apply_rounding_button = ft.OutlinedButton("Apply & save rounding")
+    rounding_note = ft.Text("", size=11, color="#64748B")
+    rounding_warning = ft.Text("", size=11, color="#B91C1C", selectable=True)
+    rounding_save_warning = ""
     preview_column = ft.Column(spacing=10)
+
+    def _rounding_decimals(control: ft.Dropdown) -> int:
+        try:
+            return max(0, min(6, int(control.value or 2)))
+        except (TypeError, ValueError):
+            return 2
+
+    def _current_rounding_options() -> dict[str, Any]:
+        columns = {
+            column: {
+                "method": controls["method"].value or "none",
+                "decimals": _rounding_decimals(controls["decimals"]),
+            }
+            for column, controls in rounding_column_controls.items()
+        }
+        return normalize_rounding_options({
+            "scope": rounding_scope_dropdown.value or "display_checkage",
+            "precision_mode": (
+                rounding_precision_dropdown.value or "global"
+            ),
+            "method": rounding_method_dropdown.value or "none",
+            "decimals": _rounding_decimals(rounding_decimals_dropdown),
+            "columns": columns,
+        })
+
+    def refresh_rounding_visibility() -> None:
+        mode = rounding_precision_dropdown.value or "global"
+        rounding_method_dropdown.visible = mode != "per_column"
+        rounding_decimals_dropdown.visible = mode == "global"
+        rounding_column_container.visible = mode == "per_column"
+        scope = rounding_scope_dropdown.value or "display_checkage"
+        notes = {
+            "display_checkage": (
+                "Display and checkage use the selected rounding. Saved "
+                "Raqba values keep their exact source areas."
+            ),
+            "stored_values": (
+                "Parsed Raqba values are rounded before totals and before "
+                "they are saved with the khewat."
+            ),
+            "display_only": (
+                "Only the display is rounded. Checkage still compares exact "
+                "areas, so the warning may remain."
+            ),
+        }
+        decimals_note = (
+            "Decimal places apply in the displayed unit; checkage is in marla."
+            if mode != "per_column"
+            else "Each area column uses its own method and decimal places."
+        )
+        rounding_note.value = f"{notes.get(scope, '')} {decimals_note} " + (
+            "Khewat, Khatoni, Square and Killa numbers are never rounded."
+        )
+
+    def _rounding_changed(_=None) -> None:
+        refresh_rounding_visibility()
+        build_preview()
 
     def _render_issues(issues: list[dict[str, Any]]) -> ft.Control:
         """Show issue -> fix guidance; never hide a partial preview."""
@@ -1407,6 +1562,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     def build_preview(_=None):
         nonlocal preview_groups
         refresh_share_option_visibility()
+        refresh_rounding_visibility()
+        rounding_options = _current_rounding_options()
         # Clear the previous preview first: a failed re-build must never leave
         # an old table that looks like the result of the latest mapping.
         preview_groups = []
@@ -1458,6 +1615,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 manual_numerator=manual_numerator_field.value or "",
                 manual_denominator=manual_denominator_field.value or "",
                 selected_land_rows=selected_land_rows,
+                rounding=rounding_options,
             )
             issues = diagnose_naqsha_preview(
                 land_rows, owner_rows, preview_groups,
@@ -1465,6 +1623,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 owner_mapping=effective_owner_mapping,
                 unmatched_owner_khewat=unmatched_khewat_field.value or "",
                 owner_source_rows=effective_owner_rows,
+                rounding=rounding_options,
             )
         except NaqshaError as exc:
             status.value = str(exc)
@@ -1498,10 +1657,25 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         )
         if correction_warnings:
             status.value += " Corrections: " + " ".join(correction_warnings)
+        rounding_warning.value = rounding_save_warning
+        if rounding_save_warning:
+            status.value += " " + rounding_save_warning
         page.update()
 
     def _share_options_changed(_=None) -> None:
         refresh_share_option_visibility()
+        build_preview()
+
+    def apply_rounding_options(_=None) -> None:
+        nonlocal rounding_save_warning
+        try:
+            save_rounding_options(_current_rounding_options())
+            rounding_save_warning = ""
+        except Exception as exc:
+            rounding_save_warning = (
+                "Rounding is applied to this preview, but the preference "
+                f"could not be saved: {exc}"
+            )
         build_preview()
 
     totals_unit_dropdown.on_change = lambda _event: build_preview()
@@ -1513,12 +1687,25 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         lambda _event: _share_options_changed()
     )
     apply_share_options_button.on_click = build_preview
+    for rounding_control in (
+        rounding_scope_dropdown, rounding_precision_dropdown,
+        rounding_method_dropdown, rounding_decimals_dropdown,
+        *[
+            control
+            for controls in rounding_column_controls.values()
+            for control in controls.values()
+        ],
+    ):
+        rounding_control.on_change = _rounding_changed
+    apply_rounding_button.on_click = apply_rounding_options
     refresh_share_option_visibility()
+    refresh_rounding_visibility()
 
     def _render_group(
         group: dict[str, Any], issues: list[dict[str, Any]] | None = None,
     ) -> ft.Control:
         totals_unit = totals_unit_dropdown.value or "marla"
+        rounding_options = _current_rounding_options()
         denominator_source = (
             denominator_source_dropdown.value or "land_total"
         )
@@ -1558,13 +1745,20 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         )
         land_total_row = (
             ["TOTAL", "", "", "", "",
-             format_area_in_unit(group["land_total_marla"], totals_unit)]
+             format_area_in_unit(
+                 group["land_total_marla"], totals_unit,
+                 rounding=rounding_options, column="totals",
+             )]
             + [""] * len(land_custom_headers) + [""]
         )
         land_table = _data_table(
             land_headers,
             [[row["khewat_no"], row["khatoni_no"], row["square_no"],
-              row["killa_no"], row["land_type"], row["area_text"]]
+              row["killa_no"], row["land_type"],
+              format_row_area_in_unit(
+                  row, totals_unit, rounding=rounding_options,
+                  column="land_area",
+              )]
              + cells + [_row_status(row, "land", issues)]
              for row, cells in zip(group["land_rows"], land_custom_cells)],
             selection_column=use_selected_rows,
@@ -1581,7 +1775,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         )
         owner_total_row = (
             ["TOTAL", "", "", "", "",
-             format_area_in_unit(group["owner_total_marla"], totals_unit),
+             format_area_in_unit(
+                 group["owner_total_marla"], totals_unit,
+                 rounding=rounding_options, column="totals",
+             ),
              ""]
             + [""] * len(owner_custom_headers) + [""]
         )
@@ -1589,7 +1786,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             owner_headers,
             [[row["owner_name"] or row["owner_name_raw"], row["relation"],
               row["parent_name"], row["caste"], row["share_text"],
-              row["area_text"], row["share_text_corrected"] or "—"]
+              format_row_area_in_unit(
+                  row, totals_unit, rounding=rounding_options,
+                  column="owner_area",
+              ),
+              row["share_text_corrected"] or "—"]
              + cells + [_row_status(row, "owner", issues)]
              for row, cells in zip(group["owner_rows"], owner_custom_cells)],
             total_row=owner_total_row,
@@ -1606,10 +1807,14 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ft.Text(
                     f"Land rows: {len(group['land_rows'])} · "
                     f"Total land area: " + format_area_in_unit(
-                        group["land_total_marla"], totals_unit, with_unit=True,
+                        group["land_total_marla"], totals_unit,
+                        with_unit=True, rounding=rounding_options,
+                        column="totals",
                     ) + f" · Owners: {len(group['owner_rows'])} · "
                     f"Total owner area: " + format_area_in_unit(
-                        group["owner_total_marla"], totals_unit, with_unit=True,
+                        group["owner_total_marla"], totals_unit,
+                        with_unit=True, rounding=rounding_options,
+                        column="totals",
                     ),
                     size=11, color="#64748B",
                 ),
@@ -1689,6 +1894,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     "source_note": source_note_field.value,
                 },
                 preview_groups,
+                rounding=_current_rounding_options(),
             )
         except NaqshaError as exc:
             status.value = str(exc)
@@ -1894,6 +2100,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         numerator_source_dropdown.value = "owner_area"
         denominator_source_dropdown.value = "land_total"
         refresh_share_option_visibility()
+        refresh_rounding_visibility()
         for status_text in (land_load_status, owner_load_status):
             status_text.color = "#64748B"
         save_section.visible = False
@@ -1998,6 +2205,26 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             preview_options_note,
+            ft.Divider(height=8),
+            ft.Text(
+                "Rounding (optional)", size=13, weight=ft.FontWeight.W_600,
+            ),
+            ft.Row(
+                [rounding_scope_dropdown, rounding_precision_dropdown],
+                wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.Row(
+                [
+                    rounding_method_dropdown, rounding_decimals_dropdown,
+                    apply_rounding_button,
+                ],
+                wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            rounding_column_container,
+            rounding_note,
+            rounding_warning,
         ], spacing=8),
         preview_column,
     ])

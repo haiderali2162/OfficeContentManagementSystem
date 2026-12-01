@@ -180,6 +180,7 @@ def initialize_database() -> None:
         migrate_tax_rule_columns()
         migrate_naqsha_custom_columns()
         migrate_naqsha_share_metadata_columns()
+        migrate_naqsha_rounding_columns()
         migrate_khewat_schema()
 
 
@@ -578,6 +579,31 @@ def migrate_naqsha_share_metadata_columns(database_engine=None) -> None:
             connection.execute(text(
                 "ALTER TABLE naqsha_owner_rows "
                 "ADD COLUMN \"share_calculation_json\" "
+                "TEXT NOT NULL DEFAULT '{}'"
+            ))
+
+
+def migrate_naqsha_rounding_columns(database_engine=None) -> None:
+    """Add the saved rounding-context column to older Naqsha records.
+
+    v0.2.49 lets the user choose the rounding scope/method/precision. The
+    additive JSON column records that choice on each saved khewat without
+    rewriting existing records. Legacy rows keep an empty '{}' context.
+    """
+    database_engine = database_engine or engine
+    with database_engine.begin() as connection:
+        inspector = inspect(connection)
+        tables = set(inspector.get_table_names())
+        if "naqsha_records" not in tables:
+            return
+        present = {
+            column["name"]
+            for column in inspector.get_columns("naqsha_records")
+        }
+        if "rounding_json" not in present:
+            connection.execute(text(
+                "ALTER TABLE naqsha_records "
+                "ADD COLUMN \"rounding_json\" "
                 "TEXT NOT NULL DEFAULT '{}'"
             ))
 

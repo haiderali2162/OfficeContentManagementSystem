@@ -39,6 +39,12 @@ unique reference number and only reports blank Dataset B rows when the mapped
 source columns themselves have no data. v0.2.48 adds user-selected total/share
 units and numerator/denominator sources, saves the calculation snapshot beside
 each owner row, and shows exact (unrounded) totals in checkage warnings.
+v0.2.49 adds opt-in rounding for the displayed/checkage totals, parsed areas
+before storage, or display only. Scope, precision mode (global, fixed two
+decimals, per-column), method (half-up, floor, ceiling), and decimal places
+are validated here; identifiers are never rounded. Each saved khewat keeps its
+rounding context so later views reproduce the same result, while legacy
+records stay exact.
 """
 
 from __future__ import annotations
@@ -47,7 +53,10 @@ import csv
 import io
 import json
 import re
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import (
+    Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP,
+    localcontext,
+)
 from fractions import Fraction
 from typing import Any, Iterable
 
@@ -138,6 +147,42 @@ DENOMINATOR_SOURCE_LABELS = {
     "selected_land_rows": "Selected land rows",
     "owner_total": "Owner total",
     "manual": "Manual value",
+}
+
+# v0.2.49: user-selected area rounding. Identifiers (Khewat/Khatoni/Square/
+# Killa) are never rounded; only area-bearing values and totals are.
+ROUNDING_SCOPE_LABELS = {
+    "display_checkage": "Round display + checkage (keep exact saved areas)",
+    "stored_values": "Round parsed areas before totals/storage",
+    "display_only": "Round display only (exact checkage)",
+}
+PRECISION_MODE_LABELS = {
+    "global": "One method + decimals for all areas",
+    "fixed_2": "One method, fixed 2 decimals",
+    "per_column": "Separate method + decimals per area column",
+}
+ROUNDING_METHOD_LABELS = {
+    "none": "No rounding (exact)",
+    "round": "Round (half up)",
+    "floor": "Floor",
+    "ceiling": "Ceiling",
+}
+ROUNDING_COLUMNS = {
+    "land_area": "Land Raqba",
+    "owner_area": "Owner Raqba",
+    "corrected_share": "Corrected share",
+    "totals": "Totals / checkage",
+}
+NAQSHA_ROUNDING_KEY = "naqsha.rounding"
+DEFAULT_NAQSHA_ROUNDING = {
+    "scope": "display_checkage",
+    "precision_mode": "global",
+    "method": "none",
+    "decimals": 2,
+    "columns": {
+        column: {"method": "none", "decimals": 2}
+        for column in ROUNDING_COLUMNS
+    },
 }
 
 
@@ -798,6 +843,150 @@ def _decimal_or_none(value: Any) -> Decimal | None:
     return Decimal(str(value))
 
 
+def normalize_rounding_options(raw: Any = None) -> dict[str, Any]:
+    """Validate user rounding choices with exact-safe defaults."""
+    source = raw if isinstance(raw, dict) else {}
+    scope = str(source.get("scope") or DEFAULT_NAQSHA_ROUNDING["scope"])
+    precision_mode = str(
+        source.get("precision_mode")
+        or DEFAULT_NAQSHA_ROUNDING["precision_mode"]
+    )
+    method = str(source.get("method") or DEFAULT_NAQSHA_ROUNDING["method"])
+    if scope not in ROUNDING_SCOPE_LABELS:
+        scope = DEFAULT_NAQSHA_ROUNDING["scope"]
+    if precision_mode not in PRECISION_MODE_LABELS:
+        precision_mode = DEFAULT_NAQSHA_ROUNDING["precision_mode"]
+    if method not in ROUNDING_METHOD_LABELS:
+        method = DEFAULT_NAQSHA_ROUNDING["method"]
+
+    def safe_decimals(value: Any) -> int:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return int(DEFAULT_NAQSHA_ROUNDING["decimals"])
+        return max(0, min(6, number))
+
+    columns: dict[str, dict[str, Any]] = {}
+    raw_columns = source.get("columns")
+    raw_columns = raw_columns if isinstance(raw_columns, dict) else {}
+    for column in ROUNDING_COLUMNS:
+        spec = raw_columns.get(column)
+        spec = spec if isinstance(spec, dict) else {}
+        column_method = str(spec.get("method") or method)
+        if column_method not in ROUNDING_METHOD_LABELS:
+            column_method = method
+        columns[column] = {
+            "method": column_method,
+            "decimals": safe_decimals(
+                spec.get("decimals", source.get("decimals", 2))
+            ),
+        }
+    return {
+        "scope": scope,
+        "precision_mode": precision_mode,
+        "method": method,
+        "decimals": safe_decimals(source.get("decimals", 2)),
+        "columns": columns,
+    }
+
+
+def get_rounding_options() -> dict[str, Any]:
+    """Return the stored Naqsha rounding preference, or safe defaults."""
+    return normalize_rounding_options(
+        get_setting(NAQSHA_ROUNDING_KEY, DEFAULT_NAQSHA_ROUNDING)
+    )
+
+
+def save_rounding_options(raw: Any) -> dict[str, Any]:
+    """Persist a validated rounding preference in the additive settings table."""
+    normalized = normalize_rounding_options(raw)
+    set_setting(NAQSHA_ROUNDING_KEY, normalized)
+    return normalized
+
+
+def rounding_for_column(
+    options: dict[str, Any] | None, column: str,
+) -> tuple[str, int]:
+    """Resolve the method/decimals that apply to one area-bearing column."""
+    normalized = normalize_rounding_options(options)
+    if normalized["precision_mode"] == "per_column":
+        spec = normalized["columns"].get(
+            column, {"method": normalized["method"],
+                     "decimals": normalized["decimals"]}
+        )
+        return spec["method"], spec["decimals"]
+    if normalized["precision_mode"] == "fixed_2":
+        return normalized["method"], 2
+    return normalized["method"], normalized["decimals"]
+
+
+def round_decimal(
+    value: Decimal | None, method: str, decimals: int,
+) -> Decimal | None:
+    """Round a Decimal with an explicit method; ``none`` is unchanged."""
+    if value is None or method == "none":
+        return value
+    rounder = {
+        "round": ROUND_HALF_UP,
+        "floor": ROUND_FLOOR,
+        "ceiling": ROUND_CEILING,
+    }.get(method)
+    if rounder is None:
+        return value
+    quantum = Decimal(1).scaleb(-decimals)
+    return value.quantize(quantum, rounding=rounder)
+
+
+def rounded_marla(
+    value: Decimal | None, options: dict[str, Any] | None, column: str,
+) -> Decimal | None:
+    """Round one normalized marla value for a named area column."""
+    if options is None:
+        return value
+    method, decimals = rounding_for_column(options, column)
+    return round_decimal(value, method, decimals)
+
+
+def _share_rounding_snapshot(
+    options: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Record the rounding actually applied to a corrected share."""
+    if options is None:
+        return None
+    method, decimals = rounding_for_column(options, "corrected_share")
+    return {"method": method, "decimals": decimals}
+
+
+def prepare_rounding_rows(
+    land_rows: list[dict[str, Any]],
+    owner_rows: list[dict[str, Any]],
+    options: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Apply the 'round parsed values' scope without mutating caller rows."""
+    if not options or options.get("scope") != "stored_values":
+        return land_rows, owner_rows
+    return (
+        [
+            {
+                **row,
+                "area_marla": rounded_marla(
+                    row.get("area_marla"), options, "land_area"
+                ),
+            }
+            for row in land_rows
+        ],
+        [
+            {
+                **row,
+                "area_marla": rounded_marla(
+                    row.get("area_marla"), options, "owner_area"
+                ),
+            }
+            for row in owner_rows
+        ],
+    )
+
+
 def _decimal_text(value: Decimal) -> str:
     """Render a Decimal exactly, never in scientific notation."""
     return f"{value.normalize():f}"
@@ -857,14 +1046,41 @@ def _marla_to_unit(area_marla: Decimal, unit: str) -> Decimal:
 
 def format_area_in_unit(
     area_marla: Decimal | None, unit: str = "marla", *, with_unit: bool = False,
+    rounding: dict[str, Any] | None = None, column: str = "totals",
 ) -> str:
     """Display a normalized marla area in a user-selected unit."""
     if area_marla is None:
         return "—"
     if unit not in AREA_UNIT_LABELS:
         raise NaqshaError(f"Unknown area unit '{unit}'.")
-    text = _decimal_text(_marla_to_unit(area_marla, unit))
+    value = _marla_to_unit(area_marla, unit)
+    if rounding is not None:
+        method, decimals = rounding_for_column(rounding, column)
+        value = round_decimal(value, method, decimals)
+    text = _decimal_text(value)
     return f"{text} {AREA_UNIT_LABELS[unit]}" if with_unit else text
+
+
+def format_row_area_in_unit(
+    row: dict[str, Any], unit: str = "marla", *,
+    rounding: dict[str, Any] | None = None, column: str,
+) -> str:
+    """Show a source row's Raqba, rounded only when the user selected it.
+
+    Raw cell text is the default so exact portal/deed wording stays visible.
+    Once a non-``none`` method is selected for that column, the preview shows
+    the rounded value in the selected totals unit without rewriting
+    ``area_text`` or the stored source value (unless the caller deliberately
+    chose the stored-values scope).
+    """
+    raw = str(row.get("area_text") or "").strip()
+    area_marla = row.get("area_marla")
+    if rounding is None or area_marla is None:
+        return raw or "—"
+    method, _decimals = rounding_for_column(rounding, column)
+    if method == "none":
+        return raw or "—"
+    return format_area_in_unit(area_marla, unit, rounding=rounding, column=column)
 
 
 def parse_manual_share_value(raw: Any, unit: str) -> Decimal | None:
@@ -903,6 +1119,7 @@ def _empty_share_result(
     problem: str, *, unit: str, numerator_source: str,
     denominator_source: str, raw_numerator: str = "", raw_denominator: str = "",
     selected_rows: list[dict[str, Any]] | None = None,
+    rounding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A blank share with a visible reason and a complete saved snapshot."""
     return {
@@ -925,6 +1142,7 @@ def _empty_share_result(
             "selected_land_rows": selected_rows or [],
             "problem": problem,
             "display_decimals_max": 6,
+            "rounding": _share_rounding_snapshot(rounding),
         },
     }
 
@@ -943,6 +1161,7 @@ def calculate_corrected_share(
     raw_numerator: str = "",
     raw_denominator: str = "",
     selected_rows: list[dict[str, Any]] | None = None,
+    rounding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Recompute a share from selectable source values and units.
 
@@ -969,6 +1188,7 @@ def calculate_corrected_share(
             problem, unit=unit, numerator_source=numerator_source,
             denominator_source=denominator_source, raw_numerator=raw_numerator,
             raw_denominator=raw_denominator, selected_rows=selected_rows,
+            rounding=rounding,
         )
 
     if numerator_source == "owner_area":
@@ -1000,8 +1220,20 @@ def calculate_corrected_share(
     if denominator <= 0:
         return blank("The share denominator is zero.")
 
+    share_method, share_decimals = (
+        rounding_for_column(rounding, "corrected_share")
+        if rounding is not None else ("none", 0)
+    )
     numerator_unit = _marla_to_unit(numerator, unit)
     denominator_unit = _marla_to_unit(denominator, unit)
+    numerator_unit = round_decimal(
+        numerator_unit, share_method, share_decimals
+    )
+    denominator_unit = round_decimal(
+        denominator_unit, share_method, share_decimals
+    )
+    if denominator_unit is None or denominator_unit <= 0:
+        return blank("Rounding produced a zero share denominator.")
     both_whole = all(
         value == value.to_integral_value()
         for value in (numerator_unit, denominator_unit)
@@ -1012,7 +1244,10 @@ def calculate_corrected_share(
         stored_numerator = int(numerator_unit)
         stored_denominator = int(denominator_unit)
     else:
-        reduced = Fraction(numerator) / Fraction(denominator)
+        if share_method == "none":
+            reduced = Fraction(numerator) / Fraction(denominator)
+        else:
+            reduced = Fraction(numerator_unit) / Fraction(denominator_unit)
         stored_numerator = reduced.numerator
         stored_denominator = reduced.denominator
         if unit == "marla":
@@ -1045,6 +1280,7 @@ def calculate_corrected_share(
             "selected_land_rows": selected_rows or [],
             "problem": "",
             "display_decimals_max": 6,
+            "rounding": _share_rounding_snapshot(rounding),
         },
     }
 
@@ -1098,25 +1334,43 @@ def summarize_khewat_group(
     raw_numerator: str = "",
     raw_denominator: str = "",
     selected_land_rows: set[Any] | None = None,
+    rounding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Totals, checkage, and corrected shares for one khewat group.
 
-    ``checkage`` compares exact Decimal totals. Shares may use a selected
-    unit and source; the calculation snapshot returned on each owner row is
-    saved with the record so historical results keep their context.
+    Checkage comparison follows the selected rounding scope; exact source
+    values are still available in the returned snapshots. Shares may use a
+    selected unit and source, and their calculation context is saved with
+    each owner row.
     """
+    options = normalize_rounding_options(rounding) if rounding is not None else None
+    totals_method, totals_decimals = (
+        rounding_for_column(options, "totals")
+        if options is not None else ("none", 0)
+    )
     land_total = _sum_marla(land_rows)
     owner_total = _sum_marla(owner_rows)
-    if land_total is None and owner_total is None:
+    land_display = round_decimal(land_total, totals_method, totals_decimals)
+    owner_display = round_decimal(owner_total, totals_method, totals_decimals)
+    land_text = (
+        _decimal_text(land_display) if land_display is not None else "—"
+    )
+    owner_text = (
+        _decimal_text(owner_display) if owner_display is not None else "—"
+    )
+    # Display-only rounding must never change checkage: compare the exact
+    # values there. The other scopes intentionally compare rounded totals.
+    compare_rounded = options is None or options["scope"] != "display_only"
+    land_compare = land_display if compare_rounded else land_total
+    owner_compare = owner_display if compare_rounded else owner_total
+    if land_compare is None and owner_compare is None:
         status, ratio = "no data", ""
-    elif land_total is not None and owner_total is not None:
-        if land_total == owner_total:
+    elif land_compare is not None and owner_compare is not None:
+        if land_compare == owner_compare:
             status, ratio = "valid", "1/1"
         else:
-            status, ratio = "mismatch", (
-                f"{_marla_text(owner_total)}/{_marla_text(land_total)}"
-            )
-    elif land_total is not None:
+            status, ratio = "mismatch", f"{owner_text}/{land_text}"
+    elif land_compare is not None:
         status, ratio = "owners missing", ""
     else:
         status, ratio = "land missing", ""
@@ -1139,6 +1393,13 @@ def summarize_khewat_group(
             selected_total = (
                 area if selected_total is None else selected_total + area
             )
+    if (
+        selected_total is not None and options is not None
+        and options["scope"] != "display_only"
+    ):
+        selected_total = round_decimal(
+            selected_total, totals_method, totals_decimals
+        )
 
     corrected = []
     for owner in owner_rows:
@@ -1155,6 +1416,7 @@ def summarize_khewat_group(
             raw_numerator=raw_numerator,
             raw_denominator=raw_denominator,
             selected_rows=selected_snapshot,
+            rounding=options,
         )
         corrected.append({**owner, **share})
     return {
@@ -1164,11 +1426,14 @@ def summarize_khewat_group(
         "land_rows": land_rows,
         "owner_rows": corrected,
         "land_total_marla": land_total,
-        "land_total_text": _marla_text(land_total),
+        "land_total_compare_marla": land_compare,
+        "land_total_text": land_text,
         "owner_total_marla": owner_total,
-        "owner_total_text": _marla_text(owner_total),
+        "owner_total_compare_marla": owner_compare,
+        "owner_total_text": owner_text,
         "checkage_status": status,
         "checkage_ratio": ratio,
+        "rounding": options,
         "problems": [
             f"Row {row['row_number']}: {row['problem']}"
             for row in [*land_rows, *owner_rows] if row.get("problem")
@@ -1187,6 +1452,7 @@ def build_naqsha_preview(
     manual_numerator: str = "",
     manual_denominator: str = "",
     selected_land_rows: dict[str, set[Any]] | None = None,
+    rounding: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Group both datasets by khewat and summarize each group.
 
@@ -1196,8 +1462,15 @@ def build_naqsha_preview(
     unmatched so nothing is guessed. When the caller passes
     ``unmatched_owner_khewat`` (the import UI asks the user), unmatched
     owner rows join that khewat instead. Share options are applied to every
-    group; selected land rows are keyed by case-folded khewat number.
+    group; selected land rows are keyed by case-folded khewat number. Rounding
+    follows the user-selected scope without changing raw cell text.
     """
+    rounding_options = (
+        normalize_rounding_options(rounding) if rounding is not None else None
+    )
+    land_rows, owner_rows = prepare_rounding_rows(
+        land_rows, owner_rows, rounding_options
+    )
     groups = group_land_rows(land_rows)
     khewat_numbers = list(groups)
     paired: dict[str, list[dict[str, Any]]] = {key: [] for key in groups}
@@ -1232,6 +1505,7 @@ def build_naqsha_preview(
             raw_numerator=manual_numerator,
             raw_denominator=manual_denominator,
             selected_land_rows=(selected_land_rows or {}).get(key),
+            rounding=rounding_options,
         )
         for key, rows in groups.items()
     ]
@@ -1245,6 +1519,7 @@ def build_naqsha_preview(
             manual_denominator_marla=manual_den,
             raw_numerator=manual_numerator,
             raw_denominator=manual_denominator,
+            rounding=rounding_options,
         )
         orphan["khewat_no"] = "(khewat not in the land dataset)"
         summaries.append(orphan)
@@ -1292,6 +1567,7 @@ def diagnose_naqsha_preview(
     owner_mapping: dict[str, int | None] | None = None,
     unmatched_owner_khewat: str = "",
     owner_source_rows: list[list[Any]] | None = None,
+    rounding: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Return actionable, numbered ``severity``/``message``/``fix`` issues.
 
@@ -1301,6 +1577,22 @@ def diagnose_naqsha_preview(
     """
     issues: list[dict[str, Any]] = []
     used_codes: dict[str, int] = {}
+    rounding_options = (
+        normalize_rounding_options(rounding) if rounding is not None else None
+    )
+    scope = rounding_options["scope"] if rounding_options else "display_only"
+    checkage_note = {
+        "display_checkage": (
+            "Checkage uses the selected rounding method; exact source areas "
+            "are still preserved."
+        ),
+        "stored_values": (
+            "Checkage uses the rounded values saved with this preview."
+        ),
+        "display_only": (
+            "Checkage always uses exact areas; only the display is rounded."
+        ),
+    }[scope]
 
     def add(
         severity: str, message: str, fix: str, *, code: str,
@@ -1424,8 +1716,12 @@ def diagnose_naqsha_preview(
         khewat = group["khewat_no"]
         status = group["checkage_status"]
         if status == "mismatch":
-            owner_total = group.get("owner_total_marla")
-            land_total = group.get("land_total_marla")
+            owner_total = group.get("owner_total_compare_marla")
+            land_total = group.get("land_total_compare_marla")
+            if owner_total is None:
+                owner_total = group.get("owner_total_marla")
+            if land_total is None:
+                land_total = group.get("land_total_marla")
             difference = ""
             if owner_total is not None and land_total is not None:
                 difference = (
@@ -1437,9 +1733,8 @@ def diagnose_naqsha_preview(
                 f"Khewat {khewat}: owner total "
                 f"{group['owner_total_text']} marla does not match land total "
                 f"{group['land_total_text']} marla.{difference}",
-                "Compare the Raqba cells in both tables; correct the wrong "
-                "row using the full-table row editor. Checkage always uses "
-                "exact areas, not the selected display unit.",
+                f"Compare the Raqba cells in both tables; correct the wrong "
+                f"row using the full-table row editor. {checkage_note}",
                 code="NAQ-009",
             )
         elif status == "owners missing":
@@ -1566,9 +1861,29 @@ def _decode_share_calculation(value: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _serialize_rounding(options: Any) -> str:
+    """Persist the rounding context, or ``{}`` for legacy exact behavior."""
+    if not options:
+        return "{}"
+    return json.dumps(
+        normalize_rounding_options(options), ensure_ascii=False, sort_keys=True
+    )
+
+
+def _decode_rounding(value: Any) -> dict[str, Any]:
+    """Read saved rounding context defensively (legacy records stay empty)."""
+    try:
+        parsed = json.loads(value or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def save_naqsha_records(
     context: dict[str, Any],
     groups: list[dict[str, Any]],
+    *,
+    rounding: dict[str, Any] | None = None,
 ) -> dict[str, int]:
     """Save the previewed khewat groups under the location hierarchy.
 
@@ -1576,6 +1891,9 @@ def save_naqsha_records(
     rows. Re-saving a khewat that already exists in the same mauza keeps
     the record and skips rows that are identical to stored ones (portal
     re-copies must never duplicate data); changed or new rows are added.
+    ``rounding`` is normally the snapshot carried by the preview groups; it
+    is saved with the record so the same display/checkage rule can be
+    re-applied when the record is viewed later.
     Returns ``{"records", "land_rows_added", "owner_rows_added", "skipped"}``.
     """
     if not groups:
@@ -1592,6 +1910,8 @@ def save_naqsha_records(
                 f"(group '{group.get('khewat_no') or '?'}')."
             )
         values = _validated_context({**context, "khewat_no": khewat_no})
+        group_rounding = rounding if rounding is not None else group.get("rounding")
+        rounding_json = _serialize_rounding(group_rounding)
         with SessionLocal.begin() as session:
             # Match on exactly the unique-constraint fields so a re-import
             # with a differently-typed province still finds the record.
@@ -1607,13 +1927,17 @@ def save_naqsha_records(
                     if field != "source_note"
                 })
                 record.source_note = values["source_note"]
+                record.rounding_json = rounding_json
                 session.add(record)
                 session.flush()
                 saved_records += 1
-            elif not record.province and values["province"]:
-                record.province = values["province"]
-            elif values["khatoni_no"] and not record.khatoni_no:
-                record.khatoni_no = values["khatoni_no"]
+            else:
+                if group_rounding:
+                    record.rounding_json = rounding_json
+                if not record.province and values["province"]:
+                    record.province = values["province"]
+                elif values["khatoni_no"] and not record.khatoni_no:
+                    record.khatoni_no = values["khatoni_no"]
             existing_land = {
                 (row.square_no, row.killa_no, row.land_type, row.area_text): row
                 for row in session.scalars(
@@ -1707,6 +2031,7 @@ def _record_dict(record: NaqshaRecord) -> dict[str, Any]:
         "khewat_no": record.khewat_no,
         "khatoni_no": record.khatoni_no,
         "source_note": record.source_note,
+        "rounding": _decode_rounding(record.rounding_json),
         "land_rows": [
             {
                 "id": row.id,
@@ -1812,7 +2137,9 @@ def summarize_naqsha_record(record: dict[str, Any]) -> dict[str, Any]:
          "khewat_no": record["khewat_no"]}
         for row in record["owner_rows"]
     ]
-    return summarize_khewat_group(land_rows, owner_rows)
+    return summarize_khewat_group(
+        land_rows, owner_rows, rounding=record.get("rounding") or None,
+    )
 
 
 def naqsha_land_rows_for_valuation(record: dict[str, Any]) -> list[dict[str, Any]]:

@@ -98,6 +98,17 @@ FBR/DC basis selector. This does not start NAQ-2 templates or any later stage.
   calculation problems rather than silently falling back. **Clear all loaded
   files/data** resets these controls too. Saved khewat records and custom field
   definitions remain untouched.
+- **Opt-in rounding (v0.2.49):** the preview now exposes rounding scope
+  (display + checkage with exact saved areas, parsed areas before totals and
+  storage, or display only with exact checkage), precision mode (one global
+  method/decimals, one method at fixed 2 decimals, or per-column settings),
+  method (half-up, floor, ceiling), and decimal places. Only Raqba, corrected
+  shares, and totals/checkage are rounded; identifiers are never changed.
+  Defaults are exact, so no existing result moves until a method is chosen.
+  The preference lives in `app_settings` (`naqsha.rounding`) and each saved
+  khewat stores its context in an additive `rounding_json` column; legacy
+  records stay empty and exact. `NAQ-009` explains when display-only rounding
+  intentionally leaves an exact checkage warning.
 - This stage does **not** add templates, Alif/Bay/Jeem document rendering,
   exports, history, legal rates, or tax logic.
 

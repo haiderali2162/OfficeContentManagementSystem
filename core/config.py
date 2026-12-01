@@ -47,6 +47,8 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # walking Excel's format-only maximum row, with the skipped tail reported) ->
 # v0.2.47 (one-click clear for all unsaved Naqsha files/data) -> v0.2.48
 # (configurable Naqsha total/share units and share sources, saved share
-# snapshots, and exact checkage warnings).
+# snapshots, and exact checkage warnings) -> v0.2.49 (opt-in Naqsha rounding
+# for display/checkage, parsed areas before storage, or display only, with
+# global/fixed/per-column precision and saved rounding context).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.48"
+APP_VERSION = "0.2.49"

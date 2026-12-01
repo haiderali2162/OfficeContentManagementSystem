@@ -953,6 +953,12 @@ class NaqshaRecord(Base):
     khewat_no: Mapped[str] = mapped_column(String(100), nullable=False)
     khatoni_no: Mapped[str] = mapped_column(String(100), default="", server_default="", nullable=False)
     source_note: Mapped[str] = mapped_column(String(200), default="", server_default="", nullable=False)
+    # Rounding context applied when this khewat was saved (v0.2.49). Keeping it
+    # on the record preserves the original display/checkage/storage rule after
+    # the user changes the preference; older records keep an empty '{}'.
+    rounding_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )

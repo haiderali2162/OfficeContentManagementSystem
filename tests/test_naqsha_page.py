@@ -161,8 +161,25 @@ def _patch_custom_fields(monkeypatch):
     return store
 
 
+def _patch_rounding_settings(monkeypatch):
+    """Keep rounding preferences in memory instead of the live database."""
+    store = {"options": naqsha.normalize_rounding_options()}
+
+    def get():
+        return store["options"]
+
+    def save(raw):
+        store["options"] = naqsha.normalize_rounding_options(raw)
+        return store["options"]
+
+    monkeypatch.setattr(naqsha, "get_rounding_options", get)
+    monkeypatch.setattr(naqsha, "save_rounding_options", save)
+    return store
+
+
 def _page_with_workbook(monkeypatch, workbook_bytes, filename="naqsha.xlsx"):
     custom_store = _patch_custom_fields(monkeypatch)
+    rounding_store = _patch_rounding_settings(monkeypatch)
 
     async def choose_default(*_args, **_kwargs):
         return "default"
@@ -179,6 +196,7 @@ def _page_with_workbook(monkeypatch, workbook_bytes, filename="naqsha.xlsx"):
     monkeypatch.setattr(naqsha, "list_naqsha_records", lambda **_kwargs: [])
     page = FakePage()
     page.custom_fields = custom_store
+    page.rounding_store = rounding_store
     root = naqsha.build_naqsha_page(page)
     return page, root
 
@@ -1349,3 +1367,71 @@ def test_preview_issues_can_be_copied_with_one_click(monkeypatch):
     assert len(clipboard.values) == 2
     assert "NAQ-" in clipboard.values[-1]
     assert "Fix:" in clipboard.values[-1]
+
+
+def test_rounding_controls_offer_scope_precision_and_column_choices(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+
+    scope = _dropdown(root, "Rounding scope")
+    assert {option.key for option in scope.options} == set(
+        naqsha.ROUNDING_SCOPE_LABELS
+    )
+    assert scope.value == "display_checkage"
+    precision = _dropdown(root, "Rounding precision")
+    assert {option.key for option in precision.options} == set(
+        naqsha.PRECISION_MODE_LABELS
+    )
+    method = _dropdown(root, "Rounding method")
+    assert method.value == "none"
+    decimals = _dropdown(root, "Decimal places")
+    assert decimals.value == "2"
+    assert _dropdown(root, "Land Raqba method") is not None
+    assert _dropdown(root, "Owner Raqba decimals") is not None
+
+    precision.value = "per_column"
+    precision.on_change(object())
+    assert method.visible is False
+    assert decimals.visible is False
+    assert any(
+        "Each area column uses its own method" in text
+        for text in _dialog_texts(root)
+    )
+
+    precision.value = "fixed_2"
+    precision.on_change(object())
+    assert method.visible is True
+    assert decimals.visible is False
+
+
+def test_rounding_selection_clears_tiny_checkage_artifact(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(
+        root,
+        "Khewat No\tRaqba\n959\t501.0000000000000000000000001m\n",
+    )
+    _load_owner_paste(
+        root, "Name of Owner\tRaqba\nAli s/o Muhammad\t501m\n",
+    )
+    _button(root, "Build preview & checkage").on_click(object())
+    assert any(
+        "does not match land total" in text for text in _dialog_texts(root)
+    )
+
+    _dropdown(root, "Rounding scope").value = "display_checkage"
+    _dropdown(root, "Rounding method").value = "round"
+    _dropdown(root, "Decimal places").value = "0"
+    _button(root, "Apply & save rounding").on_click(object())
+
+    assert page.rounding_store["options"]["method"] == "round"
+    assert page.rounding_store["options"]["decimals"] == 0
+    assert not any(
+        "does not match land total" in text for text in _dialog_texts(root)
+    )
+    assert any("Checkage: 1/1 (valid)" in text for text in _dialog_texts(root))
+    assert any("No preview issues found" in text for text in _dialog_texts(root))
+    land_texts = _datatable_texts(_land_preview_table(root))
+    assert "501" in land_texts
