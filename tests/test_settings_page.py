@@ -12,6 +12,7 @@ from core.database import Base
 from services import (
     backup_service,
     logging_service,
+    naqsha_service,
     settings_service,
     setup_warning_service,
 )
@@ -760,3 +761,155 @@ def test_atl_psid_archive_category_reset_restores_non_destructive_defaults(
     assert _field(
         root, "Default expiry age in days (0 = only per-record dates)"
     ).value == "0"
+
+
+def test_naqsha_preview_defaults_category_renders_saved_values(
+    settings_database,
+):
+    naqsha_service.set_naqsha_preview_defaults({
+        "totals_unit": "square_feet",
+        "share_unit": "kanal",
+        "numerator_source": "owner_total",
+        "denominator_source": "selected_land_rows",
+        "show_totals_unit": True,
+        "apply_defaults_on_clear": False,
+    })
+    naqsha_service.save_rounding_options({
+        "scope": "stored_values",
+        "precision_mode": "per_column",
+        "method": "round",
+        "decimals": 1,
+        "columns": {
+            "land_area": {"method": "floor", "decimals": 0},
+            "owner_area": {"method": "ceiling", "decimals": 2},
+            "corrected_share": {"method": "round", "decimals": 1},
+            "totals": {"method": "none", "decimals": 2},
+        },
+    })
+    root = settings.build_settings_page(FakePage())
+    titles = [
+        control.title.value
+        for control in _walk(root)
+        if isinstance(control, ft.ExpansionTile)
+    ]
+    assert "Naqsha — preview defaults" in titles
+    assert _dropdown_by_label(
+        root, "Defaults · land/owner totals unit"
+    ).value == "square_feet"
+    assert _dropdown_by_label(
+        root, "Defaults · corrected share unit"
+    ).value == "kanal"
+    assert _dropdown_by_label(
+        root, "Defaults · share numerator source"
+    ).value == "owner_total"
+    assert _dropdown_by_label(
+        root, "Defaults · share denominator source"
+    ).value == "selected_land_rows"
+    assert _checkbox_by_data(root, "naqsha_show_totals_unit").value is True
+    assert _checkbox_by_data(
+        root, "naqsha_apply_defaults_on_clear"
+    ).value is False
+    assert _dropdown_by_label(root, "Default rounding scope").value == (
+        "stored_values"
+    )
+    assert _dropdown_by_label(root, "Default rounding precision").value == (
+        "per_column"
+    )
+    assert _dropdown_by_label(root, "Land Raqba method").value == "floor"
+
+
+def test_naqsha_preview_defaults_category_saves_units_and_rounding(
+    settings_database,
+):
+    root = settings.build_settings_page(FakePage())
+    _dropdown_by_label(
+        root, "Defaults · land/owner totals unit"
+    ).value = "kanal"
+    _dropdown_by_label(
+        root, "Defaults · corrected share unit"
+    ).value = "sarsahi"
+    _dropdown_by_label(
+        root, "Defaults · share numerator source"
+    ).value = "manual"
+    _dropdown_by_label(
+        root, "Defaults · share denominator source"
+    ).value = "owner_total"
+    _checkbox_by_data(root, "naqsha_show_totals_unit").value = True
+    _checkbox_by_data(root, "naqsha_apply_defaults_on_clear").value = False
+
+    _dropdown_by_label(root, "Default rounding scope").value = "stored_values"
+    precision = _dropdown_by_label(root, "Default rounding precision")
+    precision.value = "per_column"
+    precision.on_change(None)
+    _dropdown_by_label(root, "Land Raqba method").value = "round"
+    _dropdown_by_label(root, "Land Raqba decimals").value = "0"
+    _dropdown_by_label(root, "Owner Raqba method").value = "round"
+    _dropdown_by_label(root, "Owner Raqba decimals").value = "0"
+    _dropdown_by_label(root, "Totals / checkage method").value = "round"
+    _dropdown_by_label(root, "Totals / checkage decimals").value = "0"
+    _button(root, "Save Naqsha defaults").on_click(None)
+
+    saved = naqsha_service.get_naqsha_preview_defaults()
+    assert saved == naqsha_service.normalize_naqsha_preview_defaults({
+        "totals_unit": "kanal",
+        "share_unit": "sarsahi",
+        "numerator_source": "manual",
+        "denominator_source": "owner_total",
+        "show_totals_unit": True,
+        "apply_defaults_on_clear": False,
+    })
+    rounding = naqsha_service.get_rounding_options()
+    assert rounding["scope"] == "stored_values"
+    assert rounding["precision_mode"] == "per_column"
+    assert naqsha_service.rounding_for_column(
+        rounding, "land_area"
+    ) == ("round", 0)
+    assert naqsha_service.rounding_for_column(
+        rounding, "owner_area"
+    ) == ("round", 0)
+    assert any(
+        "Naqsha preview defaults saved" in (control.value or "")
+        for control in _walk(root) if isinstance(control, ft.Text)
+    )
+
+
+def test_naqsha_preview_defaults_category_reset_restores_defaults(
+    settings_database,
+):
+    naqsha_service.set_naqsha_preview_defaults({
+        "totals_unit": "square_feet",
+        "share_unit": "kanal",
+        "show_totals_unit": True,
+        "apply_defaults_on_clear": False,
+    })
+    naqsha_service.save_rounding_options({
+        "scope": "display_only",
+        "precision_mode": "fixed_2",
+        "method": "round",
+        "decimals": 0,
+    })
+    root = settings.build_settings_page(FakePage())
+    _button(root, "Reset Naqsha defaults").on_click(None)
+
+    assert naqsha_service.get_naqsha_preview_defaults() == (
+        naqsha_service.DEFAULT_NAQSHA_PREVIEW_DEFAULTS
+    )
+    assert naqsha_service.get_rounding_options() == (
+        naqsha_service.normalize_rounding_options(
+            naqsha_service.DEFAULT_NAQSHA_ROUNDING
+        )
+    )
+    assert _dropdown_by_label(
+        root, "Defaults · land/owner totals unit"
+    ).value == "marla"
+    assert _dropdown_by_label(
+        root, "Defaults · corrected share unit"
+    ).value == "marla"
+    assert _checkbox_by_data(root, "naqsha_show_totals_unit").value is True
+    assert _checkbox_by_data(
+        root, "naqsha_apply_defaults_on_clear"
+    ).value is True
+    assert _dropdown_by_label(root, "Default rounding scope").value == (
+        "display_checkage"
+    )
+    assert _dropdown_by_label(root, "Default rounding method").value == "none"

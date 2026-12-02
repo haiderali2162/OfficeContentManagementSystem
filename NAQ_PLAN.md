@@ -116,6 +116,24 @@ FBR/DC basis selector. This does not start NAQ-2 templates or any later stage.
   per dataset; flags live in `app_settings` (`naqsha.required_fields`). Blank
   required fields produce advisory `NAQ-014` warnings but do not block saving;
   Khewat No. remains mandatory at save time because it is the grouping key.
+- **Rounding/checkage follow-up (v0.2.52):** rounding controls rebuild the
+  preview immediately, so checkage and `NAQ-009` reflect the latest choice
+  without a separate click. Switching to per-column precision starts from the
+  visible global method/decimals instead of reverting to exact. If both Raqba
+  columns use the same rounding, totals/checkage inherit it when their own
+  method is exact; an explicit non-exact totals method still wins. The preview
+  note and `NAQ-009` fix text name the effective totals rounding, and the
+  exact source areas remain preserved.
+- **Persistent preview defaults (v0.2.53):** the global Settings page now has a
+  **Naqsha — preview defaults** category for new previews: totals unit,
+  corrected-share unit, share numerator/denominator sources, unit labels beside
+  preview totals, and whether clearing loaded data restores the saved defaults.
+  The same category exposes the shared rounding scope, precision, method,
+  decimals, and per-column choices. Units/sources/flags live in the additive
+  `app_settings` key `naqsha.preview_defaults`; rounding continues to use
+  `naqsha.rounding`. Totals remain exact in marla internally; the selected unit
+  only controls display. Saved khewat records keep their own rounding snapshot,
+  and clearing Naqsha data never changes saved records or custom fields.
 - This stage does **not** add templates, Alif/Bay/Jeem document rendering,
   exports, history, legal rates, or tax logic.
 

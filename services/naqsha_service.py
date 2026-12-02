@@ -189,6 +189,21 @@ DEFAULT_NAQSHA_ROUNDING = {
     },
 }
 
+# v0.2.53: persistent defaults for new Naqsha previews. Totals stay exact in
+# marla internally; the unit controls how they are displayed. The defaults are
+# deliberately conservative so existing previews keep their original wording.
+NAQSHA_PREVIEW_DEFAULTS_KEY = "naqsha.preview_defaults"
+DEFAULT_NAQSHA_PREVIEW_DEFAULTS = {
+    "totals_unit": "marla",
+    "share_unit": "marla",
+    "numerator_source": "owner_area",
+    "denominator_source": "land_total",
+    # Keep the pre-v0.2.53 summary wording (for example "10880 sq ft") unless
+    # the user explicitly turns unit labels off in Settings.
+    "show_totals_unit": True,
+    "apply_defaults_on_clear": True,
+}
+
 
 class NaqshaError(ValueError):
     """Raised when Naqsha data cannot be parsed, validated, or stored."""
@@ -1013,16 +1028,88 @@ def save_rounding_options(raw: Any) -> dict[str, Any]:
     return normalized
 
 
+def normalize_naqsha_preview_defaults(raw: Any = None) -> dict[str, Any]:
+    """Validate persistent defaults for new Naqsha preview controls."""
+    source = raw if isinstance(raw, dict) else {}
+    defaults = DEFAULT_NAQSHA_PREVIEW_DEFAULTS
+
+    def choice(key: str, allowed: tuple[str, ...]) -> str:
+        value = str(source.get(key) or defaults[key])
+        return value if value in allowed else str(defaults[key])
+
+    def flag(key: str) -> bool:
+        value = source.get(key, defaults[key])
+        if isinstance(value, bool):
+            return value
+        text = str(value or "").strip().casefold()
+        if text in {"1", "true", "yes", "on"}:
+            return True
+        if text in {"0", "false", "no", "off"}:
+            return False
+        return bool(defaults[key])
+
+    return {
+        "totals_unit": choice("totals_unit", AREA_UNITS),
+        "share_unit": choice("share_unit", AREA_UNITS),
+        "numerator_source": choice(
+            "numerator_source", NUMERATOR_SOURCES
+        ),
+        "denominator_source": choice(
+            "denominator_source", DENOMINATOR_SOURCES
+        ),
+        "show_totals_unit": flag("show_totals_unit"),
+        "apply_defaults_on_clear": flag("apply_defaults_on_clear"),
+    }
+
+
+def get_naqsha_preview_defaults() -> dict[str, Any]:
+    """Return saved Naqsha preview defaults, or safe built-in defaults."""
+    return normalize_naqsha_preview_defaults(
+        get_setting(
+            NAQSHA_PREVIEW_DEFAULTS_KEY, DEFAULT_NAQSHA_PREVIEW_DEFAULTS
+        )
+    )
+
+
+def set_naqsha_preview_defaults(raw: Any) -> dict[str, Any]:
+    """Persist validated Naqsha preview defaults in ``app_settings``."""
+    normalized = normalize_naqsha_preview_defaults(raw)
+    set_setting(NAQSHA_PREVIEW_DEFAULTS_KEY, normalized)
+    return normalized
+
+
+def reset_naqsha_preview_defaults() -> dict[str, Any]:
+    """Restore the conservative built-in Naqsha preview defaults."""
+    return set_naqsha_preview_defaults(DEFAULT_NAQSHA_PREVIEW_DEFAULTS)
+
+
 def rounding_for_column(
     options: dict[str, Any] | None, column: str,
 ) -> tuple[str, int]:
-    """Resolve the method/decimals that apply to one area-bearing column."""
+    """Resolve the method/decimals that apply to one area-bearing column.
+
+    In per-column mode, a ``none`` totals/checkage setting inherits the
+    rounding when both Raqba columns use the same non-``none`` method and
+    decimals. This keeps a tiny arithmetic artifact from surviving after the
+    user rounds both area columns; a non-``none`` totals method always wins.
+    If the two Raqba columns differ, there is no single precision to inherit
+    and the configured totals method applies (exact when it is ``none``).
+    """
     normalized = normalize_rounding_options(options)
     if normalized["precision_mode"] == "per_column":
         spec = normalized["columns"].get(
             column, {"method": normalized["method"],
                      "decimals": normalized["decimals"]}
         )
+        if column == "totals" and spec["method"] == "none":
+            land = normalized["columns"].get("land_area") or {}
+            owner = normalized["columns"].get("owner_area") or {}
+            if (
+                land.get("method") not in (None, "", "none")
+                and land.get("method") == owner.get("method")
+                and land.get("decimals") == owner.get("decimals")
+            ):
+                return land["method"], land["decimals"]
         return spec["method"], spec["decimals"]
     if normalized["precision_mode"] == "fixed_2":
         return normalized["method"], 2
@@ -1701,18 +1788,30 @@ def diagnose_naqsha_preview(
         if owner_required_fields is None else owner_required_fields
     )
     scope = rounding_options["scope"] if rounding_options else "display_only"
-    checkage_note = {
-        "display_checkage": (
-            "Checkage uses the selected rounding method; exact source areas "
-            "are still preserved."
-        ),
-        "stored_values": (
-            "Checkage uses the rounded values saved with this preview."
-        ),
-        "display_only": (
+    if scope == "display_only":
+        checkage_note = (
             "Checkage always uses exact areas; only the display is rounded."
-        ),
-    }[scope]
+        )
+    else:
+        totals_method, totals_decimals = rounding_for_column(
+            rounding_options, "totals"
+        )
+        if totals_method == "none":
+            checkage_note = (
+                "Checkage uses exact totals because the Totals / checkage "
+                "method is No rounding (exact). Choose a totals method, or "
+                "round both Raqba columns the same way, to clear tiny "
+                "differences."
+            )
+        else:
+            method_label = ROUNDING_METHOD_LABELS.get(
+                totals_method, totals_method
+            )
+            checkage_note = (
+                f"Checkage compares totals rounded with {method_label} to "
+                f"{totals_decimals} decimal place(s) in marla; exact source "
+                "areas are preserved."
+            )
 
     def add(
         severity: str, message: str, fix: str, *, code: str,

@@ -196,10 +196,28 @@ def _patch_rounding_settings(monkeypatch):
     return store
 
 
-def _page_with_workbook(monkeypatch, workbook_bytes, filename="naqsha.xlsx"):
+def _patch_preview_defaults(monkeypatch, options=None):
+    """Keep Naqsha preview defaults in memory instead of the live database."""
+    store = {
+        "options": naqsha_service.normalize_naqsha_preview_defaults(options)
+    }
+
+    def get():
+        return dict(store["options"])
+
+    monkeypatch.setattr(naqsha, "get_naqsha_preview_defaults", get)
+    return store
+
+
+def _page_with_workbook(
+    monkeypatch, workbook_bytes, filename="naqsha.xlsx", preview_defaults=None,
+):
     custom_store = _patch_custom_fields(monkeypatch)
     requirement_store = _patch_field_requirements(monkeypatch)
     rounding_store = _patch_rounding_settings(monkeypatch)
+    preview_defaults_store = _patch_preview_defaults(
+        monkeypatch, preview_defaults
+    )
 
     async def choose_default(*_args, **_kwargs):
         return "default"
@@ -218,6 +236,7 @@ def _page_with_workbook(monkeypatch, workbook_bytes, filename="naqsha.xlsx"):
     page.custom_fields = custom_store
     page.field_requirements = requirement_store
     page.rounding_store = rounding_store
+    page.preview_defaults_store = preview_defaults_store
     root = naqsha.build_naqsha_page(page)
     return page, root
 
@@ -480,6 +499,7 @@ def test_owner_file_suggests_and_confirms_owner_sheet(monkeypatch):
 def _page_with_picker(monkeypatch, picker_class):
     """Build the page with a controlled file-picker double."""
     _patch_custom_fields(monkeypatch)
+    _patch_preview_defaults(monkeypatch)
 
     async def choose_default(*_args, **_kwargs):
         return "default"
@@ -969,8 +989,8 @@ def test_preview_totals_and_share_use_selected_units(monkeypatch):
 
     land_texts = _datatable_texts(_land_preview_table(root))
     owner_texts = _datatable_texts(_owner_preview_table(root))
-    assert "TOTAL" in land_texts and "40" in land_texts
-    assert "TOTAL" in owner_texts and "20" in owner_texts
+    assert "TOTAL" in land_texts and "40 marla" in land_texts
+    assert "TOTAL" in owner_texts and "20 marla" in owner_texts
     assert "20/40" in owner_texts
 
     _dropdown(root, "Totals unit (both tables)").value = "square_feet"
@@ -980,11 +1000,115 @@ def test_preview_totals_and_share_use_selected_units(monkeypatch):
 
     land_texts = _datatable_texts(_land_preview_table(root))
     owner_texts = _datatable_texts(_owner_preview_table(root))
-    assert "10880" in land_texts
-    assert "5440" in owner_texts and "20/40" not in owner_texts
+    assert "10880 sq ft" in land_texts
+    assert "5440 sq ft" in owner_texts and "20/40" not in owner_texts
     assert "5440/10880 sq ft" in owner_texts
     assert _text_containing(root, "Total land area: 10880 sq ft")
     assert _text_containing(root, "Total owner area: 5440 sq ft")
+
+
+def test_preview_defaults_seed_units_sources_and_total_labels(monkeypatch):
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        preview_defaults={
+            "totals_unit": "square_feet",
+            "share_unit": "kanal",
+            "numerator_source": "owner_total",
+            "denominator_source": "selected_land_rows",
+            "show_totals_unit": True,
+            "apply_defaults_on_clear": True,
+        },
+    )
+    assert _dropdown(root, "Totals unit (both tables)").value == "square_feet"
+    assert _dropdown(root, "Corrected share unit").value == "kanal"
+    assert _dropdown(root, "Share numerator").value == "owner_total"
+    assert _dropdown(root, "Share denominator").value == "selected_land_rows"
+
+    _load_land_paste(root, "Khewat No\tRaqba\n12\t2-0-0\n")
+    _load_owner_paste(root, "Name of Owner\tRaqba\nAli s/o Muhammad\t1-0-0\n")
+    _button(root, "Build preview & checkage").on_click(object())
+
+    land_texts = _datatable_texts(_land_preview_table(root))
+    owner_texts = _datatable_texts(_owner_preview_table(root))
+    assert "10880 sq ft" in land_texts
+    assert "5440 sq ft" in owner_texts
+    assert _text_containing(root, "Total land area: 10880 sq ft")
+    assert _text_containing(root, "Total owner area: 5440 sq ft")
+
+
+def test_preview_defaults_can_hide_total_unit_labels(monkeypatch):
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        preview_defaults={
+            "totals_unit": "square_feet",
+            "show_totals_unit": False,
+        },
+    )
+    _load_land_paste(root, "Khewat No\tRaqba\n12\t2-0-0\n")
+    _load_owner_paste(root, "Name of Owner\tRaqba\nAli s/o Muhammad\t1-0-0\n")
+    _button(root, "Build preview & checkage").on_click(object())
+
+    land_texts = _datatable_texts(_land_preview_table(root))
+    owner_texts = _datatable_texts(_owner_preview_table(root))
+    assert "10880" in land_texts and "10880 sq ft" not in land_texts
+    assert "5440" in owner_texts and "5440 sq ft" not in owner_texts
+    summaries = [
+        control.value or ""
+        for control in _walk(root)
+        if isinstance(control, ft.Text)
+        and "Total land area:" in (control.value or "")
+    ]
+    assert summaries
+    assert all("10880 sq ft" not in text for text in summaries)
+    assert any("Total land area: 10880" in text for text in summaries)
+
+
+def test_clear_applies_saved_preview_defaults_only_when_enabled(monkeypatch):
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+    )
+    page.preview_defaults_store["options"] = (
+        naqsha_service.normalize_naqsha_preview_defaults({
+            "totals_unit": "kanal",
+            "share_unit": "sarsahi",
+            "numerator_source": "owner_total",
+            "denominator_source": "owner_total",
+            "apply_defaults_on_clear": True,
+        })
+    )
+    _dropdown(root, "Totals unit (both tables)").value = "square_feet"
+    _dropdown(root, "Corrected share unit").value = "square_feet"
+    _dropdown(root, "Share numerator").value = "owner_area"
+    _dropdown(root, "Share denominator").value = "land_total"
+
+    _button(root, "Clear all loaded files/data").on_click(object())
+    assert _dropdown(root, "Totals unit (both tables)").value == "kanal"
+    assert _dropdown(root, "Corrected share unit").value == "sarsahi"
+    assert _dropdown(root, "Share numerator").value == "owner_total"
+    assert _dropdown(root, "Share denominator").value == "owner_total"
+
+    page.preview_defaults_store["options"] = (
+        naqsha_service.normalize_naqsha_preview_defaults({
+            "totals_unit": "kanal",
+            "share_unit": "sarsahi",
+            "numerator_source": "owner_total",
+            "denominator_source": "owner_total",
+            "apply_defaults_on_clear": False,
+        })
+    )
+    _dropdown(root, "Totals unit (both tables)").value = "square_feet"
+    _dropdown(root, "Corrected share unit").value = "square_feet"
+    _dropdown(root, "Share numerator").value = "owner_area"
+    _dropdown(root, "Share denominator").value = "land_total"
+
+    _button(root, "Clear all loaded files/data").on_click(object())
+    assert _dropdown(root, "Totals unit (both tables)").value == "square_feet"
+    assert _dropdown(root, "Corrected share unit").value == "square_feet"
+    assert _dropdown(root, "Share numerator").value == "owner_area"
+    assert _dropdown(root, "Share denominator").value == "land_total"
 
 
 def test_selected_land_rows_denominator_survives_unit_change(monkeypatch):
@@ -1456,6 +1580,91 @@ def test_rounding_selection_clears_tiny_checkage_artifact(monkeypatch):
     assert any("No preview issues found" in text for text in _dialog_texts(root))
     land_texts = _datatable_texts(_land_preview_table(root))
     assert "501" in land_texts
+
+
+def test_rounding_changes_recheck_immediately_and_seed_per_column(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(
+        root,
+        "Khewat No\tRaqba\n959\t501.0000000000000000000000001m\n",
+    )
+    _load_owner_paste(
+        root, "Name of Owner\tRaqba\nAli s/o Muhammad\t501m\n",
+    )
+    _button(root, "Build preview & checkage").on_click(object())
+    assert any(
+        "does not match land total" in text for text in _dialog_texts(root)
+    )
+
+    # Changing a rounding control rebuilds the preview immediately; the
+    # preference is only persisted by "Apply & save rounding".
+    method = _dropdown(root, "Rounding method")
+    method.value = "round"
+    method.on_change(object())
+    assert not any(
+        "does not match land total" in text for text in _dialog_texts(root)
+    )
+    assert page.rounding_store["options"]["method"] == "none"
+
+    decimals = _dropdown(root, "Decimal places")
+    decimals.value = "0"
+    decimals.on_change(object())
+    assert any("Checkage: 1/1 (valid)" in text for text in _dialog_texts(root))
+
+    # Switching to per-column starts from the visible global choice instead
+    # of silently resetting every column to "No rounding (exact)".
+    precision = _dropdown(root, "Rounding precision")
+    precision.value = "per_column"
+    precision.on_change(object())
+    assert _dropdown(root, "Land Raqba method").value == "round"
+    assert _dropdown(root, "Owner Raqba method").value == "round"
+    assert _dropdown(root, "Totals / checkage method").value == "round"
+    assert _dropdown(root, "Totals / checkage decimals").value == "0"
+    assert not any(
+        "does not match land total" in text for text in _dialog_texts(root)
+    )
+
+
+def test_per_column_raqba_rounding_clears_tiny_checkage_without_totals_method(
+    monkeypatch,
+):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(
+        root,
+        "Khewat No\tRaqba\n959\t501m\n",
+    )
+    _load_owner_paste(
+        root,
+        "Name of Owner\tRaqba\n"
+        "Ali s/o Muhammad\t501.0000000000000000000000001m\n",
+    )
+    _button(root, "Build preview & checkage").on_click(object())
+    assert any(
+        "does not match land total" in text for text in _dialog_texts(root)
+    )
+
+    precision = _dropdown(root, "Rounding precision")
+    precision.value = "per_column"
+    precision.on_change(object())
+    for label in ("Land Raqba", "Owner Raqba"):
+        _dropdown(root, f"{label} decimals").value = "0"
+        _dropdown(root, f"{label} decimals").on_change(object())
+        _dropdown(root, f"{label} method").value = "round"
+        _dropdown(root, f"{label} method").on_change(object())
+
+    assert _dropdown(root, "Totals / checkage method").value == "none"
+    assert not any(
+        "does not match land total" in text for text in _dialog_texts(root)
+    )
+    assert any("Checkage: 1/1 (valid)" in text for text in _dialog_texts(root))
+    assert any(
+        "Totals/checkage inherits the matching Raqba rounding" in text
+        for text in _dialog_texts(root)
+    )
 
 
 def test_field_requirements_dialog_can_mark_any_field(monkeypatch):

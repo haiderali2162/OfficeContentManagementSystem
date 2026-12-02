@@ -3,7 +3,7 @@
 The settings page is organised into collapsible categories (Flet
 ``ExpansionTile``): Database, Files, Automatic backups, Logs, FBR Clients
 (copy fields and ATL PSID archive), Rate-card appearance, Rate-card content,
-and Valuation reports. Values are persisted
+Valuation reports, and Naqsha preview defaults. Values are persisted
 through ``services.settings_service`` and, for the database choice,
 ``core.database_config``.
 
@@ -17,7 +17,9 @@ banner, its checks, and suppressed warning codes. v0.2.31 fixes the previous
 hard-coded copy buttons (CNIC/address/password only) by adding a category for
 all built-in FBR Client fields, including the requested email and phone.
 v0.2.32 adds the ATL PSID expiry/archive category with a separate archive DB
-and PDF folder, never altering existing client records.
+and PDF folder, never altering existing client records. v0.2.53 adds the
+Naqsha preview-defaults category (totals/share units, share sources, unit
+labels, clear behavior, and rounding) backed by additive ``app_settings`` keys.
 
 It also exposes the database-connection editor (``build_database_section``):
 the user can point the running application at SQLite, PostgreSQL,
@@ -59,6 +61,24 @@ from services.atl_psid_archive_service import (
     open_archive_folder,
 )
 from services.atl_psid_service import run_cleanup
+from services.naqsha_service import (
+    AREA_UNIT_LABELS,
+    AREA_UNITS,
+    DEFAULT_NAQSHA_ROUNDING,
+    DENOMINATOR_SOURCE_LABELS,
+    NUMERATOR_SOURCE_LABELS,
+    PRECISION_MODE_LABELS,
+    ROUNDING_COLUMNS,
+    ROUNDING_METHOD_LABELS,
+    ROUNDING_SCOPE_LABELS,
+    get_naqsha_preview_defaults,
+    get_rounding_options,
+    normalize_naqsha_preview_defaults,
+    normalize_rounding_options,
+    reset_naqsha_preview_defaults,
+    save_rounding_options,
+    set_naqsha_preview_defaults,
+)
 from services.settings_service import (
     CARD_BODY_FIELD_LABELS,
     CARD_COLOR_FIELDS,
@@ -2345,6 +2365,281 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         tight=True,
     )
 
+    # v0.2.53: persistent defaults for new Naqsha previews and the shared
+    # rounding preference. These only affect new previews; saved khewat records
+    # keep the rounding snapshot stored with them.
+    saved_preview_defaults = get_naqsha_preview_defaults()
+    saved_rounding = get_rounding_options()
+    naqsha_status = ft.Text(
+        "", size=12, color="#475569", selectable=True,
+        data="naqsha_settings_status",
+    )
+    naqsha_totals_unit = ft.Dropdown(
+        label="Defaults · land/owner totals unit",
+        value=saved_preview_defaults["totals_unit"],
+        width=260,
+        options=[
+            ft.dropdown.Option(key, AREA_UNIT_LABELS[key])
+            for key in AREA_UNITS
+        ],
+    )
+    naqsha_share_unit = ft.Dropdown(
+        label="Defaults · corrected share unit",
+        value=saved_preview_defaults["share_unit"],
+        width=260,
+        options=[
+            ft.dropdown.Option(key, AREA_UNIT_LABELS[key])
+            for key in AREA_UNITS
+        ],
+    )
+    naqsha_numerator_source = ft.Dropdown(
+        label="Defaults · share numerator source",
+        value=saved_preview_defaults["numerator_source"],
+        width=300,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in NUMERATOR_SOURCE_LABELS.items()
+        ],
+    )
+    naqsha_denominator_source = ft.Dropdown(
+        label="Defaults · share denominator source",
+        value=saved_preview_defaults["denominator_source"],
+        width=300,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in DENOMINATOR_SOURCE_LABELS.items()
+        ],
+    )
+    naqsha_show_unit = ft.Checkbox(
+        label="Show the selected unit beside preview totals",
+        value=bool(saved_preview_defaults["show_totals_unit"]),
+        data="naqsha_show_totals_unit",
+    )
+    naqsha_apply_on_clear = ft.Checkbox(
+        label="Restore these defaults when loaded Naqsha data is cleared",
+        value=bool(saved_preview_defaults["apply_defaults_on_clear"]),
+        data="naqsha_apply_defaults_on_clear",
+    )
+    naqsha_rounding_scope = ft.Dropdown(
+        label="Default rounding scope",
+        value=saved_rounding["scope"],
+        width=360,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in ROUNDING_SCOPE_LABELS.items()
+        ],
+    )
+    naqsha_rounding_precision = ft.Dropdown(
+        label="Default rounding precision",
+        value=saved_rounding["precision_mode"],
+        width=310,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in PRECISION_MODE_LABELS.items()
+        ],
+    )
+    naqsha_rounding_method = ft.Dropdown(
+        label="Default rounding method",
+        value=saved_rounding["method"],
+        width=210,
+        options=[
+            ft.dropdown.Option(key, text)
+            for key, text in ROUNDING_METHOD_LABELS.items()
+        ],
+    )
+    naqsha_rounding_decimals = ft.Dropdown(
+        label="Default rounding decimals",
+        value=str(saved_rounding["decimals"]),
+        width=180,
+        options=[ft.dropdown.Option(str(value), str(value)) for value in range(7)],
+    )
+    naqsha_rounding_columns: dict[str, dict[str, ft.Dropdown]] = {}
+    naqsha_rounding_rows: list[ft.Control] = []
+    for column, column_label in ROUNDING_COLUMNS.items():
+        column_values = saved_rounding["columns"][column]
+        method_control = ft.Dropdown(
+            label=f"{column_label} method",
+            value=column_values["method"],
+            width=210,
+            options=[
+                ft.dropdown.Option(key, text)
+                for key, text in ROUNDING_METHOD_LABELS.items()
+            ],
+        )
+        decimals_control = ft.Dropdown(
+            label=f"{column_label} decimals",
+            value=str(column_values["decimals"]),
+            width=160,
+            options=[ft.dropdown.Option(str(value), str(value)) for value in range(7)],
+        )
+        naqsha_rounding_columns[column] = {
+            "method": method_control, "decimals": decimals_control,
+        }
+        naqsha_rounding_rows.append(ft.Row(
+            controls=[
+                ft.Text(column_label, size=11, width=150),
+                method_control, decimals_control,
+            ],
+            wrap=True, spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ))
+    naqsha_rounding_column_container = ft.Column(
+        controls=naqsha_rounding_rows, spacing=6,
+        visible=saved_rounding["precision_mode"] == "per_column",
+    )
+    naqsha_rounding_note = ft.Text(
+        "", size=11, color="#64748B", selectable=True,
+    )
+
+    def _naqsha_decimals(control: ft.Dropdown) -> int:
+        try:
+            return max(0, min(6, int(control.value or 2)))
+        except (TypeError, ValueError):
+            return 2
+
+    def _naqsha_rounding_values() -> dict[str, Any]:
+        return normalize_rounding_options({
+            "scope": naqsha_rounding_scope.value or "display_checkage",
+            "precision_mode": (
+                naqsha_rounding_precision.value or "global"
+            ),
+            "method": naqsha_rounding_method.value or "none",
+            "decimals": _naqsha_decimals(naqsha_rounding_decimals),
+            "columns": {
+                column: {
+                    "method": controls["method"].value or "none",
+                    "decimals": _naqsha_decimals(controls["decimals"]),
+                }
+                for column, controls in naqsha_rounding_columns.items()
+            },
+        })
+
+    def refresh_naqsha_rounding_visibility(_=None) -> None:
+        mode = naqsha_rounding_precision.value or "global"
+        source_method = naqsha_rounding_method.value or "none"
+        source_decimals = _naqsha_decimals(naqsha_rounding_decimals)
+        if mode == "per_column":
+            for controls in naqsha_rounding_columns.values():
+                if (controls["method"].value or "none") == "none":
+                    controls["method"].value = source_method
+                    controls["decimals"].value = str(source_decimals)
+        naqsha_rounding_method.visible = mode != "per_column"
+        naqsha_rounding_decimals.visible = mode == "global"
+        naqsha_rounding_column_container.visible = mode == "per_column"
+        if mode == "per_column":
+            naqsha_rounding_note.value = (
+                "Each area column uses its own method and decimals. A totals "
+                "method of 'none' inherits matching land/owner Raqba rounding; "
+                "differing precision leaves totals exact."
+            )
+        else:
+            naqsha_rounding_note.value = (
+                "Rounding applies to new previews only. Saved khewat records "
+                "retain their original rounding snapshot."
+            )
+        page.update()
+
+    def apply_naqsha_controls(
+        defaults: dict[str, Any], rounding: dict[str, Any]
+    ) -> None:
+        naqsha_totals_unit.value = defaults["totals_unit"]
+        naqsha_share_unit.value = defaults["share_unit"]
+        naqsha_numerator_source.value = defaults["numerator_source"]
+        naqsha_denominator_source.value = defaults["denominator_source"]
+        naqsha_show_unit.value = bool(defaults["show_totals_unit"])
+        naqsha_apply_on_clear.value = bool(defaults["apply_defaults_on_clear"])
+        naqsha_rounding_scope.value = rounding["scope"]
+        naqsha_rounding_precision.value = rounding["precision_mode"]
+        naqsha_rounding_method.value = rounding["method"]
+        naqsha_rounding_decimals.value = str(rounding["decimals"])
+        for column, controls in naqsha_rounding_columns.items():
+            values = rounding["columns"][column]
+            controls["method"].value = values["method"]
+            controls["decimals"].value = str(values["decimals"])
+        refresh_naqsha_rounding_visibility()
+
+    def save_naqsha_settings(_=None) -> None:
+        defaults = normalize_naqsha_preview_defaults({
+            "totals_unit": naqsha_totals_unit.value,
+            "share_unit": naqsha_share_unit.value,
+            "numerator_source": naqsha_numerator_source.value,
+            "denominator_source": naqsha_denominator_source.value,
+            "show_totals_unit": bool(naqsha_show_unit.value),
+            "apply_defaults_on_clear": bool(naqsha_apply_on_clear.value),
+        })
+        rounding = _naqsha_rounding_values()
+        # Both values are normalized before either write so an invalid dropdown
+        # value cannot leave half-updated preferences in app_settings.
+        set_naqsha_preview_defaults(defaults)
+        save_rounding_options(rounding)
+        apply_naqsha_controls(defaults, rounding)
+        naqsha_status.value = (
+            "Naqsha preview defaults saved. New previews use these units, "
+            "sources, labels, and rounding; saved records are unchanged."
+        )
+        naqsha_status.color = "#15803D"
+        page.update()
+
+    def reset_naqsha_settings(_=None) -> None:
+        defaults = reset_naqsha_preview_defaults()
+        rounding = save_rounding_options(DEFAULT_NAQSHA_ROUNDING)
+        apply_naqsha_controls(defaults, rounding)
+        naqsha_status.value = (
+            "Naqsha preview defaults reset to marla, exact totals, and unit "
+            "labels on. Saved khewat records were not changed."
+        )
+        naqsha_status.color = "#15803D"
+        page.update()
+
+    naqsha_rounding_precision.on_change = refresh_naqsha_rounding_visibility
+    refresh_naqsha_rounding_visibility()
+    naqsha_card = ft.Column(
+        controls=[
+            ft.Text(
+                "These defaults apply when a new Naqsha preview is opened. "
+                "Totals remain exact in marla internally; the selected unit "
+                "only controls how they are displayed. Khewat/Khatoni/Square/"
+                "Killa identifiers are never rounded.",
+                size=12, color="#64748B",
+            ),
+            ft.Text("Totals and shares", size=12, weight=ft.FontWeight.W_500,
+                    color="#334155"),
+            ft.Row(
+                controls=[naqsha_totals_unit, naqsha_share_unit],
+                wrap=True, spacing=10,
+            ),
+            ft.Row(
+                controls=[naqsha_numerator_source, naqsha_denominator_source],
+                wrap=True, spacing=10,
+            ),
+            naqsha_show_unit,
+            naqsha_apply_on_clear,
+            ft.Text("Default rounding", size=12, weight=ft.FontWeight.W_500,
+                    color="#334155"),
+            ft.Row(
+                controls=[naqsha_rounding_scope, naqsha_rounding_precision],
+                wrap=True, spacing=10,
+            ),
+            ft.Row(
+                controls=[naqsha_rounding_method, naqsha_rounding_decimals],
+                wrap=True, spacing=10,
+            ),
+            naqsha_rounding_column_container,
+            naqsha_rounding_note,
+            ft.Row(
+                controls=[
+                    ft.Button("Save Naqsha defaults",
+                              on_click=save_naqsha_settings),
+                    ft.OutlinedButton("Reset Naqsha defaults",
+                                      on_click=reset_naqsha_settings),
+                ],
+                wrap=True, spacing=8,
+            ),
+            naqsha_status,
+        ],
+        spacing=10, tight=True,
+    )
+
     return ft.Column(
         controls=[
             ft.Text("Settings", size=25, weight=ft.FontWeight.BOLD),
@@ -2422,6 +2717,12 @@ def build_settings_page(page: ft.Page) -> ft.Control:
                 "Strict reporting mode, automatic task numbers, and token-based "
                 "estimate names using task, date, time, waseeka, and registry area.",
                 naming_card,
+            ),
+            _category_tile(
+                "Naqsha — preview defaults",
+                "Default totals/share units, share sources, unit labels, "
+                "clear behavior, and rounding for new Naqsha previews.",
+                naqsha_card,
             ),
             _category_tile(
                 "Custom registry formulas — user guide",

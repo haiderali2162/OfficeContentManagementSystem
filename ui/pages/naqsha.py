@@ -85,6 +85,7 @@ from services.naqsha_service import (
     format_row_area_in_unit,
     get_custom_fields,
     get_field_requirements,
+    get_naqsha_preview_defaults,
     get_rounding_options,
     list_naqsha_context_suggestions,
     list_naqsha_records,
@@ -1388,10 +1389,15 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         "Apply to blank rows", on_click=apply_blank_khewat,
     )
 
-    def _unit_dropdown(label: str) -> ft.Dropdown:
+    # v0.2.53: start new previews from the units/sources saved in Settings.
+    # "Apply & save rounding" still controls rounding separately.
+    preview_defaults = get_naqsha_preview_defaults()
+    show_totals_unit = bool(preview_defaults["show_totals_unit"])
+
+    def _unit_dropdown(label: str, value: str = "marla") -> ft.Dropdown:
         return ft.Dropdown(
             label=label,
-            value="marla",
+            value=value,
             width=190,
             options=[
                 ft.dropdown.Option(key, AREA_UNIT_LABELS[key])
@@ -1399,11 +1405,15 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ],
         )
 
-    totals_unit_dropdown = _unit_dropdown("Totals unit (both tables)")
-    share_unit_dropdown = _unit_dropdown("Corrected share unit")
+    totals_unit_dropdown = _unit_dropdown(
+        "Totals unit (both tables)", preview_defaults["totals_unit"]
+    )
+    share_unit_dropdown = _unit_dropdown(
+        "Corrected share unit", preview_defaults["share_unit"]
+    )
     numerator_source_dropdown = ft.Dropdown(
         label="Share numerator",
-        value="owner_area",
+        value=preview_defaults["numerator_source"],
         width=210,
         options=[
             ft.dropdown.Option(key, text)
@@ -1412,7 +1422,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     )
     denominator_source_dropdown = ft.Dropdown(
         label="Share denominator",
-        value="land_total",
+        value=preview_defaults["denominator_source"],
         width=230,
         options=[
             ft.dropdown.Option(key, text)
@@ -1518,6 +1528,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     rounding_note = ft.Text("", size=11, color="#64748B")
     rounding_warning = ft.Text("", size=11, color="#B91C1C", selectable=True)
     rounding_save_warning = ""
+    rounding_precision_state = {"last": saved_rounding["precision_mode"]}
     preview_column = ft.Column(spacing=10)
 
     def _rounding_decimals(control: ft.Dropdown) -> int:
@@ -1546,6 +1557,20 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
 
     def refresh_rounding_visibility() -> None:
         mode = rounding_precision_dropdown.value or "global"
+        previous_mode = rounding_precision_state["last"]
+        if mode == "per_column" and previous_mode != "per_column":
+            # Start per-column controls from the currently visible global
+            # choice instead of silently dropping back to "No rounding".
+            source_method = rounding_method_dropdown.value or "none"
+            source_decimals = (
+                _rounding_decimals(rounding_decimals_dropdown)
+                if previous_mode == "global" else 2
+            )
+            for controls in rounding_column_controls.values():
+                if (controls["method"].value or "none") == "none":
+                    controls["method"].value = source_method
+                    controls["decimals"].value = str(source_decimals)
+        rounding_precision_state["last"] = mode
         rounding_method_dropdown.visible = mode != "per_column"
         rounding_decimals_dropdown.visible = mode == "global"
         rounding_column_container.visible = mode == "per_column"
@@ -1569,7 +1594,45 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             if mode != "per_column"
             else "Each area column uses its own method and decimal places."
         )
-        rounding_note.value = f"{notes.get(scope, '')} {decimals_note} " + (
+        totals_note = ""
+        if mode == "per_column":
+            totals_method = (
+                rounding_column_controls["totals"]["method"].value or "none"
+            )
+            land_method = (
+                rounding_column_controls["land_area"]["method"].value or "none"
+            )
+            owner_method = (
+                rounding_column_controls["owner_area"]["method"].value or "none"
+            )
+            land_decimals = _rounding_decimals(
+                rounding_column_controls["land_area"]["decimals"]
+            )
+            owner_decimals = _rounding_decimals(
+                rounding_column_controls["owner_area"]["decimals"]
+            )
+            if totals_method == "none":
+                if (
+                    land_method != "none"
+                    and land_method == owner_method
+                    and land_decimals == owner_decimals
+                ):
+                    method_label = ROUNDING_METHOD_LABELS.get(
+                        land_method, land_method
+                    )
+                    totals_note = (
+                        " Totals/checkage inherits the matching Raqba rounding "
+                        f"({method_label}, {land_decimals} decimals); set a "
+                        "totals method to override it."
+                    )
+                else:
+                    totals_note = (
+                        " Totals/checkage stays exact. Set its method, or "
+                        "round both Raqba columns the same way, to clear tiny "
+                        "differences."
+                    )
+        rounding_note.value = (
+            f"{notes.get(scope, '')} {decimals_note}{totals_note} "
             "Khewat, Khatoni, Square and Killa numbers are never rounded."
         )
 
@@ -1853,6 +1916,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ["TOTAL", "", "", "", "",
              format_area_in_unit(
                  group["land_total_marla"], totals_unit,
+                 with_unit=show_totals_unit,
                  rounding=rounding_options, column="totals",
              )]
             + [""] * len(land_custom_headers) + [""]
@@ -1883,6 +1947,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ["TOTAL", "", "", "", "",
              format_area_in_unit(
                  group["owner_total_marla"], totals_unit,
+                 with_unit=show_totals_unit,
                  rounding=rounding_options, column="totals",
              ),
              ""]
@@ -1914,13 +1979,13 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     f"Land rows: {len(group['land_rows'])} · "
                     f"Total land area: " + format_area_in_unit(
                         group["land_total_marla"], totals_unit,
-                        with_unit=True, rounding=rounding_options,
-                        column="totals",
+                        with_unit=show_totals_unit,
+                        rounding=rounding_options, column="totals",
                     ) + f" · Owners: {len(group['owner_rows'])} · "
                     f"Total owner area: " + format_area_in_unit(
                         group["owner_total_marla"], totals_unit,
-                        with_unit=True, rounding=rounding_options,
-                        column="totals",
+                        with_unit=show_totals_unit,
+                        rounding=rounding_options, column="totals",
                     ),
                     size=11, color="#64748B",
                 ),
@@ -2185,7 +2250,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
 
     def clear_all_loaded_data(_=None) -> None:
         """Clear the current import only; saved khewats stay untouched."""
-        nonlocal preview_groups
+        nonlocal preview_groups, show_totals_unit
         for dataset in ("land", "owner"):
             datasets[dataset] = {}
         preview_groups = []
@@ -2202,10 +2267,15 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         ):
             control.value = ""
         selected_land_rows.clear()
-        totals_unit_dropdown.value = "marla"
-        share_unit_dropdown.value = "marla"
-        numerator_source_dropdown.value = "owner_area"
-        denominator_source_dropdown.value = "land_total"
+        # v0.2.53: saved preview defaults are optional on clear so a user
+        # who changed units for this session can keep them after clearing.
+        defaults = get_naqsha_preview_defaults()
+        if defaults["apply_defaults_on_clear"]:
+            totals_unit_dropdown.value = defaults["totals_unit"]
+            share_unit_dropdown.value = defaults["share_unit"]
+            numerator_source_dropdown.value = defaults["numerator_source"]
+            denominator_source_dropdown.value = defaults["denominator_source"]
+            show_totals_unit = bool(defaults["show_totals_unit"])
         refresh_share_option_visibility()
         refresh_rounding_visibility()
         for status_text in (land_load_status, owner_load_status):

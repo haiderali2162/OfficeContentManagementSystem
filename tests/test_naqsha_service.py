@@ -1041,6 +1041,7 @@ def test_rounding_options_validate_methods_precision_and_columns():
         "columns": {
             "land_area": {"method": "floor", "decimals": 0},
             "owner_area": {"method": "ceiling", "decimals": 1},
+            "totals": {"method": "none", "decimals": 4},
         },
     })
     assert naqsha_service.rounding_for_column(
@@ -1052,6 +1053,35 @@ def test_rounding_options_validate_methods_precision_and_columns():
     assert naqsha_service.rounding_for_column(
         per_column, "corrected_share"
     ) == ("round", 4)
+    # Different Raqba methods give totals no single precision to inherit.
+    assert naqsha_service.rounding_for_column(
+        per_column, "totals"
+    ) == ("none", 4)
+
+    matching_raqba = naqsha_service.normalize_rounding_options({
+        "scope": "display_checkage", "precision_mode": "per_column",
+        "method": "none", "decimals": 2,
+        "columns": {
+            "land_area": {"method": "round", "decimals": 0},
+            "owner_area": {"method": "round", "decimals": 0},
+            "totals": {"method": "none", "decimals": 2},
+        },
+    })
+    assert naqsha_service.rounding_for_column(
+        matching_raqba, "totals"
+    ) == ("round", 0)
+
+    explicit_totals = naqsha_service.normalize_rounding_options({
+        "precision_mode": "per_column", "method": "none", "decimals": 2,
+        "columns": {
+            "land_area": {"method": "round", "decimals": 0},
+            "owner_area": {"method": "round", "decimals": 0},
+            "totals": {"method": "ceiling", "decimals": 1},
+        },
+    })
+    assert naqsha_service.rounding_for_column(
+        explicit_totals, "totals"
+    ) == ("ceiling", 1)
 
     fixed = naqsha_service.normalize_rounding_options({
         "precision_mode": "fixed_2", "method": "ceiling", "decimals": 5,
@@ -1130,6 +1160,68 @@ def test_rounding_scope_controls_checkage_without_rewriting_source_values():
     ) == "501"
 
 
+def test_per_column_raqba_rounding_clears_tiny_checkage_artifact():
+    exact_artifact = Decimal("501.0000000000000000000000001")
+    land = [_area_row("959", 2, Decimal("501"))]
+    owner = [{
+        **_area_row("959", 2, exact_artifact),
+        "owner_name": "Ali",
+        "owner_name_raw": "Ali s/o Muhammad",
+        "relation": "s/o",
+        "parent_name": "Muhammad",
+        "caste": "Rajput",
+        "share_text": "1/1",
+    }]
+    options = naqsha_service.normalize_rounding_options({
+        "scope": "display_checkage", "precision_mode": "per_column",
+        "method": "none", "decimals": 2,
+        "columns": {
+            "land_area": {"method": "round", "decimals": 0},
+            "owner_area": {"method": "round", "decimals": 0},
+            "corrected_share": {"method": "none", "decimals": 2},
+            "totals": {"method": "none", "decimals": 2},
+        },
+    })
+    group = naqsha_service.summarize_khewat_group(
+        land, owner, rounding=options,
+    )
+    # The tiny source difference is preserved, but display/checkage inherit
+    # the matching Raqba rounding even though the totals method is "none".
+    assert group["owner_total_marla"] == exact_artifact
+    assert group["land_total_text"] == "501"
+    assert group["owner_total_text"] == "501"
+    assert group["checkage_status"] == "valid"
+    issues = naqsha_service.diagnose_naqsha_preview(
+        land, owner, [group], rounding=options,
+    )
+    assert not any(issue["number"] == "NAQ-009" for issue in issues)
+
+    # If the two Raqba columns use different precision, totals stay exact and
+    # the warning still explains why.
+    mismatched = naqsha_service.normalize_rounding_options({
+        "scope": "display_checkage", "precision_mode": "per_column",
+        "method": "none", "decimals": 2,
+        "columns": {
+            "land_area": {"method": "round", "decimals": 0},
+            "owner_area": {"method": "round", "decimals": 2},
+            "totals": {"method": "none", "decimals": 2},
+        },
+    })
+    mismatch_group = naqsha_service.summarize_khewat_group(
+        land, owner, rounding=mismatched,
+    )
+    assert mismatch_group["checkage_status"] == "mismatch"
+    mismatch_issues = naqsha_service.diagnose_naqsha_preview(
+        land, owner, [mismatch_group], rounding=mismatched,
+    )
+    checkage = next(
+        issue for issue in mismatch_issues
+        if issue["number"] == "NAQ-009"
+    )
+    assert "No rounding (exact)" in checkage["fix"]
+    assert "round both Raqba columns the same way" in checkage["fix"]
+
+
 def test_stored_values_scope_rounds_parsed_areas_and_saves_context(
     naqsha_database,
 ):
@@ -1180,6 +1272,70 @@ def test_stored_values_scope_rounds_parsed_areas_and_saves_context(
 
     # Saving without an explicit argument still stores the preview's context.
     assert groups[0]["rounding"]["precision_mode"] == "per_column"
+
+
+def test_preview_defaults_validate_units_sources_and_flags():
+    defaults = naqsha_service.normalize_naqsha_preview_defaults()
+    assert defaults == naqsha_service.DEFAULT_NAQSHA_PREVIEW_DEFAULTS
+    assert defaults["totals_unit"] == "marla"
+    assert defaults["show_totals_unit"] is True
+    assert defaults["apply_defaults_on_clear"] is True
+
+    invalid = naqsha_service.normalize_naqsha_preview_defaults({
+        "totals_unit": "acres",
+        "share_unit": "square_feet",
+        "numerator_source": "invented",
+        "denominator_source": "owner_total",
+        "show_totals_unit": "yes",
+        "apply_defaults_on_clear": "0",
+    })
+    assert invalid["totals_unit"] == "marla"
+    assert invalid["share_unit"] == "square_feet"
+    assert invalid["numerator_source"] == "owner_area"
+    assert invalid["denominator_source"] == "owner_total"
+    assert invalid["show_totals_unit"] is True
+    assert invalid["apply_defaults_on_clear"] is False
+
+    coerced = naqsha_service.normalize_naqsha_preview_defaults({
+        "totals_unit": "kanal",
+        "share_unit": "sarsahi",
+        "numerator_source": "manual",
+        "denominator_source": "selected_land_rows",
+        "show_totals_unit": True,
+        "apply_defaults_on_clear": False,
+    })
+    assert coerced["totals_unit"] == "kanal"
+    assert coerced["share_unit"] == "sarsahi"
+    assert coerced["numerator_source"] == "manual"
+    assert coerced["denominator_source"] == "selected_land_rows"
+
+
+def test_preview_defaults_get_set_and_reset_round_trip(custom_field_store):
+    saved = naqsha_service.set_naqsha_preview_defaults({
+        "totals_unit": "square_feet",
+        "share_unit": "kanal",
+        "numerator_source": "owner_total",
+        "denominator_source": "owner_total",
+        "show_totals_unit": True,
+        "apply_defaults_on_clear": False,
+    })
+    assert custom_field_store[
+        naqsha_service.NAQSHA_PREVIEW_DEFAULTS_KEY
+    ] == saved
+    assert naqsha_service.get_naqsha_preview_defaults() == saved
+
+    # Malformed stored values (for example after an older/hand-edited record)
+    # fall back to safe choices instead of raising on page construction.
+    custom_field_store[naqsha_service.NAQSHA_PREVIEW_DEFAULTS_KEY] = {
+        "totals_unit": "acres", "show_totals_unit": "maybe",
+    }
+    repaired = naqsha_service.get_naqsha_preview_defaults()
+    assert repaired["totals_unit"] == "marla"
+    assert repaired["show_totals_unit"] is True
+
+    reset = naqsha_service.reset_naqsha_preview_defaults()
+    assert reset == naqsha_service.DEFAULT_NAQSHA_PREVIEW_DEFAULTS
+    assert naqsha_service.get_naqsha_preview_defaults() == reset
 
 
 def test_saved_record_without_rounding_context_remains_exact(naqsha_database):
