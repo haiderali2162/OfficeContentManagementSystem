@@ -1635,6 +1635,8 @@ def list_mauza_names(
     *, search: str = "", qanoongoi: str = "", limit: int = 50
 ) -> list[str]:
     """Return distinct Mauza values that have at least one DC or FBR rate."""
+    search = (search or "").strip()
+    qanoongoi = (qanoongoi or "").strip()
     statement = (
         select(PropertyLocation.mauza)
         .join(DCValuationRate, DCValuationRate.location_id == PropertyLocation.id)
@@ -1642,7 +1644,7 @@ def list_mauza_names(
         .distinct()
         .order_by(PropertyLocation.mauza)
     )
-    if search.strip():
+    if search:
         statement = statement.where(PropertyLocation.mauza.ilike(
                 like_pattern(search), escape="\\"
             ))
@@ -1750,7 +1752,7 @@ def list_mauza_contexts(*, search: str = "", limit: int = 500) -> list[dict[str,
         .where(PropertyLocation.mauza.is_not(None), PropertyLocation.mauza != "")
         .distinct()
     )
-    query = search.strip()
+    query = (search or "").strip()
     if query:
         statement = statement.where(PropertyLocation.mauza.ilike(
                 like_pattern(query), escape="\\"
@@ -1777,10 +1779,11 @@ def list_mauza_contexts(*, search: str = "", limit: int = 500) -> list[dict[str,
 
 def list_saved_khewat_mauzas(*, search: str = "", limit: int = 200) -> list[str]:
     """Return saved Khewat Mauzas for the searchable Khewat filter."""
+    search = (search or "").strip()
     statement = select(PropertyKhewat.mauza_name).where(
         PropertyKhewat.mauza_name.is_not(None), PropertyKhewat.mauza_name != ""
     ).distinct()
-    if search.strip():
+    if search:
         statement = statement.where(PropertyKhewat.mauza_name.ilike(
                 like_pattern(search), escape="\\"
             ))
@@ -1791,12 +1794,14 @@ def list_saved_khewat_mauzas(*, search: str = "", limit: int = 200) -> list[str]
 
 def list_saved_khewat_numbers(*, mauza: str = "", search: str = "", limit: int = 200) -> list[str]:
     """Return searchable Khewat numbers, optionally scoped to a Mauza."""
+    mauza = (mauza or "").strip()
+    search = (search or "").strip()
     statement = select(PropertyKhewat.khewat_number).distinct()
-    if mauza.strip():
+    if mauza:
         statement = statement.where(PropertyKhewat.mauza_name.ilike(
                 like_pattern(mauza), escape="\\"
             ))
-    if search.strip():
+    if search:
         statement = statement.where(PropertyKhewat.khewat_number.ilike(
                 like_pattern(search), escape="\\"
             ))
@@ -1820,7 +1825,7 @@ def list_mauza_cadastral_values(
     statement = _apply_mauza_context(statement, context).distinct()
     with SessionLocal() as session:
         stored_values = session.scalars(statement).all()
-    query = search.strip().casefold()
+    query = (search or "").strip().casefold()
     tokens = {
         token
         for stored_value in stored_values
@@ -1976,7 +1981,8 @@ def search_khewats(
     statement = select(PropertyKhewat).options(joinedload(PropertyKhewat.references))
     for field, value in (("mauza_name", mauza), ("district", district), ("tehsil", tehsil),
                          ("khewat_number", khewat_number)):
-        if value.strip():
+        value = (value or "").strip()
+        if value:
             statement = statement.where(getattr(PropertyKhewat, field).ilike(
                 like_pattern(value), escape="\\"
             ))
@@ -2073,7 +2079,7 @@ def summarize_mauza_references(
 
 def export_khewat_summary(rows: list[dict[str, Any]], file_format: str) -> bytes:
     """Export Khewat summary rows as PDF, CSV, XLSX, or ODS."""
-    normalized = file_format.strip().lower().lstrip(".")
+    normalized = (file_format or "").strip().lower().lstrip(".")
     headers = [label for _key, label in KHEWAT_SUMMARY_COLUMNS]
     values = [[str(row.get(key, "") or "") for key, _label in KHEWAT_SUMMARY_COLUMNS]
               for row in rows]
@@ -2148,7 +2154,7 @@ def export_khewat_import_template(file_format: str) -> bytes:
 
 def _export_simple_table(headers: list[str], rows: list[list[str]], file_format: str, title: str) -> bytes:
     """Serialize header and rows for Khewat templates and summary exports."""
-    normalized = file_format.strip().lower().lstrip(".")
+    normalized = (file_format or "").strip().lower().lstrip(".")
     output = BytesIO()
     if normalized == "csv":
         stream = StringIO(newline="")
@@ -2524,13 +2530,18 @@ def list_cadastral_values(
     field = fields.get(field_name)
     if field is None:
         raise DCRateServiceError("Choose Square no., Kila no., or Khasra no. for suggestions.")
+    search = (search or "").strip()
+    qanoongoi = (qanoongoi or "").strip()
+    mauza = (mauza or "").strip()
+    square_no = (square_no or "").strip()
+    kila_no = (kila_no or "").strip()
     # Sibling cadastral filters (e.g. a Kila chosen before asking for squares)
     # must hold for every returned stored value. Their whole-token validation
     # happens in Python below; the query stays a broad superset.
     active_contexts = [
         (filter_name, fields[filter_name], term)
         for filter_name, term in (("square_no", square_no), ("kila_no", kila_no))
-        if filter_name != field_name and _text(term)
+        if filter_name != field_name and term
     ]
     statement = (
         select(field, *(column for _, column, _ in active_contexts))
@@ -2538,7 +2549,7 @@ def list_cadastral_values(
         .where(field.is_not(None), field != "")
         .distinct()
     )
-    if mauza.strip():
+    if mauza:
         # Locations-first plan: resolve matching location ids once, then let
         # the rate join probe only those locations (comment detail in
         # _mauza_location_match).
@@ -2558,16 +2569,15 @@ def list_cadastral_values(
     statement = _apply_qanoongoi_filter(statement, qanoongoi)
     if schedule_type in {"dc", "fbr"}:
         statement = statement.where(DCValuationRate.schedule_type == schedule_type)
-    if land_type in {"rural", "urban"} and not mauza.strip():
+    if land_type in {"rural", "urban"} and not mauza:
         # With a Mauza filter the land type is already applied inside the
         # matched-location query; a second (joined) condition would be
         # duplicated work and, without ids hoisted, the same scan.
         statement = statement.where(PropertyLocation.land_type == land_type)
     if location_id is not None:
         statement = statement.where(DCValuationRate.location_id == location_id)
-    query = search.strip()
-    if query:
-        statement = statement.where(field.ilike(f"%{query}%"))
+    if search:
+        statement = statement.where(field.ilike(f"%{search}%"))
     requested_tokens = [set(_reference_values(term)) for _, _, term in active_contexts]
     with SessionLocal() as session:
         stored_rows = session.execute(statement).all()
@@ -2582,7 +2592,7 @@ def list_cadastral_values(
         ):
             continue
         for token in _reference_values(stored_row[0]):
-            if not query or token.casefold().startswith(query.casefold()):
+            if not search or token.casefold().startswith(search.casefold()):
                 tokens.add(token)
     # Numeric tokens sort numerically, everything else case-insensitively.
     return sorted(tokens, key=lambda token: (not token.isdigit(), int(token) if token.isdigit() else token.casefold()))[:max(1, limit)]
@@ -2678,8 +2688,11 @@ def summarize_dc_rates(
     reuse that id set, so the dominant cost is one indexed Mauza scan instead
     of four rate-table joins per statement.
     """
+    mauza = (mauza or "").strip()
+    qanoongoi = (qanoongoi or "").strip()
+    classification = (classification or "").strip()
     statement: Any = None
-    if mauza.strip():
+    if mauza:
         # Locations-first plan (comment detail in _mauza_location_match): the
         # id set is resolved once here; each statement below then filters the
         # rate table by location id, which SQLite serves from the
@@ -2706,10 +2719,10 @@ def summarize_dc_rates(
         statement = statement.where(DCValuationRate.rate_unit == rate_unit)
     if schedule_type in {"dc", "fbr"}:
         statement = statement.where(DCValuationRate.schedule_type == schedule_type)
-    if classification.strip():
+    if classification:
         statement = statement.where(
             func.lower(func.trim(DCValuationRate.classification))
-            == classification.strip().casefold()
+            == classification.casefold()
         )
     aggregate = select(
         func.count(DCValuationRate.id),
@@ -2873,7 +2886,7 @@ def _reference_sql_conditions(column, term: str) -> list[Any]:
     helper must remain a superset so an overlapping range query such as ``2-4``
     is not excluded by the SQL prefilter before it can match stored ``1-3``.
     """
-    term = term.strip()
+    term = (term or "").strip()
     conditions: list[Any] = [column.ilike(f"%{term}%")]
     try:
         tokens = _reference_values(term)
@@ -2917,15 +2930,20 @@ def list_dc_rates(
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     statement = select(DCValuationRate).options(joinedload(DCValuationRate.location))
-    search = search.strip()
-    mauza_term = mauza.strip()
-    district_term = district.strip()
-    tehsil_term = tehsil.strip()
-    town_term = committee_town.strip()
-    area_term = property_area.strip()
-    circle_term = revenue_circle.strip()
-    locality_term = locality.strip()
-    cadastral_terms = (square_no.strip(), kila_no.strip(), khasra_no.strip())
+    search = (search or "").strip()
+    mauza_term = (mauza or "").strip()
+    district_term = (district or "").strip()
+    tehsil_term = (tehsil or "").strip()
+    town_term = (committee_town or "").strip()
+    area_term = (property_area or "").strip()
+    circle_term = (revenue_circle or "").strip()
+    locality_term = (locality or "").strip()
+    qanoongoi = (qanoongoi or "").strip()
+    classification = (classification or "").strip()
+    square_no = (square_no or "").strip()
+    kila_no = (kila_no or "").strip()
+    khasra_no = (khasra_no or "").strip()
+    cadastral_terms = (square_no, kila_no, khasra_no)
     # With a Mauza filter and no free-text/cadastral search, match location
     # fields inside a location-id subquery: SQLite then probes rates through
     # their location index instead of joining every location into the scan.
@@ -2961,17 +2979,17 @@ def list_dc_rates(
                 PropertyLocation.land_type == land_type
             )
         statement = statement.where(DCValuationRate.location_id.in_(location_match))
-    elif (mauza_term or qanoongoi.strip() or any(cadastral_terms)
+    elif (mauza_term or qanoongoi or any(cadastral_terms)
             or district_term or tehsil_term or town_term or area_term
             or circle_term or locality_term
             or land_type in {"rural", "urban"} or search):
         statement = statement.join(DCValuationRate.location)
     if schedule_type in {"dc", "fbr"}:
         statement = statement.where(DCValuationRate.schedule_type == schedule_type)
-    if classification.strip():
+    if classification:
         statement = statement.where(
             func.lower(func.trim(DCValuationRate.classification))
-            == classification.strip().casefold()
+            == classification.casefold()
         )
     if location_ids is not None:
         statement = statement.where(

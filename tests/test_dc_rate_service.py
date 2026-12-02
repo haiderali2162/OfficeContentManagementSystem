@@ -2707,6 +2707,34 @@ def test_partial_text_matches_without_wildcards(rate_database):
     assert [r["id"] for r in matches] == [location_id]
 
 
+def test_list_and_summarize_dc_rates_tolerate_none_filters(rate_database):
+    """Schedule search/filter callers may pass None for optional string args."""
+    location_id, _ = dc_rate_service.create_location(**_location_values(
+        name="None Safe", mauza="None Safe Mauza", land_type="rural",
+        district="Rawalpindi", tehsil="Rawalpindi",
+    ))
+    dc_rate_service.create_dc_rate(location_id=location_id, **_rate_values())
+
+    records = dc_rate_service.list_dc_rates(
+        search=None, qanoongoi=None, mauza=None, district=None, tehsil=None,
+        committee_town=None, property_area=None, revenue_circle=None,
+        locality=None, classification=None, square_no=None, kila_no=None,
+        khasra_no=None,
+    )
+    assert [record["location_id"] for record in records] == [location_id]
+
+    summary = dc_rate_service.summarize_dc_rates(
+        mauza=None, qanoongoi=None, classification=None,
+    )
+    assert summary["count"] == 1
+
+    suggestions = dc_rate_service.list_cadastral_values(
+        "square_no", search=None, qanoongoi=None, mauza="None Safe Mauza",
+        square_no=None, kila_no=None,
+    )
+    assert isinstance(suggestions, list)
+
+
 def test_manual_per_column_values_fill_missing_district_and_tehsil(rate_database):
     """A sheet without District/Tehsil gets them from typed manual values.
 

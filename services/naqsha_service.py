@@ -45,6 +45,10 @@ decimals, per-column), method (half-up, floor, ceiling), and decimal places
 are validated here; identifiers are never rounded. Each saved khewat keeps its
 rounding context so later views reproduce the same result, while legacy
 records stay exact.
+v0.2.50 adds blank-row fallbacks (so a Khewat No. can be supplied at any
+stage without overwriting existing numbers) and user-marked required/optional
+fields for both datasets. Required blanks produce advisory diagnostics but
+do not block saving; the Khewat grouping key remains mandatory at save time.
 """
 
 from __future__ import annotations
@@ -293,6 +297,15 @@ _CUSTOM_DATASETS = ("land", "owner")
 _MAX_CUSTOM_LABEL_LENGTH = 80
 _MAX_CUSTOM_FIELDS_PER_DATASET = 50
 
+# v0.2.50: user-marked required/optional fields. Stored overrides live in the
+# existing app_settings JSON table; the defaults below preserve the original
+# advisory behavior until the user changes a field.
+NAQSHA_REQUIRED_FIELDS_KEY = "naqsha.required_fields"
+_DEFAULT_REQUIRED_FIELDS: dict[str, dict[str, bool]] = {
+    "land": {"khewat_no": True},
+    "owner": {"owner_name": True, "area": True},
+}
+
 _SHEET_NAME_KEYWORDS = {
     "land": ("khasran", "khasra", "land", "arazi", "raqba", "murabba"),
     "owner": ("owner", "malkan", "malik", "hissa"),
@@ -473,6 +486,52 @@ def field_labels(
     return labels
 
 
+def get_field_requirements(
+    dataset: str, custom_fields: Any = None,
+) -> dict[str, bool]:
+    """Return required flags for every field of one dataset.
+
+    Defaults preserve the existing behavior (Khewat for land; Owner Name and
+    Raqba for owners). Saved settings override a field only when both the
+    field and the boolean value are valid; stale or malformed settings are
+    ignored rather than silently changing a user's workflow.
+    """
+    if dataset not in _CUSTOM_DATASETS:
+        raise NaqshaError(f"Unknown Naqsha dataset '{dataset}'.")
+    fields = fields_for_dataset(dataset, custom_fields)
+    requirements = dict(_DEFAULT_REQUIRED_FIELDS.get(dataset, {}))
+    stored = get_setting(NAQSHA_REQUIRED_FIELDS_KEY, {})
+    overrides = stored.get(dataset) if isinstance(stored, dict) else None
+    if isinstance(overrides, dict):
+        for field, value in overrides.items():
+            if field in fields and isinstance(value, bool):
+                requirements[field] = value
+    return {field: requirements.get(field, False) for field in fields}
+
+
+def set_field_requirement(
+    dataset: str, field: str, required: bool, custom_fields: Any = None,
+) -> dict[str, bool]:
+    """Persist one field's required/optional flag and return all flags."""
+    if dataset not in _CUSTOM_DATASETS:
+        raise NaqshaError(f"Unknown Naqsha dataset '{dataset}'.")
+    if field not in fields_for_dataset(dataset, custom_fields):
+        raise NaqshaError(f"Unknown field '{field}' for dataset '{dataset}'.")
+    stored = get_setting(NAQSHA_REQUIRED_FIELDS_KEY, {})
+    updated_all = dict(stored) if isinstance(stored, dict) else {}
+    dataset_flags = updated_all.get(dataset)
+    updated_flags = dict(dataset_flags) if isinstance(dataset_flags, dict) else {}
+    updated_flags[field] = bool(required)
+    updated_all[dataset] = updated_flags
+    try:
+        set_setting(NAQSHA_REQUIRED_FIELDS_KEY, updated_all)
+    except Exception as exc:
+        raise NaqshaError(
+            f"Could not save the field requirement: {exc}"
+        ) from exc
+    return get_field_requirements(dataset, custom_fields)
+
+
 def mapping_to_column_fields(
     mapping: dict[str, int | None], dataset: str, custom_fields: Any = None,
 ) -> dict[int, str]:
@@ -561,6 +620,7 @@ def apply_naqsha_corrections(
     dataset: str,
     custom_fields: Any = None,
     manual_values: dict[str, Any] | None = None,
+    blank_fallbacks: dict[str, Any] | None = None,
     row_overrides: dict[int | str, dict[str, Any]] | None = None,
     row_numbers: Iterable[Any] | None = None,
     empty_columns: set[int] | None = None,
@@ -570,10 +630,11 @@ def apply_naqsha_corrections(
     A whole-column value is used only when the field has no usable source
     column (unmapped, out of range, or marked empty). It is appended as a
     virtual column, or written into a column the user explicitly marked
-    empty. A row override is applied afterwards and always wins for that
-    row, including on virtual columns. Blank row values clear the cell;
-    blank whole-column values are ignored so an empty box cannot erase
-    source data.
+    empty. A blank fallback fills only cells that are still blank after the
+    whole-column pass, so an existing Khewat No. is never overwritten. A row
+    override is applied last and always wins for that row, including on
+    virtual columns. Blank row values clear the cell; blank whole-column
+    values are ignored so an empty box cannot erase source data.
 
     The returned mapping/headers/rows feed the existing row builders, so
     grouping, area parsing, custom snapshots, and saving need no separate
@@ -643,6 +704,22 @@ def apply_naqsha_corrections(
             while len(row) <= column:
                 row.append("")
             row[column] = value
+
+    for field, raw_value in (blank_fallbacks or {}).items():
+        if field not in fields:
+            warnings.append(f"Ignored blank fallback for unknown field '{field}'.")
+            continue
+        value = _clean_cell(raw_value)
+        if not value:
+            continue
+        column = usable_column(field, allow_virtual=False)
+        if column is None:
+            column = column_for_correction(field)
+        for row in effective_rows:
+            while len(row) <= column:
+                row.append("")
+            if not _clean_cell(row[column]):
+                row[column] = value
 
     numbers = (
         list(row_numbers) if row_numbers is not None
@@ -755,12 +832,19 @@ def _custom_values_from_mapping(
 
 def build_land_rows(
     headers: list[str], rows: list[list[Any]], mapping: dict[str, int | None],
+    *, required_fields: dict[str, bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Turn mapped land-dataset rows into normalized row dictionaries.
 
     Every row keeps its original table position (``row_number``) so import
-    problems can be reported with useful row numbers.
+    problems can be reported with useful row numbers. A blank Khewat No. is a
+    row problem only while that field is marked required.
     """
+    requirements = (
+        get_field_requirements("land")
+        if required_fields is None else required_fields
+    )
+    khewat_required = requirements.get("khewat_no", True)
     parsed: list[dict[str, Any]] = []
     for position, row in enumerate(rows, start=2):  # header is row 1
         values = {field: _clean_cell(_cell(row, mapping.get(field))) for field in LAND_FIELDS}
@@ -770,7 +854,7 @@ def build_land_rows(
             area_marla = parse_area_marla(values["area"])
         except NaqshaError as exc:
             problem = str(exc)
-        if not values["khewat_no"]:
+        if not values["khewat_no"] and khewat_required:
             problem = problem or "Khewat No. is empty — the row cannot be grouped."
         parsed.append({
             "row_number": position,
@@ -827,6 +911,31 @@ def _cell(row: list[Any], index: int | None) -> Any:
     if index is None or index < 0 or index >= len(row):
         return ""
     return row[index]
+
+
+_LAND_FIELD_ROW_KEYS = {
+    "khewat_no": "khewat_no",
+    "khatoni_no": "khatoni_no",
+    "square_no": "square_no",
+    "killa_no": "killa_no",
+    "land_type": "land_type",
+    "area": "area_text",
+}
+_OWNER_FIELD_ROW_KEYS = {
+    "khewat_no": "khewat_no",
+    "owner_name": "owner_name_raw",
+    "caste": "caste",
+    "share": "share_text",
+    "area": "area_text",
+}
+
+
+def _row_field_text(row: dict[str, Any], dataset: str, field: str) -> str:
+    """Read a field's source text from a normalized row for required checks."""
+    if str(field).startswith(CUSTOM_FIELD_PREFIX):
+        return _clean_cell((row.get("custom_values") or {}).get(field))
+    keys = _LAND_FIELD_ROW_KEYS if dataset == "land" else _OWNER_FIELD_ROW_KEYS
+    return _clean_cell(row.get(keys.get(field, field)))
 
 
 # ---------------------------------------------------------------------------
@@ -1536,8 +1645,9 @@ def _fix_for_preview_problem(problem: str) -> str:
         )
     if "khewat" in text:
         return (
-            "Map or fill Khewat No. in the relevant dataset, or edit that "
-            "row in the full-table dialog before saving."
+            "Map or fill Khewat No., type it in 'Khewat No. for blank rows "
+            "(both datasets)', or edit that row in the full-table dialog "
+            "before saving."
         )
     return (
         "Open the full-table dialog, correct the reported cell, then build "
@@ -1568,6 +1678,8 @@ def diagnose_naqsha_preview(
     unmatched_owner_khewat: str = "",
     owner_source_rows: list[list[Any]] | None = None,
     rounding: dict[str, Any] | None = None,
+    land_required_fields: dict[str, bool] | None = None,
+    owner_required_fields: dict[str, bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Return actionable, numbered ``severity``/``message``/``fix`` issues.
 
@@ -1579,6 +1691,14 @@ def diagnose_naqsha_preview(
     used_codes: dict[str, int] = {}
     rounding_options = (
         normalize_rounding_options(rounding) if rounding is not None else None
+    )
+    land_required = (
+        get_field_requirements("land")
+        if land_required_fields is None else land_required_fields
+    )
+    owner_required = (
+        get_field_requirements("owner")
+        if owner_required_fields is None else owner_required_fields
     )
     scope = rounding_options["scope"] if rounding_options else "display_only"
     checkage_note = {
@@ -1625,14 +1745,27 @@ def diagnose_naqsha_preview(
         )
     else:
         mapping = owner_mapping or {}
+        owner_labels = field_labels("owner")
         for field in ("owner_name", "area"):
-            if mapping.get(field) is None:
+            if owner_required.get(field, False) and mapping.get(field) is None:
                 add(
                     "warning",
                     f"{OWNER_FIELD_LABELS[field]} has no mapped column.",
                     "Choose a source column in the Owner Details mapping, or "
                     "use the full-table dialog to fill/correct it.",
                     code="NAQ-003" if field == "owner_name" else "NAQ-004",
+                )
+        for field, required in owner_required.items():
+            if field in ("owner_name", "area") or not required:
+                continue
+            if mapping.get(field) is None:
+                add(
+                    "warning",
+                    f"Required field '{owner_labels.get(field, field)}' has no "
+                    "mapped column.",
+                    "Map or fill this field in Owner Details, or mark it "
+                    "optional in Field requirements.",
+                    code="NAQ-014",
                 )
         khewats = {
             str(row.get("khewat_no") or "").strip().casefold()
@@ -1648,14 +1781,20 @@ def diagnose_naqsha_preview(
                 "warning",
                 "Owner rows have no Khewat No. column while the land data "
                 "has several khewats.",
-                "Map or fill Khewat No. in Owner Details, or type the correct "
-                "number in 'Unmatched owners belong to Khewat No.'.",
+                "Map or fill Khewat No. in Owner Details, use 'Khewat No. for "
+                "blank rows', or type the correct number in 'Unmatched owners "
+                "belong to Khewat No.'.",
                 code="NAQ-005",
             )
+        required_owner_values = [
+            field for field in ("owner_name", "area")
+            if owner_required.get(field, False)
+        ]
         blank_owner_rows = [
             row for row in owner_rows
-            if not str(row.get("owner_name") or "").strip()
-            and not str(row.get("area_text") or "").strip()
+            if required_owner_values
+            and all(not _row_field_text(row, "owner", field)
+                    for field in required_owner_values)
         ]
 
         def mapped_column_has_values(field: str) -> bool:
@@ -1668,11 +1807,11 @@ def diagnose_naqsha_preview(
             )
 
         # Only call this a mapping failure when the source columns chosen for
-        # Owner Name/Raqba are themselves empty. A mapped column with data that
-        # did not reach the row builder is a different problem and is reported
-        # separately instead of falsely blaming the user's mapping.
+        # required owner fields are themselves empty. A mapped column with data
+        # that did not reach the row builder is a different problem and is
+        # reported separately instead of falsely blaming the user's mapping.
         mapped_source_has_values = any(
-            mapped_column_has_values(field) for field in ("owner_name", "area")
+            mapped_column_has_values(field) for field in required_owner_values
         )
         if blank_owner_rows and not mapped_source_has_values:
             for row in blank_owner_rows:
@@ -1700,7 +1839,9 @@ def diagnose_naqsha_preview(
     seen: set[str] = set()
     for row in [*land_rows, *owner_rows]:
         problem = str(row.get("problem") or "").strip()
-        if not problem:
+        # A blank Khewat is reported by the required-field rule below so the
+        # user's required/optional marking stays the single source of truth.
+        if not problem or "Khewat No. is empty" in problem:
             continue
         message = f"Row {row.get('row_number', '?')}: {problem}"
         if message in seen:
@@ -1710,6 +1851,45 @@ def diagnose_naqsha_preview(
             "error", message, _fix_for_preview_problem(message),
             code="NAQ-008", row_number=row.get("row_number"),
         )
+
+    for dataset, rows, required in (
+        ("land", land_rows, land_required),
+        ("owner", owner_rows, owner_required),
+    ):
+        if dataset == "owner" and not owner_dataset_loaded:
+            continue
+        labels = field_labels(dataset)
+        for row in rows:
+            blanks = [
+                field for field, needed in required.items()
+                if needed and not _row_field_text(row, dataset, field)
+            ]
+            if dataset == "owner" and {"owner_name", "area"}.issubset(blanks):
+                # Blank owner rows already have the specific NAQ-006/007 fix.
+                blanks = [
+                    field for field in blanks
+                    if field not in ("owner_name", "area")
+                ]
+            if not blanks:
+                continue
+            field_names = ", ".join(labels.get(field, field) for field in blanks)
+            if "khewat_no" in blanks:
+                fix = (
+                    "Type the correct number in 'Khewat No. for blank rows "
+                    "(both datasets)' and apply it, or correct the row in the "
+                    "full-table dialog. A Khewat is still required before saving."
+                )
+            else:
+                fix = (
+                    "Fill the listed field(s) in the full-table dialog or with "
+                    "a whole-column value, then build the preview again."
+                )
+            add(
+                "warning",
+                f"Row {row.get('row_number', '?')}: required field(s) "
+                f"{field_names} are blank.",
+                fix, code="NAQ-014", row_number=row.get("row_number"),
+            )
 
     orphan_rows = 0
     for group in groups:

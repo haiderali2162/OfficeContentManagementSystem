@@ -1,6 +1,6 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
-**Last updated:** 2026-11-30
+**Last updated:** 2026-12-01
 **Current authorized stage:** NAQ-1 only  
 **Rule:** Do not begin NAQ-2 or any later stage until the developer explicitly approves it.
 
@@ -109,6 +109,13 @@ FBR/DC basis selector. This does not start NAQ-2 templates or any later stage.
   khewat stores its context in an additive `rounding_json` column; legacy
   records stay empty and exact. `NAQ-009` explains when display-only rounding
   intentionally leaves an exact checkage warning.
+- **Khewat field workflow (v0.2.50):** a preview-level Khewat field fills only
+  blank Khewat cells in both datasets at any stage, then rebuilds grouping and
+  checkage without overwriting existing numbers or source text. A **Field
+  requirements** dialog marks any built-in/custom field required or optional
+  per dataset; flags live in `app_settings` (`naqsha.required_fields`). Blank
+  required fields produce advisory `NAQ-014` warnings but do not block saving;
+  Khewat No. remains mandatory at save time because it is the grouping key.
 - This stage does **not** add templates, Alif/Bay/Jeem document rendering,
   exports, history, legal rates, or tax logic.
 

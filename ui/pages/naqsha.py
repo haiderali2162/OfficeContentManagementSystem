@@ -43,6 +43,10 @@ fixed two decimals, or per-column settings), method, and decimal places. The
 choices drive the preview rows, totals, checkage, and saved rounding context
 so tiny arithmetic artifacts can be cleared without silently rewriting source
 text unless the user explicitly chooses the stored-values scope.
+v0.2.50 adds a preview field for entering a Khewat No. at any stage (filling
+only blank cells in both datasets) and a dialog to mark any built-in/custom
+field required or optional. Required blanks are warnings, not save blockers;
+Khewat No. is still needed before a khewat can be saved.
 """
 
 from __future__ import annotations
@@ -80,6 +84,7 @@ from services.naqsha_service import (
     format_area_in_unit,
     format_row_area_in_unit,
     get_custom_fields,
+    get_field_requirements,
     get_rounding_options,
     list_naqsha_context_suggestions,
     list_naqsha_records,
@@ -89,6 +94,7 @@ from services.naqsha_service import (
     parse_pasted_table,
     save_naqsha_records,
     save_rounding_options,
+    set_field_requirement,
     suggest_column_mapping,
     suggest_sheet_index,
     summarize_naqsha_record,
@@ -661,6 +667,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             dataset=dataset,
             custom_fields=custom_fields[dataset],
             manual_values=state.get("manual_values") or {},
+            blank_fallbacks=state.get("blank_fallbacks") or {},
             row_overrides=state.get("row_overrides") or {},
             row_numbers=state.get("source_rows"),
             empty_columns=state.get("empty_columns") or set(),
@@ -1147,6 +1154,76 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             actions=[text_button("Close", on_click=lambda _: page.pop_dialog())],
         ))
 
+    def _open_field_requirements_dialog() -> None:
+        """Mark any built-in/custom field required or optional per dataset."""
+        message = ft.Text("", size=11, color="#166534")
+        columns: list[ft.Control] = []
+
+        def toggle_requirement(
+            dataset: str, field: str, label: str, checkbox: ft.Checkbox,
+        ) -> None:
+            try:
+                set_field_requirement(
+                    dataset, field, bool(checkbox.value), custom_fields[dataset]
+                )
+            except NaqshaError as exc:
+                message.value = str(exc)
+                message.color = "#B91C1C"
+                page.update()
+                return
+            message.value = (
+                f"'{label}' is now "
+                f"{'required' if checkbox.value else 'optional'}."
+            )
+            message.color = "#166534"
+            build_preview()
+
+        for dataset, name in (("land", "Land Details"),
+                              ("owner", "Owner Details")):
+            labels = field_labels(dataset, custom_fields[dataset])
+            checks: list[ft.Control] = []
+            try:
+                requirements = get_field_requirements(
+                    dataset, custom_fields[dataset]
+                )
+            except NaqshaError as exc:
+                requirements = {}
+                message.value = str(exc)
+                message.color = "#B91C1C"
+            for field in fields_for_dataset(dataset, custom_fields[dataset]):
+                label = labels.get(field, field)
+                checkbox = ft.Checkbox(
+                    label=f"{name} — Required: {label}",
+                    value=bool(requirements.get(field, False)),
+                )
+                checkbox.on_change = (
+                    lambda _e, dataset=dataset, field=field, label=label,
+                    checkbox=checkbox:
+                    toggle_requirement(dataset, field, label, checkbox)
+                )
+                checks.append(checkbox)
+            columns.append(ft.Column([
+                ft.Text(name, size=13, weight=ft.FontWeight.W_600),
+                ft.Column(checks, spacing=6, scroll=ft.ScrollMode.AUTO),
+            ], expand=True))
+
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Field requirements"),
+            content=ft.Column([
+                ft.Text(
+                    "A required blank field gets a preview warning, but does "
+                    "not stop saving. Khewat No. is the grouping key and is "
+                    "still required before a khewat can be saved.",
+                    size=12, color="#475569",
+                ),
+                ft.Row(columns, spacing=16),
+                message,
+            ], width=720, height=_TABLE_DIALOG_HEIGHT,
+                spacing=10, scroll=ft.ScrollMode.AUTO),
+            actions=[text_button("Close", on_click=lambda _: page.pop_dialog())],
+        ))
+
     def _custom_table_values(
         dataset: str, rows: list[dict[str, Any]],
     ) -> tuple[list[str], list[list[str]]]:
@@ -1289,6 +1366,26 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     # ------------------------------------------------------------------
     unmatched_khewat_field = ft.TextField(
         label="Unmatched owners belong to Khewat No. (optional)", width=280,
+    )
+    blank_khewat_field = ft.TextField(
+        label="Khewat No. for blank rows (both datasets)", width=280,
+        hint_text="Fills only blank Khewat cells; existing numbers are kept",
+    )
+
+    def apply_blank_khewat(_=None) -> None:
+        """Fill blank Khewat cells at any stage and rebuild the preview."""
+        value = str(blank_khewat_field.value or "").strip()
+        for dataset in ("land", "owner"):
+            if not datasets.get(dataset):
+                continue
+            if value:
+                datasets[dataset]["blank_fallbacks"] = {"khewat_no": value}
+            else:
+                datasets[dataset].pop("blank_fallbacks", None)
+        build_preview()
+
+    apply_blank_khewat_button = ft.OutlinedButton(
+        "Apply to blank rows", on_click=apply_blank_khewat,
     )
 
     def _unit_dropdown(label: str) -> ft.Dropdown:
@@ -1564,6 +1661,12 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         refresh_share_option_visibility()
         refresh_rounding_visibility()
         rounding_options = _current_rounding_options()
+        land_requirements = get_field_requirements(
+            "land", custom_fields["land"]
+        )
+        owner_requirements = get_field_requirements(
+            "owner", custom_fields["owner"]
+        )
         # Clear the previous preview first: a failed re-build must never leave
         # an old table that looks like the result of the latest mapping.
         preview_groups = []
@@ -1591,6 +1694,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             land_rows = build_land_rows(
                 effective_land["headers"], effective_land["rows"],
                 effective_land["mapping"],
+                required_fields=land_requirements,
             )
             owner_rows: list[dict[str, Any]] = []
             if datasets["owner"]:
@@ -1624,6 +1728,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 unmatched_owner_khewat=unmatched_khewat_field.value or "",
                 owner_source_rows=effective_owner_rows,
                 rounding=rounding_options,
+                land_required_fields=land_requirements,
+                owner_required_fields=owner_requirements,
             )
         except NaqshaError as exc:
             status.value = str(exc)
@@ -2091,7 +2197,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         for control in (
             land_paste, owner_paste, land_file_text, owner_file_text,
             land_load_status, owner_load_status, unmatched_khewat_field,
-            manual_numerator_field, manual_denominator_field,
+            blank_khewat_field, manual_numerator_field,
+            manual_denominator_field,
         ):
             control.value = ""
         selected_land_rows.clear()
@@ -2132,6 +2239,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ft.OutlinedButton(
                 "Add / manage custom fields…",
                 on_click=lambda _: _open_custom_fields_dialog(),
+            ),
+            ft.OutlinedButton(
+                "Field requirements…",
+                on_click=lambda _: _open_field_requirements_dialog(),
             ),
             ft.OutlinedButton(
                 "Clear all loaded files/data",
@@ -2183,6 +2294,17 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Container(owner_mapping_row),
         unmatched_khewat_field,
+        ft.Row([
+            blank_khewat_field,
+            apply_blank_khewat_button,
+        ], wrap=True, spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ft.Text(
+            "A Khewat for blank rows can be entered here at any stage. It "
+            "fills only blank cells in both datasets; the separate unmatched "
+            "owner field above stays unchanged.",
+            size=11, color="#64748B",
+        ),
         ft.Row([ft.FilledButton("Build preview & checkage",
                                 on_click=build_preview)], spacing=8),
     ])

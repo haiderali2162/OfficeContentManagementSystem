@@ -49,6 +49,8 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # (configurable Naqsha total/share units and share sources, saved share
 # snapshots, and exact checkage warnings) -> v0.2.49 (opt-in Naqsha rounding
 # for display/checkage, parsed areas before storage, or display only, with
-# global/fixed/per-column precision and saved rounding context).
+# global/fixed/per-column precision and saved rounding context) -> v0.2.50
+# (blank-row Khewat entry and user-marked required/optional fields) -> v0.2.51
+# (None-safe DC/FBR schedule search, rate list, summary, and cadastral filters).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.49"
+APP_VERSION = "0.2.51"

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import flet as ft
 from openpyxl import Workbook
 
-from services import dc_rate_service
+from services import dc_rate_service, naqsha_service
 from services.naqsha_service import EMPTY_COLUMN_KEY
 from ui.pages import naqsha
 
@@ -161,6 +161,25 @@ def _patch_custom_fields(monkeypatch):
     return store
 
 
+def _patch_field_requirements(monkeypatch):
+    """Keep field requirement flags in memory instead of app_settings."""
+    store = {
+        dataset: naqsha_service.get_field_requirements(dataset)
+        for dataset in ("land", "owner")
+    }
+
+    def get(dataset, custom_fields=None):
+        return dict(store[dataset])
+
+    def put(dataset, field, required, custom_fields=None):
+        store[dataset][field] = bool(required)
+        return dict(store[dataset])
+
+    monkeypatch.setattr(naqsha, "get_field_requirements", get)
+    monkeypatch.setattr(naqsha, "set_field_requirement", put)
+    return store
+
+
 def _patch_rounding_settings(monkeypatch):
     """Keep rounding preferences in memory instead of the live database."""
     store = {"options": naqsha.normalize_rounding_options()}
@@ -179,6 +198,7 @@ def _patch_rounding_settings(monkeypatch):
 
 def _page_with_workbook(monkeypatch, workbook_bytes, filename="naqsha.xlsx"):
     custom_store = _patch_custom_fields(monkeypatch)
+    requirement_store = _patch_field_requirements(monkeypatch)
     rounding_store = _patch_rounding_settings(monkeypatch)
 
     async def choose_default(*_args, **_kwargs):
@@ -196,6 +216,7 @@ def _page_with_workbook(monkeypatch, workbook_bytes, filename="naqsha.xlsx"):
     monkeypatch.setattr(naqsha, "list_naqsha_records", lambda **_kwargs: [])
     page = FakePage()
     page.custom_fields = custom_store
+    page.field_requirements = requirement_store
     page.rounding_store = rounding_store
     root = naqsha.build_naqsha_page(page)
     return page, root
@@ -1435,3 +1456,60 @@ def test_rounding_selection_clears_tiny_checkage_artifact(monkeypatch):
     assert any("No preview issues found" in text for text in _dialog_texts(root))
     land_texts = _datatable_texts(_land_preview_table(root))
     assert "501" in land_texts
+
+
+def test_field_requirements_dialog_can_mark_any_field(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _button(root, "Field requirements…").on_click(object())
+    dialog = page.dialogs[-1]
+
+    khewat = _checkbox(dialog, "Land Details — Required: Khewat No.")
+    assert khewat.value is True
+    area = _checkbox(dialog, "Land Details — Required: Area (K-M-S / Sq. Ft.)")
+    assert area.value is False
+    assert _checkbox(
+        dialog, "Owner Details — Required: Owner Name & Relation/Parentage"
+    ).value is True
+
+    area.value = True
+    area.on_change(object())
+    assert page.field_requirements["land"]["area"] is True
+
+    khewat.value = False
+    khewat.on_change(object())
+    assert page.field_requirements["land"]["khewat_no"] is False
+
+
+def test_preview_khewat_field_fills_blank_rows_at_any_stage(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(root, "Khewat No\tRaqba\n\t2-0-0\n")
+    _load_owner_paste(root, "Name of Owner\tRaqba\nAli s/o Muhammad\t2-0-0\n")
+    _button(root, "Build preview & checkage").on_click(object())
+
+    assert any(
+        "Khewat No." in text and "required field" in text
+        for text in _dialog_texts(root)
+    )
+    _text_field(
+        root, "Khewat No. for blank rows (both datasets)"
+    ).value = "77"
+    _button(root, "Apply to blank rows").on_click(object())
+
+    assert not any(
+        "Khewat No." in text and "required field" in text
+        for text in _dialog_texts(root)
+    )
+    assert any("Khewat 77" in text for text in _dialog_texts(root))
+    assert any(
+        "Checkage: 1/1 (valid)" in text for text in _dialog_texts(root)
+    )
+    assert "77" in _datatable_texts(_land_preview_table(root))
+
+    _button(root, "Clear all loaded files/data").on_click(object())
+    assert _text_field(
+        root, "Khewat No. for blank rows (both datasets)"
+    ).value == ""

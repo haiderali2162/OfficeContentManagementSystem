@@ -12,6 +12,109 @@ from core.database import Base
 from services import naqsha_service
 
 
+def test_blank_fallbacks_fill_only_empty_khewat_cells_and_row_edits_win():
+    headers, rows = naqsha_service.parse_pasted_table(
+        "Khewat No\tRaqba\n"
+        "\t2-0-0\n"
+        "12\t1-0-0\n"
+    )
+    mapping = naqsha_service.suggest_column_mapping(headers, "land")
+    corrected = naqsha_service.apply_naqsha_corrections(
+        headers, rows, mapping,
+        dataset="land", custom_fields=[],
+        blank_fallbacks={"khewat_no": "99"},
+        row_overrides={3: {"khewat_no": ""}},
+    )
+    assert corrected["rows"][0][0] == "99"  # blank source cell was filled
+    assert corrected["rows"][1][0] == ""  # explicit row clear wins
+    assert not any("blank fallback" in warning
+                   for warning in corrected["warnings"])
+
+
+def test_field_requirements_defaults_and_saved_overrides(custom_field_store):
+    land_defaults = naqsha_service.get_field_requirements("land")
+    assert land_defaults["khewat_no"] is True
+    assert land_defaults["area"] is False
+    owner_defaults = naqsha_service.get_field_requirements("owner")
+    assert owner_defaults["owner_name"] is True
+    assert owner_defaults["area"] is True
+    assert owner_defaults["khewat_no"] is False
+
+    required_area = naqsha_service.set_field_requirement(
+        "land", "area", True,
+    )
+    assert required_area["area"] is True
+    optional_khewat = naqsha_service.set_field_requirement(
+        "land", "khewat_no", False,
+    )
+    assert optional_khewat["khewat_no"] is False
+    assert custom_field_store[naqsha_service.NAQSHA_REQUIRED_FIELDS_KEY][
+        "land"
+    ] == {"area": True, "khewat_no": False}
+
+    with pytest.raises(naqsha_service.NaqshaError):
+        naqsha_service.set_field_requirement("land", "not_a_field", True)
+
+
+def test_optional_khewat_suppresses_blank_row_warning():
+    headers, rows = naqsha_service.parse_pasted_table(
+        "Khewat No\tRaqba\n\t2-0-0\n"
+    )
+    mapping = naqsha_service.suggest_column_mapping(headers, "land")
+    required = naqsha_service.get_field_requirements("land")
+    required_rows = naqsha_service.build_land_rows(
+        headers, rows, mapping, required_fields=required,
+    )
+    assert "Khewat No. is empty" in required_rows[0]["problem"]
+    required_issues = naqsha_service.diagnose_naqsha_preview(
+        required_rows, [], [], land_required_fields=required,
+    )
+    assert any(issue["number"] == "NAQ-014"
+               and "Khewat No." in issue["message"]
+               for issue in required_issues)
+
+    optional = {**required, "khewat_no": False}
+    optional_rows = naqsha_service.build_land_rows(
+        headers, rows, mapping, required_fields=optional,
+    )
+    assert optional_rows[0]["problem"] == ""
+    optional_issues = naqsha_service.diagnose_naqsha_preview(
+        optional_rows, [], [], land_required_fields=optional,
+    )
+    assert not any("Khewat No." in issue["message"]
+                   for issue in optional_issues)
+
+
+def test_required_custom_field_warns_but_still_saves(
+    naqsha_database, custom_field_store,
+):
+    created = naqsha_service.add_custom_field("land", "Mutation No.")
+    key = created["key"]
+    requirements = naqsha_service.set_field_requirement("land", key, True)
+    header_list, rows = naqsha_service.parse_pasted_table(
+        "Khewat No\tRaqba\n12\t2-0-0\n"
+    )
+    headers = [*header_list, "Mutation No."]
+    rows = [[*row, ""] for row in rows]
+    mapping = {
+        **naqsha_service.suggest_column_mapping(header_list, "land"),
+        key: 2,
+    }
+    land_rows = naqsha_service.build_land_rows(headers, rows, mapping)
+    issues = naqsha_service.diagnose_naqsha_preview(
+        land_rows, [], [], land_required_fields=requirements,
+    )
+    assert any(issue["number"] == "NAQ-014"
+               and "Mutation No." in issue["message"]
+               for issue in issues)
+
+    groups = naqsha_service.build_naqsha_preview(land_rows, [])
+    saved = naqsha_service.save_naqsha_records(
+        {"mauza": "Required Field Mauza", "district": "Lahore"}, groups,
+    )
+    assert saved["records"] == 1
+
+
 @pytest.fixture
 def naqsha_database(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{(tmp_path / 'naqsha.sqlite3').as_posix()}")
