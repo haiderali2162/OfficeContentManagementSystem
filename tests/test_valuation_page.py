@@ -1420,6 +1420,146 @@ def test_deed_party_areas_accept_kmf_and_compact_formats(monkeypatch):
     assert _form_error(root).value == ""
 
 
+def test_deed_party_areas_accept_fractions_of_the_deed_area(monkeypatch):
+    """1/1 and 1/2 are read against the deed area above the parties section."""
+    matches = [_location_row(7)]
+    rates = {"dc": [_dc_rate(11, 7)]}
+    _patch_estimate_services(monkeypatch, matches=matches, rates=rates)
+
+    captured: dict[str, object] = {}
+
+    def fake_party_charges(*, rules, transaction_date, context, parties, jurisdiction):
+        captured["parties"] = parties
+        return {"charges": [], "totals_by_currency": {}, "total_charges": Decimal("0"),
+                "total_currency": "PKR", "warnings": [], "skipped_rules": []}
+
+    monkeypatch.setattr(valuation, "calculate_charges_for_parties", fake_party_charges)
+
+    root = valuation.build_valuation_page(LoadingPage())
+    _stub_control_updates(root)
+    controls = list(walk_controls(root))
+    mauza = _auto(controls, "mauza")
+    mauza.value = "Chak 1"
+    mauza.on_change(SimpleNamespace(control=mauza))
+    deed_area = next(control for control in walk_controls(root)
+                     if isinstance(control, ft.TextField)
+                     and control.label == "Area (K-M-F or 10k5m)")
+    deed_area.value = "1k"  # 20 marla
+    areas = [control for control in walk_controls(root)
+             if isinstance(control, ft.TextField)
+             and control.label == "Area share (K-M-F or 10k5m)"]
+    areas[0].value = "1/2"
+    areas[1].value = "1/1"
+    button = next(control for control in walk_controls(root)
+                  if isinstance(control, ft.Button)
+                  and getattr(control, "content", None) == "Calculate estimate")
+    button.on_click(SimpleNamespace(control=button))
+
+    assert [party["area_marla"] for party in captured["parties"]] == ["10", "20"]
+    assert _form_error(root).value == ""
+
+
+def test_deed_party_same_as_deed_uses_the_whole_deed_area(monkeypatch):
+    matches = [_location_row(7)]
+    rates = {"dc": [_dc_rate(11, 7)]}
+    _patch_estimate_services(monkeypatch, matches=matches, rates=rates)
+
+    captured: dict[str, object] = {}
+
+    def fake_party_charges(*, rules, transaction_date, context, parties, jurisdiction):
+        captured["parties"] = parties
+        return {"charges": [], "totals_by_currency": {}, "total_charges": Decimal("0"),
+                "total_currency": "PKR", "warnings": [], "skipped_rules": []}
+
+    monkeypatch.setattr(valuation, "calculate_charges_for_parties", fake_party_charges)
+
+    root = valuation.build_valuation_page(LoadingPage())
+    _stub_control_updates(root)
+    controls = list(walk_controls(root))
+    mauza = _auto(controls, "mauza")
+    mauza.value = "Chak 1"
+    mauza.on_change(SimpleNamespace(control=mauza))
+    deed_area = next(control for control in walk_controls(root)
+                     if isinstance(control, ft.TextField)
+                     and control.label == "Area (K-M-F or 10k5m)")
+    deed_area.value = "1k"  # 20 marla
+    same_as_deed = [
+        control for control in walk_controls(root)
+        if isinstance(control, ft.Checkbox)
+        and control.label == "Same as deed area"
+    ]
+    assert len(same_as_deed) == 2
+    for checkbox in same_as_deed:
+        checkbox.value = True
+        checkbox.on_change(SimpleNamespace(control=checkbox))
+    areas = [control for control in walk_controls(root)
+             if isinstance(control, ft.TextField)
+             and control.label == "Area share (K-M-F or 10k5m)"]
+    assert all(area.disabled for area in areas)
+    assert all(area.value == "1k" for area in areas)
+    button = next(control for control in walk_controls(root)
+                  if isinstance(control, ft.Button)
+                  and getattr(control, "content", None) == "Calculate estimate")
+    button.on_click(SimpleNamespace(control=button))
+
+    assert [party["area_marla"] for party in captured["parties"]] == ["20", "20"]
+    assert _form_error(root).value == ""
+
+
+def test_calculate_form_sections_are_numbered(monkeypatch):
+    _patch_estimate_services(monkeypatch)
+
+    root = valuation.build_valuation_page(LoadingPage())
+    texts = [control.value for control in walk_controls(root)
+             if isinstance(control, ft.Text) and control.value]
+    for heading in (
+        "1. Khewat schedule lookup",
+        "2. Property Profile & Location",
+        "3. Valuation Rates & Area",
+        "4. Find FBR schedule (extended search)",
+        "5. Buyers & sellers (deed parties)",
+    ):
+        assert heading in texts
+    advanced = next(control for control in walk_controls(root)
+                    if isinstance(control, ft.TextButton)
+                    and "advanced calculation fields" in str(control.content))
+    assert str(advanced.content).startswith("6. ")
+
+
+def test_calculate_tab_inputs_use_flexible_widths(monkeypatch):
+    """Form controls rely on their responsive cell instead of fixed widths."""
+    _patch_estimate_services(monkeypatch)
+
+    root = valuation.build_valuation_page(LoadingPage())
+    controls = list(walk_controls(root))
+
+    # Inputs that sit in the Calculate form must not keep a fixed width,
+    # otherwise they leave a gap on the right of their grid cell.
+    for label in (
+        "Task no. (printed at the top of PDF/print)",
+        "Area (K-M-F or 10k5m)",
+        "Area share (K-M-F or 10k5m)",
+        "Registry written value (PKR)",
+        "Khewat no.",
+    ):
+        field = next(control for control in controls
+                     if isinstance(control, ft.TextField) and control.label == label)
+        assert field.width is None, label
+
+    # Each buyer/seller row is itself a responsive grid, so the checkbox and
+    # Remove button stay in the same row as the party fields when possible.
+    responsive_party_rows = [
+        control for control in controls
+        if isinstance(control, ft.ResponsiveRow)
+        and any(
+            isinstance(child, ft.Dropdown) and child.label == "Role"
+            for container in control.controls
+            for child in walk_controls(container)
+        )
+    ]
+    assert len(responsive_party_rows) == 2
+
+
 def test_deed_party_area_rejects_ambiguous_text_with_party_name(monkeypatch):
     matches = [_location_row(7)]
     rates = {"dc": [_dc_rate(11, 7)]}

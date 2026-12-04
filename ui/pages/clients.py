@@ -45,6 +45,12 @@ from services.client_copy_service import (
     copy_button_label,
     decrypted_password_for_copy,
 )
+from services.client_format_service import (
+    ClientFormatError,
+    client_date_hint,
+    format_client_date,
+    generate_client_email,
+)
 from services.client_import_service import (
     CLIENT_FIELD_LABELS,
     REQUIREMENT_DEFAULTS,
@@ -118,19 +124,19 @@ def build_clients_page(page: ft.Page) -> ft.Control:
     client_copy_fields = get_client_copy_fields()
 
     # search field for the page
+    # The search/filter controls sit in a responsive grid below, so their
+    # width is decided by the grid cell rather than a fixed pixel value.
     search_field = ft.TextField(
         label="Search name, CNIC, NTN, referral, or address",
         prefix_icon=getattr(ft.Icons, "SEARCH", None),
-        # A fixed search width lets the status and action buttons stay visible
-        # and wrap cleanly when the application window is narrow.
-        width=320,
+        col={"xs": 12, "sm": 12, "md": 6},
     )
 
     # creating a dropdown list
     status_filter = ft.Dropdown(
         label="Status",
-        width=190,
         value="All statuses",
+        col={"xs": 6, "sm": 4, "md": 2},
         options=[
             ft.dropdown.Option("All statuses"),
             ft.dropdown.Option("Active"),
@@ -142,8 +148,8 @@ def build_clients_page(page: ft.Page) -> ft.Control:
     # Sort values are a small allowlist mapped by the service to SQL orderings.
     sort_filter = ft.Dropdown(
         label="Sort by",
-        width=220,
         value="name",
+        col={"xs": 6, "sm": 4, "md": 2},
         options=[
             ft.dropdown.Option("name", "Name"),
             ft.dropdown.Option("modified", "Recently modified"),
@@ -156,8 +162,8 @@ def build_clients_page(page: ft.Page) -> ft.Control:
     )
     sort_direction_filter = ft.Dropdown(
         label="Order",
-        width=150,
         value="asc",
+        col={"xs": 6, "sm": 4, "md": 2},
         options=[
             ft.dropdown.Option("asc", "Ascending"),
             ft.dropdown.Option("desc", "Descending"),
@@ -421,6 +427,20 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                         size=13,
                     ),
                     ft.Text(
+                        "CNIC expiry: "
+                        + (
+                            "Lifetime"
+                            if getattr(client, "cnic_lifetime", False)
+                            else (
+                                format_client_date(client.cnic_expiry_date)
+                                if client.cnic_expiry_date
+                                else "—"
+                            )
+                        ),
+                        size=12,
+                        color="#334155",
+                    ),
+                    ft.Text(
                         f"Address: {full_address or '—'}",
                         size=12,
                         color="#334155",
@@ -507,9 +527,9 @@ def build_clients_page(page: ft.Page) -> ft.Control:
         def date_text(attribute):
             value = getattr(client, attribute, None) if editing else None
             if value:
-                return value.isoformat()
+                return format_client_date(value)
             if not editing and attribute in {"registration_date", "status_updated_date"}:
-                return date.today().isoformat()
+                return format_client_date(date.today())
             return ""
 
         def half_width(controls):
@@ -526,15 +546,30 @@ def build_clients_page(page: ft.Page) -> ft.Control:
             value=(client.cnic or "") if editing else "",
         )
         ntn_field = ft.TextField(label="NTN number (optional)", value=(client.ntn_number or "") if editing else "")
-        cnic_expiry_field = ft.TextField(label="CNIC expiry date (required when CNIC is entered)", hint_text="YYYY-MM-DD", value=date_text("cnic_expiry_date"))
+        cnic_expiry_field = ft.TextField(label="CNIC expiry date (required when CNIC is entered)", hint_text=client_date_hint(), value=date_text("cnic_expiry_date"))
+        cnic_lifetime_checkbox = ft.Checkbox(
+            label="Lifetime CNIC (no expiry date)",
+            value=bool(editing and getattr(client, "cnic_lifetime", False)),
+            data="cnic_lifetime",
+        )
         address_field = ft.TextField(label="Street / postal address", value=(client.address or "") if editing else "", multiline=True, min_lines=2, max_lines=3)
         tehsil_field = ft.TextField(label="Tehsil", value=(client.tehsil or "") if editing else "")
         district_field = ft.TextField(label="District", value=(client.district or "") if editing else "")
         city_field = ft.TextField(label="City", value=(client.city or "") if editing else "")
         province_field = ft.TextField(label="Province", value=(client.province or "") if editing else "")
-        birth_field = ft.TextField(label="Date of birth", hint_text="YYYY-MM-DD", value=date_text("date_of_birth"))
-        registration_field = ft.TextField(label="Registration date", hint_text="YYYY-MM-DD", value=date_text("registration_date"))
-        status_date_field = ft.TextField(label="Status update date", hint_text="YYYY-MM-DD", value=date_text("status_updated_date"))
+        birth_field = ft.TextField(label="Date of birth", hint_text=client_date_hint(), value=date_text("date_of_birth"))
+        registration_field = ft.TextField(label="Registration date", hint_text=client_date_hint(), value=date_text("registration_date"))
+        status_date_field = ft.TextField(label="Status update date", hint_text=client_date_hint(), value=date_text("status_updated_date"))
+
+        def sync_lifetime_expiry(e):
+            """A lifetime CNIC never keeps an expiry date."""
+            if cnic_lifetime_checkbox.value:
+                cnic_expiry_field.value = ""
+            cnic_expiry_field.disabled = bool(cnic_lifetime_checkbox.value)
+            page.update()
+
+        cnic_lifetime_checkbox.on_change = sync_lifetime_expiry
+        cnic_expiry_field.disabled = bool(cnic_lifetime_checkbox.value)
         referrers = list_referrers()
         referrer_options = [ft.dropdown.Option(value) for value in referrers]
         if editing and client.referred_by and client.referred_by not in referrers:
@@ -664,12 +699,39 @@ def build_clients_page(page: ft.Page) -> ft.Control:
         )
 
         def update_status_date(e):
-            status_date_field.value = date.today().isoformat()
+            status_date_field.value = format_client_date(date.today())
             page.update()
 
         status_field.on_select = update_status_date
 
         error_text = ft.Text("", color="#B91C1C", size=12)
+        email_generation_info = ft.Text("", size=11, color="#64748B")
+
+        def auto_generate_email(e):
+            """Fill the editable email field from the saved template."""
+            try:
+                email_field.value = generate_client_email(
+                    name=name_field.value or "",
+                    father_name=father_field.value or "",
+                    referred_by=(
+                        referral_field.text or referral_field.value or ""
+                    ),
+                    cnic=cnic_field.value or "",
+                )
+                email_generation_info.value = (
+                    "Email generated from the saved template; you can edit it."
+                )
+                error_text.value = ""
+            except ClientFormatError as exc:
+                email_generation_info.value = ""
+                error_text.value = str(exc)
+            page.update()
+
+        email_auto_button = ft.Button(
+            "Auto-generate email",
+            icon=ft.Icons.AUTO_AWESOME,
+            on_click=auto_generate_email,
+        )
 
         custom_controls = []
         custom_value_controls = {}
@@ -701,6 +763,7 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                 "cnic": cnic_field.value or "",
                 "ntn_number": ntn_field.value or "",
                 "cnic_expiry_date": cnic_expiry_field.value or "",
+                "cnic_lifetime": bool(cnic_lifetime_checkbox.value),
                 "address": address_field.value or "",
                 "tehsil": tehsil_field.value or "",
                 "district": district_field.value or "",
@@ -767,7 +830,8 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                         ft.Text("Identity and referral", weight=ft.FontWeight.BOLD),
                         ft.ResponsiveRow(controls=half_width([
                             name_field, father_field, cnic_field, ntn_field,
-                            cnic_expiry_field, birth_field, referral_field,
+                            cnic_expiry_field, cnic_lifetime_checkbox,
+                            birth_field, referral_field,
                         ]), run_spacing=4),
                         ft.Text("Address", weight=ft.FontWeight.BOLD),
                         address_field,
@@ -779,6 +843,12 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                             phone_field, email_field, registration_field,
                             status_field, status_date_field,
                         ]), run_spacing=4),
+                        ft.Row(
+                            controls=[email_auto_button, email_generation_info],
+                            wrap=True,
+                            spacing=8,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
                         ft.Text("Payment", weight=ft.FontWeight.BOLD),
                         ft.ResponsiveRow(controls=half_width([payment_field, received_field]), run_spacing=4),
                         payment_received,
@@ -2800,44 +2870,28 @@ def build_clients_page(page: ft.Page) -> ft.Control:
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
 
-    toolbar = ft.Row(
-        controls=[
-            search_field,
-            status_filter,
-            sort_filter,
-            sort_direction_filter,
-            ft.OutlinedButton(
-                "Refresh",
-                on_click=refresh_clients,
-            ),
-            ft.OutlinedButton(
-                "Manage columns",
-                on_click=open_column_manager,
-            ),
-            ft.OutlinedButton(
-                "Referrer totals",
-                on_click=open_referrer_totals,
-            ),
-            ft.OutlinedButton(
-                "Pending referrers",
-                on_click=open_pending_referrers,
-            ),
-            ft.OutlinedButton(
-                "Import clients",
-                on_click=open_import_clients_dialog,
-            ),
-            ft.OutlinedButton(
-                "Export clients",
-                on_click=open_export_clients_dialog,
-            ),
-            ft.OutlinedButton(
-                "Swap saved columns",
-                on_click=open_saved_column_swap_dialog,
-            ),
-        ],
-        spacing=10,
-        wrap=True,
+    # Fields and actions are separate responsive bands: the fields fill the
+    # available width, and the action buttons form predictable rows instead
+    # of wrapping under the search box.
+    toolbar_fields = ft.ResponsiveRow(
+        controls=[search_field, status_filter, sort_filter, sort_direction_filter],
+        run_spacing=10,
     )
+    toolbar_buttons = [
+        ft.OutlinedButton("Refresh", on_click=refresh_clients),
+        ft.OutlinedButton("Manage columns", on_click=open_column_manager),
+        ft.OutlinedButton("Referrer totals", on_click=open_referrer_totals),
+        ft.OutlinedButton("Pending referrers", on_click=open_pending_referrers),
+        ft.OutlinedButton("Import clients", on_click=open_import_clients_dialog),
+        ft.OutlinedButton("Export clients", on_click=open_export_clients_dialog),
+        ft.OutlinedButton("Swap saved columns", on_click=open_saved_column_swap_dialog),
+    ]
+    for button in toolbar_buttons:
+        button.col = {"xs": 12, "sm": 6, "md": 3}
+    toolbar = ft.Column([
+        toolbar_fields,
+        ft.ResponsiveRow(controls=toolbar_buttons, run_spacing=10),
+    ], spacing=10)
 
     # Navigation calls this builder each time FBR Clients opens, so every
     # visit starts with a new database query and current client records.

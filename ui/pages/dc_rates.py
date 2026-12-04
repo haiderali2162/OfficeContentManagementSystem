@@ -246,29 +246,30 @@ def build_dc_rates_page(
             with_data=with_data,
         )
 
+    # Filter controls sit in responsive grids below, so their width comes
+    # from the grid cell instead of a fixed pixel value.
     qanoongoi_filter = ft.AutoComplete(
-        width=200, suggestions_max_height=240, data="qanoongoi"
+        suggestions_max_height=240, data="qanoongoi"
     )
     mauza_filter = ft.AutoComplete(
-        width=220, suggestions_max_height=240, data="mauza"
+        suggestions_max_height=240, data="mauza"
     )
-    square_filter = ft.AutoComplete(width=140, suggestions_max_height=220, data="square_no")
-    kila_filter = ft.AutoComplete(width=140, suggestions_max_height=220, data="kila_no")
-    khasra_filter = ft.AutoComplete(width=150, suggestions_max_height=220, data="khasra_no")
+    square_filter = ft.AutoComplete(suggestions_max_height=220, data="square_no")
+    kila_filter = ft.AutoComplete(suggestions_max_height=220, data="kila_no")
+    khasra_filter = ft.AutoComplete(suggestions_max_height=220, data="khasra_no")
     # Developer request: district/tehsil filters back in the extended panel,
     # plus the urban schedule's Town and Property area fields.
-    district_filter = ft.AutoComplete(width=160, suggestions_max_height=220, data="district")
-    tehsil_filter = ft.AutoComplete(width=160, suggestions_max_height=220, data="tehsil")
-    town_filter = ft.AutoComplete(width=160, suggestions_max_height=220, data="committee_town")
-    property_area_filter = ft.AutoComplete(width=160, suggestions_max_height=220, data="property_area")
+    district_filter = ft.AutoComplete(suggestions_max_height=220, data="district")
+    tehsil_filter = ft.AutoComplete(suggestions_max_height=220, data="tehsil")
+    town_filter = ft.AutoComplete(suggestions_max_height=220, data="committee_town")
+    property_area_filter = ft.AutoComplete(suggestions_max_height=220, data="property_area")
     revenue_circle_filter = ft.AutoComplete(
-        width=160, suggestions_max_height=220, data="revenue_circle"
+        suggestions_max_height=220, data="revenue_circle"
     )
     # Classification choices come from the rate table itself (unique,
     # trimmed values), not from a hard-coded list in the UI.
     classification_filter = ft.Dropdown(
         label="Classification",
-        width=190,
         value="all",
         options=[
             ft.dropdown.Option("all", "All classifications"),
@@ -281,17 +282,14 @@ def build_dc_rates_page(
     search_field = ft.TextField(
         label="Search location, property, classification, or source",
         prefix_icon=getattr(ft.Icons, "SEARCH", None),
-        width=300,
     )
     location_filter = ft.Dropdown(
         label="Location",
-        width=220,
         value="all",
         options=[ft.dropdown.Option("all", "All locations")],
     )
     unit_filter = ft.Dropdown(
         label="Rate unit",
-        width=190,
         value="all",
         options=[
             ft.dropdown.Option("all", "All units"),
@@ -302,7 +300,7 @@ def build_dc_rates_page(
         ],
     )
     schedule_filter = ft.Dropdown(
-        label="Schedule", width=145, value="all",
+        label="Schedule", value="all",
         options=[ft.dropdown.Option("dc_rural", "DC rural"),
                  ft.dropdown.Option("dc_urban", "DC urban"),
                  ft.dropdown.Option("fbr", "FBR"),
@@ -311,7 +309,6 @@ def build_dc_rates_page(
     published_year_filter = ft.TextField(
         label="Published year (optional)",
         value="",
-        width=165,
     )
     status_text = ft.Text("", size=12, color="#475569")
     result_count = ft.Text("", size=12, color="#64748B")
@@ -3784,21 +3781,21 @@ def build_dc_rates_page(
         ft.Container(ft.Column([ft.Text("Square no."), square_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 2}),
         ft.Container(ft.Column([ft.Text("Kila no."), kila_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 2}),
         ft.Container(ft.Column([ft.Text("Khasra no."), khasra_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 2}),
-        ft.Container(classification_filter, col={"xs": 12, "sm": 6, "md": 2}),
-        ft.Container(unit_filter, col={"xs": 12, "sm": 6, "md": 2}),
-        ft.Container(schedule_filter, col={"xs": 12, "sm": 6, "md": 2}),
+        ft.Container(classification_filter, col={"xs": 12, "sm": 6, "md": 4}),
+        ft.Container(unit_filter, col={"xs": 12, "sm": 6, "md": 4}),
+        ft.Container(schedule_filter, col={"xs": 12, "sm": 6, "md": 4}),
     ], run_spacing=4)
     search_bar = ft.ResponsiveRow([
-        ft.Container(search_field, col={"xs": 12, "md": 6}),
+        ft.Container(search_field, col={"xs": 12, "md": 12}),
     ], run_spacing=4)
     extended_filters = ft.ResponsiveRow([
         ft.Container(ft.Column([ft.Text("District"), district_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 2}),
         ft.Container(ft.Column([ft.Text("Tehsil"), tehsil_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 2}),
         ft.Container(ft.Column([ft.Text("Revenue circle"), revenue_circle_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 2}),
-        ft.Container(ft.Column([ft.Text("Town"), town_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 2}),
-        ft.Container(ft.Column([ft.Text("Property area"), property_area_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 2}),
-        ft.Container(location_filter, col={"xs": 12, "sm": 6, "md": 4}),
-        ft.Container(published_year_filter, col={"xs": 12, "md": 4}),
+        ft.Container(ft.Column([ft.Text("Town"), town_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 3}),
+        ft.Container(ft.Column([ft.Text("Property area"), property_area_filter], spacing=2), col={"xs": 6, "sm": 3, "md": 3}),
+        ft.Container(location_filter, col={"xs": 12, "sm": 6, "md": 8}),
+        ft.Container(published_year_filter, col={"xs": 12, "sm": 6, "md": 4}),
     ], visible=False, run_spacing=4)
 
     def toggle_extended_filters(_):

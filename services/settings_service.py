@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from string import Formatter
@@ -427,6 +428,204 @@ def reset_client_copy_fields() -> list[str]:
     """Restore the built-in CNIC/phone/email/address/password buttons."""
     defaults = list(DEFAULT_CLIENT_COPY_FIELDS)
     set_setting(CLIENT_COPY_FIELDS_KEY, defaults)
+    return defaults
+
+
+# v0.2.57: FBR Client date entry/display format and the email auto-generation
+# template. Both are additive ``app_settings`` values; stored dates remain ISO
+# so changing the display format never rewrites existing client rows.
+CLIENT_FORMAT_KEY = "clients.format_defaults"
+CLIENT_DATE_FORMAT_PRESETS = {
+    "YYYY-MM-DD (2026-12-04)": "%Y-%m-%d",
+    "DD-MM-YYYY (04-12-2026)": "%d-%m-%Y",
+    "DD/MM/YYYY (04/12/2026)": "%d/%m/%Y",
+    "MM/DD/YYYY (12/04/2026)": "%m/%d/%Y",
+    "DD.MM.YYYY (04.12.2026)": "%d.%m.%Y",
+    "DD-Mon-YYYY (04-Dec-2026)": "%d-%b-%Y",
+}
+CLIENT_EMAIL_PLACEHOLDERS = (
+    "name",
+    "father_name",
+    "referred_by",
+    "cnic",
+    "cnic_first5",
+    "cnic_last6",
+    "cnic_last4",
+    "cnic_last3",
+)
+CLIENT_EMAIL_PROVIDERS = (
+    "gmail.com",
+    "yopmail.com",
+    "outlook.com",
+    "hotmail.com",
+    "yahoo.com",
+)
+DEFAULT_CLIENT_FORMAT_SETTINGS = {
+    "date_format": "%Y-%m-%d",
+    "email_template": "{name}.{cnic_last4}",
+    "email_domain": "gmail.com",
+}
+_ALLOWED_CLIENT_DATE_DIRECTIVES = frozenset("dmyYbB")
+
+
+def _normalize_client_date_format(value: Any) -> str:
+    """Validate a custom strftime/strptime pattern for client dates."""
+    text = str(value or "").strip()
+    if not text:
+        raise SettingsError("Client date format cannot be empty.")
+    directives = re.findall(r"%(.)", text)
+    unsupported = [
+        token for token in directives
+        if token not in _ALLOWED_CLIENT_DATE_DIRECTIVES
+    ]
+    if unsupported:
+        raise SettingsError(
+            "Client date format supports only %d, %m, %Y, %y, %b, and %B "
+            "tokens."
+        )
+    month_tokens = text.count("%m") + text.count("%b") + text.count("%B")
+    if (
+        text.count("%d") != 1
+        or month_tokens != 1
+        or (text.count("%Y") + text.count("%y")) != 1
+    ):
+        raise SettingsError(
+            "Client date format must contain one day, one month, and one "
+            "year token."
+        )
+    try:
+        sample = datetime.now().strftime(text)
+        datetime.strptime(sample, text)
+    except (TypeError, ValueError) as exc:
+        raise SettingsError(
+            f"Client date format is not valid: {exc}"
+        ) from exc
+    return text
+
+
+def _normalize_client_email_template(value: Any) -> str:
+    """Validate the local-part template used by the email generator."""
+    text = str(value or "").strip()
+    if not text:
+        raise SettingsError("Email template cannot be empty.")
+    if "@" in text:
+        raise SettingsError(
+            "Enter only the part before @ in the template; set the domain "
+            "separately."
+        )
+    try:
+        parsed = list(Formatter().parse(text))
+    except ValueError as exc:
+        raise SettingsError("Email template has unmatched braces.") from exc
+    fields: list[str] = []
+    for _, field, format_spec, conversion in parsed:
+        if format_spec or conversion:
+            raise SettingsError(
+                "Use plain {name}-style placeholders in the email template."
+            )
+        if field:
+            fields.append(field)
+    unknown = sorted(set(fields) - set(CLIENT_EMAIL_PLACEHOLDERS))
+    if unknown:
+        raise SettingsError(
+            "Unsupported email placeholder(s): " + ", ".join(unknown)
+            + ". Use: "
+            + ", ".join(f"{{{name}}}" for name in CLIENT_EMAIL_PLACEHOLDERS)
+            + "."
+        )
+    return text
+
+
+def _normalize_client_email_domain(value: Any) -> str:
+    """Validate the provider/domain used after the ``@`` symbol."""
+    text = str(value or "").strip().lstrip("@").lower()
+    if not text:
+        raise SettingsError("Email domain cannot be empty.")
+    if not re.fullmatch(
+        r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+",
+        text,
+    ):
+        raise SettingsError(
+            "Email domain must look like gmail.com or yopmail.com."
+        )
+    return text
+
+
+def normalize_client_format_settings(values: Any) -> dict[str, str]:
+    """Validate and complete the FBR Client date/email format preferences."""
+    if values is None:
+        values = {}
+    if not isinstance(values, dict):
+        raise SettingsError("Client format settings must be a mapping.")
+    unknown = set(values) - set(DEFAULT_CLIENT_FORMAT_SETTINGS)
+    if unknown:
+        raise SettingsError(
+            "Unsupported client format setting: " + ", ".join(sorted(unknown))
+        )
+    normalized = {
+        "date_format": _normalize_client_date_format(
+            values.get(
+                "date_format", DEFAULT_CLIENT_FORMAT_SETTINGS["date_format"]
+            )
+        ),
+        "email_template": _normalize_client_email_template(
+            values.get(
+                "email_template",
+                DEFAULT_CLIENT_FORMAT_SETTINGS["email_template"],
+            )
+        ),
+        "email_domain": _normalize_client_email_domain(
+            values.get(
+                "email_domain", DEFAULT_CLIENT_FORMAT_SETTINGS["email_domain"]
+            )
+        ),
+    }
+    return normalized
+
+
+def get_client_format_settings() -> dict[str, str]:
+    """Return saved client formats, tolerating invalid individual old values."""
+    result = dict(DEFAULT_CLIENT_FORMAT_SETTINGS)
+    stored = get_setting(CLIENT_FORMAT_KEY, None)
+    if not isinstance(stored, dict):
+        return result
+    normalizers = {
+        "date_format": _normalize_client_date_format,
+        "email_template": _normalize_client_email_template,
+        "email_domain": _normalize_client_email_domain,
+    }
+    for key, normalizer in normalizers.items():
+        if key not in stored:
+            continue
+        try:
+            result[key] = normalizer(stored[key])
+        except SettingsError:
+            # Keep the default for this one invalid field, not the whole group.
+            continue
+    return result
+
+
+def set_client_format_settings(values: Any) -> dict[str, str]:
+    """Merge, validate, and persist client date/email format preferences."""
+    if not isinstance(values, dict):
+        raise SettingsError("Client format settings must be a mapping.")
+    unknown = set(values) - set(DEFAULT_CLIENT_FORMAT_SETTINGS)
+    if unknown:
+        raise SettingsError(
+            "Unsupported client format setting: " + ", ".join(sorted(unknown))
+        )
+    merged = get_client_format_settings()
+    merged.update(values)
+    normalized = normalize_client_format_settings(merged)
+    set_setting(CLIENT_FORMAT_KEY, normalized)
+    return normalized
+
+
+def reset_client_format_settings() -> dict[str, str]:
+    """Restore ISO dates, the name/CNIC email template, and gmail.com."""
+    defaults = dict(DEFAULT_CLIENT_FORMAT_SETTINGS)
+    set_setting(CLIENT_FORMAT_KEY, defaults)
     return defaults
 
 

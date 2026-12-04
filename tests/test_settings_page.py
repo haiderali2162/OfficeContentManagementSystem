@@ -709,6 +709,89 @@ def test_client_copy_fields_reset_restores_defaults(settings_database):
     )
 
 
+def test_client_format_category_offers_defaults_and_saves(settings_database):
+    root = settings.build_settings_page(FakePage())
+    titles = [
+        control.title.value
+        for control in _walk(root)
+        if isinstance(control, ft.ExpansionTile)
+    ]
+    assert "FBR Clients — date format and email generator" in titles
+
+    date_dropdown = _dropdown_by_label(root, "Client date format")
+    assert date_dropdown.value == "YYYY-MM-DD (2026-12-04)"
+    template = _field(root, "Email local-part template")
+    assert template.value == "{name}.{cnic_last4}"
+    domain = _dropdown_by_label(root, "Email provider / domain")
+    assert domain.value == "gmail.com"
+
+    date_dropdown.value = "DD-MM-YYYY (04-12-2026)"
+    date_dropdown.on_select(None)
+    template.value = "lom.{name}.{cnic_last4}"
+    domain.value = "Custom provider…"
+    domain.on_select(None)
+    custom_domain = _field(root, "Custom domain")
+    assert custom_domain.visible is True
+    custom_domain.value = "company.com.pk"
+    custom_domain.on_change(None)
+
+    _button(root, "Save client date/email settings").on_click(None)
+
+    saved = settings_service.get_client_format_settings()
+    assert saved["date_format"] == "%d-%m-%Y"
+    assert saved["email_template"] == "lom.{name}.{cnic_last4}"
+    assert saved["email_domain"] == "company.com.pk"
+    assert any(
+        "settings saved" in (control.value or "")
+        for control in _walk(root) if isinstance(control, ft.Text)
+    )
+
+
+def test_client_format_save_blocks_an_invalid_custom_date_pattern(
+    settings_database
+):
+    root = settings.build_settings_page(FakePage())
+    date_dropdown = _dropdown_by_label(root, "Client date format")
+    date_dropdown.value = "Custom pattern…"
+    date_dropdown.on_select(None)
+    custom_date = _field(root, "Custom date pattern")
+    custom_date.value = "%d-%Y"  # missing a month token
+
+    _button(root, "Save client date/email settings").on_click(None)
+
+    assert settings_service.get_client_format_settings() == (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS
+    )
+    assert any(
+        "one day" in (control.value or "")
+        for control in _walk(root) if isinstance(control, ft.Text)
+    )
+
+
+def test_client_format_reset_restores_defaults(settings_database):
+    settings_service.set_client_format_settings({
+        "date_format": "%d/%m/%Y",
+        "email_template": "office.{cnic_last4}",
+        "email_domain": "yopmail.com",
+    })
+    root = settings.build_settings_page(FakePage())
+
+    _button(root, "Reset client date/email settings").on_click(None)
+
+    assert settings_service.get_client_format_settings() == (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS
+    )
+    assert _dropdown_by_label(root, "Client date format").value == (
+        "YYYY-MM-DD (2026-12-04)"
+    )
+    assert _dropdown_by_label(root, "Email provider / domain").value == (
+        "gmail.com"
+    )
+    assert _field(root, "Email local-part template").value == (
+        "{name}.{cnic_last4}"
+    )
+
+
 def test_atl_psid_archive_category_renders_and_saves_settings(settings_database):
     """v0.2.32: the archive category is editable without touching live data."""
     root = settings.build_settings_page(FakePage())
@@ -913,3 +996,96 @@ def test_naqsha_preview_defaults_category_reset_restores_defaults(
         "display_checkage"
     )
     assert _dropdown_by_label(root, "Default rounding method").value == "none"
+
+
+def test_naqsha_preview_defaults_category_saves_direction_and_headers(
+    settings_database,
+):
+    root = settings.build_settings_page(FakePage())
+    _dropdown_by_label(root, "Layout direction").value = "rtl"
+    _field(root, "Land table header rows (optional)").value = (
+        "Khewat ^2 | Khatoni ^2 | Land details ~4\n"
+        "Square | Killa | Qism | Area"
+    )
+    _field(root, "Owner table header rows (optional)").value = (
+        "Owner ^2 | Hissa ^2 | Raqba ~5\n"
+        "Name | Relation | Parent | Qaum | Corrected share"
+    )
+    _button(root, "Save Naqsha defaults").on_click(None)
+
+    defaults = naqsha_service.get_naqsha_preview_defaults()
+    assert defaults["direction"] == "rtl"
+    templates = naqsha_service.get_naqsha_header_templates()
+    assert templates["land"][0][0] == {
+        "text": "Khewat", "colspan": 1, "rowspan": 2,
+    }
+    assert templates["land"][0][2]["colspan"] == 4
+    assert templates["owner"][0][2]["colspan"] == 5
+    assert any(
+        "Naqsha preview defaults saved" in (control.value or "")
+        for control in _walk(root) if isinstance(control, ft.Text)
+    )
+
+
+def test_naqsha_preview_defaults_reject_invalid_header_and_keeps_saved(
+    settings_database,
+):
+    naqsha_service.set_naqsha_header_templates({
+        "land": "Khewat ^2 | Land details ~4\nSquare | Killa | Qism | Area",
+        "owner": [],
+    })
+    root = settings.build_settings_page(FakePage())
+    field = _field(root, "Land table header rows (optional)")
+    field.value = "A ~* | B"
+    _button(root, "Save Naqsha defaults").on_click(None)
+
+    assert naqsha_service.get_naqsha_header_templates()["land"][0][0]["text"] == (
+        "Khewat"
+    )
+    assert any(
+        "Could not save Naqsha defaults" in (control.value or "")
+        for control in _walk(root) if isinstance(control, ft.Text)
+    )
+
+
+def test_naqsha_preview_defaults_reset_clears_direction_and_headers(
+    settings_database,
+):
+    naqsha_service.set_naqsha_preview_defaults({
+        "direction": "rtl",
+        "show_totals_unit": False,
+    })
+    naqsha_service.set_naqsha_header_templates({
+        "land": "Khewat ^2 | Land details ~4\nSquare | Killa | Qism | Area",
+        "owner": [["Owner"]],
+    })
+    root = settings.build_settings_page(FakePage())
+    _button(root, "Reset Naqsha defaults").on_click(None)
+
+    assert naqsha_service.get_naqsha_preview_defaults()["direction"] == "ltr"
+    assert naqsha_service.get_naqsha_header_templates() == {
+        "land": [], "owner": [],
+    }
+    assert _dropdown_by_label(root, "Layout direction").value == "ltr"
+    assert _field(root, "Land table header rows (optional)").value == ""
+
+def test_settings_database_section_uses_responsive_layout(settings_database):
+    """Database settings inputs fill grid cells instead of fixed widths."""
+    root = settings.build_settings_page(FakePage())
+    controls = list(_walk(root))
+
+    path_field = _field(root, "SQLite database file")
+    assert getattr(path_field, "width", None) is None
+
+    url_field = _field(root, "SQLAlchemy URL")
+    assert getattr(url_field, "width", None) is None
+
+    date_dropdown = next(
+        control for control in controls
+        if isinstance(control, ft.Dropdown)
+        and control.label == "Client date format"
+    )
+    assert getattr(date_dropdown, "width", None) is None
+
+    responsive_rows = [c for c in controls if isinstance(c, ft.ResponsiveRow)]
+    assert len(responsive_rows) >= 5

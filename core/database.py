@@ -608,7 +608,7 @@ def migrate_naqsha_rounding_columns(database_engine=None) -> None:
             ))
 
 
-def migrate_client_columns() -> None:
+def migrate_client_columns(database_engine=None) -> None:
     """Apply additive SQLite changes for newer client and asset fields.
 
     SQLite's ``create_all`` does not alter an existing table. Inspecting the
@@ -616,8 +616,12 @@ def migrate_client_columns() -> None:
     New fields remain nullable at the schema level so older rows stay valid;
     the service enforces required values for new and edited records.
     """
+    database_engine = database_engine or engine
     additions = {
         "cnic_expiry_date": "DATE",
+        # v0.2.57: a lifetime CNIC stores no expiry date. Existing rows keep
+        # the false default, so their date (or blank) is unchanged.
+        "cnic_lifetime": "BOOLEAN NOT NULL DEFAULT 0",
         "ntn_number": "VARCHAR(30)",
         "date_of_birth": "DATE",
         "registration_date": "DATE",
@@ -632,12 +636,12 @@ def migrate_client_columns() -> None:
         "payment_amount": "NUMERIC(12, 2)",
         "amount_received": "NUMERIC(12, 2)",
     }
-    inspector = inspect(engine)
+    inspector = inspect(database_engine)
     if "clients" not in inspector.get_table_names():
         return
 
     existing = {column["name"] for column in inspector.get_columns("clients")}
-    with engine.begin() as connection:
+    with database_engine.begin() as connection:
         for name, sql_type in additions.items():
             if name not in existing:
                 connection.execute(
@@ -663,14 +667,14 @@ def migrate_client_columns() -> None:
         "income_source_type": "VARCHAR(100)",
         "annual_income": "NUMERIC(14, 2)",
     }
-    asset_tables = inspect(engine).get_table_names()
+    asset_tables = inspect(database_engine).get_table_names()
     if "client_assets" not in asset_tables:
         return
 
     existing_asset_columns = {
-        column["name"] for column in inspect(engine).get_columns("client_assets")
+        column["name"] for column in inspect(database_engine).get_columns("client_assets")
     }
-    with engine.begin() as connection:
+    with database_engine.begin() as connection:
         for name, sql_type in asset_additions.items():
             if name not in existing_asset_columns:
                 connection.execute(text(

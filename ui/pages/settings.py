@@ -20,6 +20,7 @@ v0.2.32 adds the ATL PSID expiry/archive category with a separate archive DB
 and PDF folder, never altering existing client records. v0.2.53 adds the
 Naqsha preview-defaults category (totals/share units, share sources, unit
 labels, clear behavior, and rounding) backed by additive ``app_settings`` keys.
+v0.2.57 adds the FBR Clients date-format and email-generator category.
 
 It also exposes the database-connection editor (``build_database_section``):
 the user can point the running application at SQLite, PostgreSQL,
@@ -32,6 +33,7 @@ without restarting the app.
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +56,11 @@ from services.backup_service import (
     restore_backup,
     save_backup_settings,
 )
+from services.client_format_service import (
+    ClientFormatError,
+    format_client_date,
+    generate_client_email,
+)
 from services import logging_service, setup_warning_service
 from services.atl_psid_archive_service import (
     AtlArchiveError,
@@ -66,17 +73,26 @@ from services.naqsha_service import (
     AREA_UNITS,
     DEFAULT_NAQSHA_ROUNDING,
     DENOMINATOR_SOURCE_LABELS,
+    NAQSHA_DIRECTION_LABELS,
+    NAQSHA_DIRECTIONS,
     NUMERATOR_SOURCE_LABELS,
     PRECISION_MODE_LABELS,
     ROUNDING_COLUMNS,
     ROUNDING_METHOD_LABELS,
     ROUNDING_SCOPE_LABELS,
+    NaqshaError,
+    format_naqsha_header_rows,
+    get_naqsha_header_templates,
     get_naqsha_preview_defaults,
     get_rounding_options,
+    normalize_naqsha_header_templates,
     normalize_naqsha_preview_defaults,
     normalize_rounding_options,
+    parse_naqsha_header_rows,
+    reset_naqsha_header_templates,
     reset_naqsha_preview_defaults,
     save_rounding_options,
+    set_naqsha_header_templates,
     set_naqsha_preview_defaults,
 )
 from services.settings_service import (
@@ -85,6 +101,9 @@ from services.settings_service import (
     CARD_COLOR_LABELS,
     CARD_HEADING_FIELDS,
     CLIENT_COPY_FIELD_LABELS,
+    CLIENT_DATE_FORMAT_PRESETS,
+    CLIENT_EMAIL_PLACEHOLDERS,
+    CLIENT_EMAIL_PROVIDERS,
     DEFAULT_CARD_APPEARANCE,
     DEFAULT_ESTIMATE_NAMING,
     DEFAULT_VALUATION_REPORT_OPTIONS,
@@ -105,6 +124,7 @@ from services.settings_service import (
     get_card_appearance,
     get_card_fields,
     get_client_copy_fields,
+    get_client_format_settings,
     get_default_file_location,
     get_estimate_naming,
     get_setup_warning_settings,
@@ -117,6 +137,7 @@ from services.settings_service import (
     reset_card_appearance,
     reset_card_fields,
     reset_client_copy_fields,
+    reset_client_format_settings,
     reset_estimate_naming,
     reset_setup_warning_settings,
     reset_valuation_report_options,
@@ -125,6 +146,7 @@ from services.settings_service import (
     set_card_appearance,
     set_card_fields,
     set_client_copy_fields,
+    set_client_format_settings,
     set_default_file_location,
     set_estimate_naming,
     set_setup_warning_settings,
@@ -254,39 +276,35 @@ def build_database_section(page: ft.Page, file_picker: ft.FilePicker) -> ft.Colu
 
     # One editor control per stored option. The password field starts empty
     # on purpose: stored passwords are encrypted on disk and are never shown.
-    # Server fields get explicit widths instead of expand=True: expand inside
-    # a wrapped row is a known Flet layout hazard (fields can grow to huge
-    # empty areas), so widths keep the row layout predictable on any OS.
+    # Width comes from the responsive grid rows below, so the fields fill
+    # their cells instead of leaving a gap or overflowing on narrow windows.
     db_fields: dict[str, ft.TextField] = {
         "host": ft.TextField(
-            label="Server host", value=saved_options["host"], width=280
+            label="Server host", value=saved_options["host"]
         ),
         "port": ft.TextField(
-            label="Port (optional)", value=saved_options["port"], width=130
+            label="Port (optional)", value=saved_options["port"]
         ),
         "database": ft.TextField(
-            label="Database name", value=saved_options["database"], width=280
+            label="Database name", value=saved_options["database"]
         ),
         "user": ft.TextField(
-            label="User", value=saved_options["user"], width=280
+            label="User", value=saved_options["user"]
         ),
         "password": ft.TextField(
             label="Password (leave empty to keep the saved one)",
             value="",
             password=True,
             can_reveal_password=True,
-            width=300,
         ),
         "driver": ft.TextField(
             label="Driver (leave empty to auto-select)",
             value=saved_options["driver"],
-            width=380,
         ),
         "url": ft.TextField(
             label="SQLAlchemy URL",
             value=saved_options["url"],
             hint_text="postgresql+psycopg2://user:pass@host:5432/landoffice",
-            expand=True,
         ),
     }
     # Separate from the field dict: clearing is an explicit user decision, so
@@ -305,11 +323,9 @@ def build_database_section(page: ft.Page, file_picker: ft.FilePicker) -> ft.Colu
     path_field = ft.TextField(
         label="SQLite database file",
         value=saved_options["path"],
-        expand=True,
     )
     odbc_driver_field = ft.TextField(
         label="ODBC driver (for example: ODBC Driver 17 for SQL Server)",
-        width=460,
     )
 
     async def browse_database_file(_=None):
@@ -465,45 +481,48 @@ def build_database_section(page: ft.Page, file_picker: ft.FilePicker) -> ft.Colu
         color="#64748B",
         selectable=True,
     )
-    path_row = ft.Row(
-        controls=[
-            path_field,
-            ft.OutlinedButton("Browse file", on_click=browse_database_file),
+    path_row = ft.ResponsiveRow(
+        [
+            ft.Container(path_field, col={"xs": 12, "md": 9}),
+            ft.Container(
+                ft.OutlinedButton("Browse file", on_click=browse_database_file),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
         ],
-        spacing=8,
+        run_spacing=8,
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
-    url_row = ft.Row(
-        controls=[db_fields["url"]],
-        spacing=8,
+    url_row = ft.ResponsiveRow(
+        [ft.Container(db_fields["url"], col={"xs": 12, "md": 12})],
+        run_spacing=8,
     )
-    server_fields = ft.Row(
-        controls=[
-            db_fields["host"],
-            db_fields["port"],
-            db_fields["database"],
+    server_fields = ft.ResponsiveRow(
+        [
+            ft.Container(db_fields["host"], col={"xs": 12, "sm": 6, "md": 5}),
+            ft.Container(db_fields["port"], col={"xs": 6, "sm": 3, "md": 2}),
+            ft.Container(db_fields["database"],
+                         col={"xs": 12, "sm": 6, "md": 5}),
         ],
-        spacing=8,
-        wrap=True,
+        run_spacing=8,
     )
-    credentials_row = ft.Row(
-        controls=[
-            db_fields["user"],
-            db_fields["password"],
-            clear_password_checkbox,
+    credentials_row = ft.ResponsiveRow(
+        [
+            ft.Container(db_fields["user"], col={"xs": 12, "sm": 6, "md": 4}),
+            ft.Container(db_fields["password"],
+                         col={"xs": 12, "sm": 6, "md": 5}),
+            ft.Container(clear_password_checkbox,
+                         col={"xs": 12, "sm": 12, "md": 3}),
         ],
-        spacing=8,
-        wrap=True,
+        run_spacing=8,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
-    driver_row = ft.Row(
-        controls=[db_fields["driver"]],
-        spacing=8,
-        wrap=True,
+    driver_row = ft.ResponsiveRow(
+        [ft.Container(db_fields["driver"], col={"xs": 12, "md": 12})],
+        run_spacing=8,
     )
-    odbc_row = ft.Row(
-        controls=[odbc_driver_field],
-        spacing=8,
-        wrap=True,
+    odbc_row = ft.ResponsiveRow(
+        [ft.Container(odbc_driver_field, col={"xs": 12, "md": 12})],
+        run_spacing=8,
     )
     # Explains exactly what the copy checkbox does and warns that a chosen
     # file's previous content is replaced. Visible only for SQLite together
@@ -609,14 +628,12 @@ def build_atl_psid_archive_section(page: ft.Page) -> ft.Column:
         label="Default expiry age in days (0 = only per-record dates)",
         keyboard_type=ft.KeyboardType.NUMBER,
         value=str(saved["default_expiry_days"]),
-        width=330,
         data="atl_archive_default_days",
     )
     retention_field = ft.TextField(
         label="Keep archived PDFs for days (0 = forever)",
         keyboard_type=ft.KeyboardType.NUMBER,
         value=str(saved["retention_days"]),
-        width=300,
         data="atl_archive_retention_days",
     )
     status = ft.Text(
@@ -719,9 +736,14 @@ def build_atl_psid_archive_section(page: ft.Page) -> ft.Column:
                 size=12, color="#64748B",
             ),
             enabled_checkbox,
-            ft.Row(
-                controls=[default_expiry_field, retention_field],
-                wrap=True, spacing=10,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(default_expiry_field,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(retention_field,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=10,
             ),
             ft.Text(
                 "Linked PDFs are copied into the archive when they expire but "
@@ -777,7 +799,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         label="Default import/export folder",
         value=default_location,
         hint_text="No default folder set; choose a location for every file action.",
-        expand=True,
     )
     location_status = ft.Text("", size=12, color="#475569", selectable=True)
 
@@ -847,14 +868,17 @@ def build_settings_page(page: ft.Page) -> ft.Control:
                 size=12,
                 color="#64748B",
             ),
-            ft.Row(
-                controls=[
-                    location_field,
-                    ft.OutlinedButton(
-                        "Browse folder", on_click=browse_for_folder
+            ft.ResponsiveRow(
+                [
+                    ft.Container(location_field, col={"xs": 12, "md": 9}),
+                    ft.Container(
+                        ft.OutlinedButton(
+                            "Browse folder", on_click=browse_for_folder
+                        ),
+                        col={"xs": 12, "sm": 6, "md": 3},
                     ),
                 ],
-                spacing=8,
+                run_spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             ft.Row(
@@ -886,7 +910,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     )
     backup_frequency = ft.Dropdown(
         label="Back up every",
-        width=160,
         value=str(backup_settings["frequency_hours"]),
         options=[
             ft.dropdown.Option("1", "1 hour"),
@@ -902,19 +925,16 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         label="Backup folder",
         value=backup_settings["location"],
         hint_text="Absolute folder path, e.g. D:\\Backups\\LandOffice",
-        width=430,
     )
     backup_keep = ft.TextField(
         label="Keep this many old backups",
         value=str(backup_settings["keep_count"]),
-        width=220,
         keyboard_type=ft.KeyboardType.NUMBER,
     )
     backup_status = ft.Text("", size=12, color="#475569", selectable=True)
     backup_list_label = ft.Text("", size=12, color="#64748B", selectable=True)
     backup_restore_choice = ft.Dropdown(
         label="Restore from backup",
-        width=430,
         hint_text="Choose a backup file from the folder above",
     )
 
@@ -1126,20 +1146,26 @@ def build_settings_page(page: ft.Page) -> ft.Control:
                 color="#64748B",
             ),
             backup_enabled,
-            ft.Row(
-                controls=[backup_frequency, backup_keep],
-                spacing=8,
-                wrap=True,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(backup_frequency,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(backup_keep,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=8,
             ),
-            ft.Row(
-                controls=[
-                    backup_location,
-                    ft.OutlinedButton(
-                        "Browse folder", on_click=browse_backup_folder
+            ft.ResponsiveRow(
+                [
+                    ft.Container(backup_location, col={"xs": 12, "md": 9}),
+                    ft.Container(
+                        ft.OutlinedButton(
+                            "Browse folder", on_click=browse_backup_folder
+                        ),
+                        col={"xs": 12, "sm": 6, "md": 3},
                     ),
                 ],
-                spacing=8,
-                wrap=True,
+                run_spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             ft.Row(
@@ -1177,7 +1203,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         label="Log folder (blank = Documents)",
         value=saved_log_settings["location"],
         hint_text="Leave empty for Documents, or choose an absolute folder",
-        width=430,
     )
     log_status = ft.Text("", size=12, color="#475569", selectable=True)
 
@@ -1249,14 +1274,17 @@ def build_settings_page(page: ft.Page) -> ft.Control:
                 size=12, color="#64748B",
             ),
             log_enabled,
-            ft.Row(
-                controls=[
-                    log_location,
-                    ft.OutlinedButton(
-                        "Browse folder", on_click=browse_log_folder
+            ft.ResponsiveRow(
+                [
+                    ft.Container(log_location, col={"xs": 12, "md": 9}),
+                    ft.Container(
+                        ft.OutlinedButton(
+                            "Browse folder", on_click=browse_log_folder
+                        ),
+                        col={"xs": 12, "sm": 6, "md": 3},
                     ),
                 ],
-                spacing=8, wrap=True,
+                run_spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             ft.Row(
@@ -1283,7 +1311,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         field_name: ft.TextField(
             label=CARD_COLOR_LABELS[field_name],
             value=appearance[field_name],
-            width=210,
             max_length=9,
             on_change=lambda _: update_preview(),
         )
@@ -1448,20 +1475,18 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     ]
     content_status = ft.Text("", size=12, color="#475569", selectable=True)
 
-    def content_formula_rows() -> list[ft.Row]:
-        """Create one row of controls per formula line (label + expression)."""
+    def content_formula_rows() -> list[ft.Control]:
+        """Create one responsive row of controls per formula line."""
         rows = []
         for index, formula in enumerate(content_formulas):
             label_field = ft.TextField(
                 label=f"Formula {index + 1} label",
                 value=formula.get("label", ""),
-                expand=True,
             )
             expression_field = ft.TextField(
                 label="Expression",
                 value=formula.get("expression", ""),
                 hint_text="{rate_value} * 20",
-                expand=True,
             )
 
             def watch(_=None):
@@ -1474,14 +1499,19 @@ def build_settings_page(page: ft.Page) -> ft.Control:
                 content_formulas.pop(_index)
                 rebuild_content_formula_rows()
 
-            rows.append(ft.Row(
-                controls=[
-                    label_field,
-                    expression_field,
-                    ft.TextButton("Remove", on_click=remove),
+            rows.append(ft.ResponsiveRow(
+                [
+                    ft.Container(label_field,
+                                 col={"xs": 12, "sm": 6, "md": 5}),
+                    ft.Container(expression_field,
+                                 col={"xs": 12, "sm": 6, "md": 5}),
+                    ft.Container(
+                        ft.TextButton("Remove", on_click=remove),
+                        col={"xs": 12, "sm": 12, "md": 2},
+                    ),
                 ],
-                spacing=8,
-                wrap=True,
+                run_spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ))
         return rows
 
@@ -1511,20 +1541,29 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         rebuild_content_formula_rows()
 
     def current_content_values() -> dict:
+        formulas = []
+        for row in formula_editor.controls:
+            if not isinstance(row, ft.ResponsiveRow):
+                continue
+            # Each formula row is: [Container(label), Container(expr), Container(remove)].
+            fields = [
+                container.content
+                for container in row.controls
+                if isinstance(container, ft.Container)
+                and isinstance(container.content, ft.TextField)
+            ]
+            if len(fields) >= 2:
+                formulas.append({
+                    "label": fields[0].value or "",
+                    "expression": fields[1].value or "",
+                })
         return {
             "fields": [
                 field_name
                 for field_name, checkbox in content_checkboxes.items()
                 if checkbox.value
             ],
-            "formulas": [
-                {
-                    "label": row.controls[0].value or "",
-                    "expression": row.controls[1].value or "",
-                }
-                for row in formula_editor.controls
-                if isinstance(row, ft.Row)
-            ],
+            "formulas": formulas,
         }
 
     def update_content_preview() -> None:
@@ -1599,13 +1638,15 @@ def build_settings_page(page: ft.Page) -> ft.Control:
 
     field_checkboxes_row = ft.Column(
         controls=[
-            ft.Row(
+            ft.ResponsiveRow(
                 controls=[
-                    content_checkboxes[field_name]
+                    ft.Container(
+                        content_checkboxes[field_name],
+                        col={"xs": 12, "sm": 6, "md": 4},
+                    )
                     for field_name in group
                 ],
-                wrap=True,
-                spacing=12,
+                run_spacing=4,
             )
             for group in _checkbox_groups()
         ],
@@ -1744,7 +1785,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     template_dropdown = ft.Dropdown(
         label="Table template",
         value=saved_template["id"],
-        width=260,
         options=[
             ft.dropdown.Option(template_id, text=style["label"])
             for template_id, style in VALUATION_TABLE_TEMPLATES.items()
@@ -1781,11 +1821,18 @@ def build_settings_page(page: ft.Page) -> ft.Control:
 
     def _report_checkbox_rows(checkboxes: dict[str, ft.Checkbox], group_size: int = 4):
         keys = list(checkboxes)
+        column_width = max(2, 12 // max(1, group_size))
         return ft.Column(
             controls=[
-                ft.Row(
-                    controls=[checkboxes[key] for key in keys[start:start + group_size]],
-                    wrap=True, spacing=12,
+                ft.ResponsiveRow(
+                    controls=[
+                        ft.Container(
+                            checkboxes[key],
+                            col={"xs": 12, "sm": 6, "md": column_width},
+                        )
+                        for key in keys[start:start + group_size]
+                    ],
+                    run_spacing=4,
                 )
                 for start in range(0, len(keys), group_size)
             ],
@@ -1920,7 +1967,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     naming_preset_dropdown = ft.Dropdown(
         label="Estimate name preset",
         value=saved_naming["preset"],
-        width=300,
         options=[
             ft.dropdown.Option(preset_id, text=preset["label"])
             for preset_id, preset in ESTIMATE_NAME_PRESETS.items()
@@ -1930,14 +1976,12 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         label="Estimate naming template",
         value=saved_naming["template"],
         hint_text="{task_no}_{date}_{time}",
-        width=420,
         data="estimate_naming_template",
     )
     naming_custom_field = ft.TextField(
         label="Custom naming text",
         value=saved_naming["custom_text"],
         hint_text="Used when the template contains {custom}",
-        width=320,
         data="estimate_naming_custom_text",
     )
 
@@ -2189,7 +2233,16 @@ def build_settings_page(page: ft.Page) -> ft.Control:
             warning_enabled,
             warning_show_info,
             ft.Text("Checks", size=12, weight=ft.FontWeight.W_500, color="#334155"),
-            ft.Row(controls=list(warning_checkboxes.values()), wrap=True, spacing=12),
+            ft.ResponsiveRow(
+                controls=[
+                    ft.Container(
+                        checkbox,
+                        col={"xs": 12, "sm": 6, "md": 4},
+                    )
+                    for checkbox in warning_checkboxes.values()
+                ],
+                run_spacing=4,
+            ),
             ft.Text("Current warnings", size=12, weight=ft.FontWeight.W_500, color="#334155"),
             *warning_rows,
             ft.Row(
@@ -2266,9 +2319,15 @@ def build_settings_page(page: ft.Page) -> ft.Control:
                 "allowed and leaves only the other card actions.",
                 size=12, color="#64748B",
             ),
-            ft.Row(
-                controls=list(copy_field_checkboxes.values()),
-                wrap=True, spacing=12,
+            ft.ResponsiveRow(
+                controls=[
+                    ft.Container(
+                        checkbox,
+                        col={"xs": 12, "sm": 6, "md": 4},
+                    )
+                    for checkbox in copy_field_checkboxes.values()
+                ],
+                run_spacing=4,
             ),
             ft.Text(
                 "Password is reloaded and decrypted only when its Copy button "
@@ -2291,6 +2350,244 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         spacing=10, tight=True,
     )
     apply_client_copy_fields(saved_copy_fields)
+
+    # v0.2.57: FBR Client date entry/display format and the e-mail generator
+    # template/domain. Dates stay ISO in the database; only form/card display
+    # and manual parsing follow this pattern.
+    saved_client_formats = get_client_format_settings()
+    client_format_status = ft.Text(
+        "", size=12, color="#475569", selectable=True,
+        data="client_format_status",
+    )
+    client_format_example = ft.Text(
+        "", size=12, color="#475569", selectable=True,
+        data="client_format_example",
+    )
+    _custom_date_label = "Custom pattern…"
+    _custom_domain_label = "Custom provider…"
+    _date_preset_labels = list(CLIENT_DATE_FORMAT_PRESETS)
+    _saved_date_format = saved_client_formats["date_format"]
+    _matched_date_label = next(
+        (
+            label for label, pattern in CLIENT_DATE_FORMAT_PRESETS.items()
+            if pattern == _saved_date_format
+        ),
+        None,
+    )
+    client_date_format_dropdown = ft.Dropdown(
+        label="Client date format",
+        value=_matched_date_label or _custom_date_label,
+        options=[
+            ft.dropdown.Option(label) for label in _date_preset_labels
+        ] + [ft.dropdown.Option(_custom_date_label)],
+        data="client_date_format_preset",
+    )
+    client_date_custom_field = ft.TextField(
+        label="Custom date pattern",
+        value="" if _matched_date_label else _saved_date_format,
+        hint_text="e.g. %d-%m-%Y",
+        helper="%d day · %m month · %Y year · %y 2-digit year · %b/%B month name",
+        visible=not _matched_date_label,
+        data="client_date_format_custom",
+    )
+    client_email_template_field = ft.TextField(
+        label="Email local-part template",
+        value=saved_client_formats["email_template"],
+        hint_text="{name}.{cnic_last4}",
+        helper=(
+            "Placeholders: "
+            + ", ".join(f"{{{name}}}" for name in CLIENT_EMAIL_PLACEHOLDERS)
+        ),
+        data="client_email_template",
+    )
+    _provider_list = list(CLIENT_EMAIL_PROVIDERS)
+    _saved_domain = saved_client_formats["email_domain"]
+    _matched_domain = _saved_domain if _saved_domain in _provider_list else None
+    client_email_domain_dropdown = ft.Dropdown(
+        label="Email provider / domain",
+        value=_matched_domain or _custom_domain_label,
+        options=[
+            ft.dropdown.Option(domain) for domain in _provider_list
+        ] + [ft.dropdown.Option(_custom_domain_label)],
+        data="client_email_domain_preset",
+    )
+    client_email_domain_field = ft.TextField(
+        label="Custom domain",
+        value="" if _matched_domain else _saved_domain,
+        hint_text="e.g. company.com.pk",
+        visible=not _matched_domain,
+        data="client_email_domain_custom",
+    )
+
+    def _selected_date_pattern() -> str:
+        label = client_date_format_dropdown.value
+        if label in CLIENT_DATE_FORMAT_PRESETS:
+            return CLIENT_DATE_FORMAT_PRESETS[label]
+        return (client_date_custom_field.value or "").strip()
+
+    def _selected_email_domain() -> str:
+        value = client_email_domain_dropdown.value
+        if value in CLIENT_EMAIL_PROVIDERS:
+            return value
+        return (client_email_domain_field.value or "").strip()
+
+    def _refresh_client_format_preview() -> None:
+        """Show an example date/e-mail using the currently selected values."""
+        pattern = _selected_date_pattern()
+        date_example = (
+            format_client_date(date.today(), pattern=pattern)
+            if pattern else "(enter a date pattern)"
+        )
+        if client_date_format_dropdown.value == _custom_date_label:
+            client_date_custom_field.visible = True
+        else:
+            client_date_custom_field.visible = False
+        if client_email_domain_dropdown.value == _custom_domain_label:
+            client_email_domain_field.visible = True
+        else:
+            client_email_domain_field.visible = False
+        try:
+            email_example = generate_client_email(
+                name="Ali Raza",
+                father_name="Muhammad Raza",
+                referred_by="Office",
+                cnic="35201-1234567-1",
+                template=client_email_template_field.value or "",
+                domain=_selected_email_domain(),
+            )
+        except ClientFormatError as exc:
+            client_format_example.value = (
+                f"Example date: {date_example}  ·  Email: {exc}"
+            )
+            client_format_example.color = "#B45309"
+        else:
+            client_format_example.value = (
+                f"Example date: {date_example}  ·  Example email: {email_example}"
+            )
+            client_format_example.color = "#475569"
+
+    def _apply_client_format_values(values: dict[str, str]) -> None:
+        matched = next(
+            (
+                label for label, pattern in CLIENT_DATE_FORMAT_PRESETS.items()
+                if pattern == values["date_format"]
+            ),
+            None,
+        )
+        client_date_format_dropdown.value = matched or _custom_date_label
+        client_date_custom_field.value = "" if matched else values["date_format"]
+        client_email_template_field.value = values["email_template"]
+        domain = values["email_domain"]
+        client_email_domain_dropdown.value = (
+            domain if domain in CLIENT_EMAIL_PROVIDERS else _custom_domain_label
+        )
+        client_email_domain_field.value = (
+            "" if domain in CLIENT_EMAIL_PROVIDERS else domain
+        )
+        _refresh_client_format_preview()
+
+    def _date_format_changed(_e=None) -> None:
+        _refresh_client_format_preview()
+        page.update()
+
+    client_date_format_dropdown.on_select = _date_format_changed
+    client_email_domain_dropdown.on_select = _date_format_changed
+    client_email_template_field.on_change = _date_format_changed
+    client_date_custom_field.on_change = _date_format_changed
+    client_email_domain_field.on_change = _date_format_changed
+
+    def save_client_format_settings(_) -> None:
+        try:
+            saved = set_client_format_settings({
+                "date_format": _selected_date_pattern(),
+                "email_template": client_email_template_field.value or "",
+                "email_domain": _selected_email_domain(),
+            })
+        except SettingsError as exc:
+            client_format_status.value = str(exc)
+            client_format_status.color = "#B91C1C"
+        else:
+            _apply_client_format_values(saved)
+            client_format_status.value = (
+                "Client date and email settings saved. FBR Clients forms and "
+                "cards use them after the page is refreshed."
+            )
+            client_format_status.color = "#15803D"
+        page.update()
+
+    def reset_client_format_settings_clicked(_) -> None:
+        saved = reset_client_format_settings()
+        _apply_client_format_values(saved)
+        client_format_status.value = (
+            "Client date and email settings reset: ISO dates, "
+            "{name}.{cnic_last4} template, and gmail.com."
+        )
+        client_format_status.color = "#15803D"
+        page.update()
+
+    _refresh_client_format_preview()
+
+    client_format_card = ft.Column(
+        controls=[
+            ft.Text(
+                "Choose how dates are typed and shown on FBR Clients forms and "
+                "cards. Stored dates remain ISO, so changing this format never "
+                "rewrites existing records.",
+                size=12, color="#64748B",
+            ),
+            ft.ResponsiveRow(
+                [
+                    ft.Container(client_date_format_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 4}),
+                    ft.Container(client_date_custom_field,
+                                 col={"xs": 12, "sm": 6, "md": 8}),
+                ],
+                run_spacing=10,
+            ),
+            ft.Text(
+                "Describe the email auto-generate button. The template is the "
+                "part before @; use name/father/referrer/CNIC placeholders and "
+                "any fixed text. The provider may be a preset or your own domain.",
+                size=12, color="#64748B",
+            ),
+            ft.ResponsiveRow(
+                [ft.Container(client_email_template_field,
+                              col={"xs": 12, "md": 12})],
+                run_spacing=10,
+            ),
+            ft.ResponsiveRow(
+                [
+                    ft.Container(client_email_domain_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 5}),
+                    ft.Container(client_email_domain_field,
+                                 col={"xs": 12, "sm": 6, "md": 7}),
+                ],
+                run_spacing=10,
+            ),
+            client_format_example,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(
+                        ft.Button(
+                            "Save client date/email settings",
+                            on_click=save_client_format_settings,
+                        ),
+                        col={"xs": 12, "sm": 6, "md": 4},
+                    ),
+                    ft.Container(
+                        ft.OutlinedButton(
+                            "Reset client date/email settings",
+                            on_click=reset_client_format_settings_clicked,
+                        ),
+                        col={"xs": 12, "sm": 6, "md": 4},
+                    ),
+                ],
+                run_spacing=8,
+            ),
+            client_format_status,
+        ],
+        spacing=10, tight=True,
+    )
 
     guide_card = ft.Column(
         controls=[
@@ -2370,6 +2667,7 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     # keep the rounding snapshot stored with them.
     saved_preview_defaults = get_naqsha_preview_defaults()
     saved_rounding = get_rounding_options()
+    saved_header_templates = get_naqsha_header_templates()
     naqsha_status = ft.Text(
         "", size=12, color="#475569", selectable=True,
         data="naqsha_settings_status",
@@ -2377,7 +2675,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     naqsha_totals_unit = ft.Dropdown(
         label="Defaults · land/owner totals unit",
         value=saved_preview_defaults["totals_unit"],
-        width=260,
         options=[
             ft.dropdown.Option(key, AREA_UNIT_LABELS[key])
             for key in AREA_UNITS
@@ -2386,7 +2683,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     naqsha_share_unit = ft.Dropdown(
         label="Defaults · corrected share unit",
         value=saved_preview_defaults["share_unit"],
-        width=260,
         options=[
             ft.dropdown.Option(key, AREA_UNIT_LABELS[key])
             for key in AREA_UNITS
@@ -2395,7 +2691,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     naqsha_numerator_source = ft.Dropdown(
         label="Defaults · share numerator source",
         value=saved_preview_defaults["numerator_source"],
-        width=300,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in NUMERATOR_SOURCE_LABELS.items()
@@ -2404,7 +2699,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     naqsha_denominator_source = ft.Dropdown(
         label="Defaults · share denominator source",
         value=saved_preview_defaults["denominator_source"],
-        width=300,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in DENOMINATOR_SOURCE_LABELS.items()
@@ -2420,10 +2714,40 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         value=bool(saved_preview_defaults["apply_defaults_on_clear"]),
         data="naqsha_apply_defaults_on_clear",
     )
+    naqsha_direction = ft.Dropdown(
+        label="Layout direction",
+        value=saved_preview_defaults["direction"],
+        options=[
+            ft.dropdown.Option(key, label)
+            for key, label in NAQSHA_DIRECTION_LABELS.items()
+        ],
+        data="naqsha_direction",
+    )
+    naqsha_land_header = ft.TextField(
+        label="Land table header rows (optional)",
+        value=format_naqsha_header_rows(saved_header_templates["land"]),
+        multiline=True, min_lines=2, max_lines=8,
+        hint_text="Khewat ^2 | Khatoni ^2 | Land details ~4",
+        data="naqsha_land_header_rows",
+    )
+    naqsha_owner_header = ft.TextField(
+        label="Owner table header rows (optional)",
+        value=format_naqsha_header_rows(saved_header_templates["owner"]),
+        multiline=True, min_lines=2, max_lines=8,
+        hint_text="Owner ^2 | Hissa ^2 | Raqba ~*",
+        data="naqsha_owner_header_rows",
+    )
+    naqsha_header_help = ft.Text(
+        "One line per header row; separate cells with |. Add ~N for a "
+        "colspan, ~* for all remaining columns, and ^N for a rowspan. "
+        "Uncovered columns keep their normal labels. Placeholders: "
+        "{province}, {district}, {tehsil}, {qanoongoi}, {mauza}, "
+        "{khewat_no}, {khatoni_no}, {land_total}, {owner_total}, {checkage}.",
+        size=11, color="#64748B", selectable=True,
+    )
     naqsha_rounding_scope = ft.Dropdown(
         label="Default rounding scope",
         value=saved_rounding["scope"],
-        width=360,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in ROUNDING_SCOPE_LABELS.items()
@@ -2432,7 +2756,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     naqsha_rounding_precision = ft.Dropdown(
         label="Default rounding precision",
         value=saved_rounding["precision_mode"],
-        width=310,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in PRECISION_MODE_LABELS.items()
@@ -2441,7 +2764,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     naqsha_rounding_method = ft.Dropdown(
         label="Default rounding method",
         value=saved_rounding["method"],
-        width=210,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in ROUNDING_METHOD_LABELS.items()
@@ -2450,7 +2772,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     naqsha_rounding_decimals = ft.Dropdown(
         label="Default rounding decimals",
         value=str(saved_rounding["decimals"]),
-        width=180,
         options=[ft.dropdown.Option(str(value), str(value)) for value in range(7)],
     )
     naqsha_rounding_columns: dict[str, dict[str, ft.Dropdown]] = {}
@@ -2460,7 +2781,6 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         method_control = ft.Dropdown(
             label=f"{column_label} method",
             value=column_values["method"],
-            width=210,
             options=[
                 ft.dropdown.Option(key, text)
                 for key, text in ROUNDING_METHOD_LABELS.items()
@@ -2469,18 +2789,21 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         decimals_control = ft.Dropdown(
             label=f"{column_label} decimals",
             value=str(column_values["decimals"]),
-            width=160,
             options=[ft.dropdown.Option(str(value), str(value)) for value in range(7)],
         )
         naqsha_rounding_columns[column] = {
             "method": method_control, "decimals": decimals_control,
         }
-        naqsha_rounding_rows.append(ft.Row(
-            controls=[
-                ft.Text(column_label, size=11, width=150),
-                method_control, decimals_control,
+        naqsha_rounding_rows.append(ft.ResponsiveRow(
+            [
+                ft.Container(ft.Text(column_label, size=11),
+                             col={"xs": 12, "sm": 4, "md": 4}),
+                ft.Container(method_control,
+                             col={"xs": 12, "sm": 4, "md": 4}),
+                ft.Container(decimals_control,
+                             col={"xs": 12, "sm": 4, "md": 4}),
             ],
-            wrap=True, spacing=8,
+            run_spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ))
     naqsha_rounding_column_container = ft.Column(
@@ -2540,7 +2863,9 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         page.update()
 
     def apply_naqsha_controls(
-        defaults: dict[str, Any], rounding: dict[str, Any]
+        defaults: dict[str, Any],
+        rounding: dict[str, Any],
+        header_templates: dict[str, list[list[dict[str, Any]]]],
     ) -> None:
         naqsha_totals_unit.value = defaults["totals_unit"]
         naqsha_share_unit.value = defaults["share_unit"]
@@ -2548,6 +2873,13 @@ def build_settings_page(page: ft.Page) -> ft.Control:
         naqsha_denominator_source.value = defaults["denominator_source"]
         naqsha_show_unit.value = bool(defaults["show_totals_unit"])
         naqsha_apply_on_clear.value = bool(defaults["apply_defaults_on_clear"])
+        naqsha_direction.value = defaults["direction"]
+        naqsha_land_header.value = format_naqsha_header_rows(
+            header_templates["land"]
+        )
+        naqsha_owner_header.value = format_naqsha_header_rows(
+            header_templates["owner"]
+        )
         naqsha_rounding_scope.value = rounding["scope"]
         naqsha_rounding_precision.value = rounding["precision_mode"]
         naqsha_rounding_method.value = rounding["method"]
@@ -2566,16 +2898,35 @@ def build_settings_page(page: ft.Page) -> ft.Control:
             "denominator_source": naqsha_denominator_source.value,
             "show_totals_unit": bool(naqsha_show_unit.value),
             "apply_defaults_on_clear": bool(naqsha_apply_on_clear.value),
+            "direction": naqsha_direction.value,
         })
         rounding = _naqsha_rounding_values()
-        # Both values are normalized before either write so an invalid dropdown
-        # value cannot leave half-updated preferences in app_settings.
+        try:
+            header_templates = normalize_naqsha_header_templates({
+                "land": parse_naqsha_header_rows(
+                    naqsha_land_header.value or ""
+                ),
+                "owner": parse_naqsha_header_rows(
+                    naqsha_owner_header.value or ""
+                ),
+            })
+        except NaqshaError as exc:
+            naqsha_status.value = (
+                f"Could not save Naqsha defaults: {exc}"
+            )
+            naqsha_status.color = "#B91C1C"
+            page.update()
+            return
+        # Every value is normalized/validated before the first write so an
+        # invalid header row cannot leave half-updated preferences behind.
         set_naqsha_preview_defaults(defaults)
         save_rounding_options(rounding)
-        apply_naqsha_controls(defaults, rounding)
+        set_naqsha_header_templates(header_templates)
+        apply_naqsha_controls(defaults, rounding, header_templates)
         naqsha_status.value = (
             "Naqsha preview defaults saved. New previews use these units, "
-            "sources, labels, and rounding; saved records are unchanged."
+            "sources, direction, header rows, labels, and rounding; saved "
+            "records are unchanged."
         )
         naqsha_status.color = "#15803D"
         page.update()
@@ -2583,10 +2934,12 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     def reset_naqsha_settings(_=None) -> None:
         defaults = reset_naqsha_preview_defaults()
         rounding = save_rounding_options(DEFAULT_NAQSHA_ROUNDING)
-        apply_naqsha_controls(defaults, rounding)
+        header_templates = reset_naqsha_header_templates()
+        apply_naqsha_controls(defaults, rounding, header_templates)
         naqsha_status.value = (
-            "Naqsha preview defaults reset to marla, exact totals, and unit "
-            "labels on. Saved khewat records were not changed."
+            "Naqsha preview defaults reset to marla, exact totals, unit "
+            "labels on, LTR direction, and automatic headers. Saved khewat "
+            "records were not changed."
         )
         naqsha_status.color = "#15803D"
         page.update()
@@ -2599,41 +2952,87 @@ def build_settings_page(page: ft.Page) -> ft.Control:
                 "These defaults apply when a new Naqsha preview is opened. "
                 "Totals remain exact in marla internally; the selected unit "
                 "only controls how they are displayed. Khewat/Khatoni/Square/"
-                "Killa identifiers are never rounded.",
+                "Killa identifiers are never rounded. Direction and merged "
+                "header rows apply to the preview, Alif dialog, saved-record "
+                "view, and PDF; each saved Alif snapshot keeps the direction "
+                "and header rows that were active when it was created.",
                 size=12, color="#64748B",
             ),
             ft.Text("Totals and shares", size=12, weight=ft.FontWeight.W_500,
                     color="#334155"),
-            ft.Row(
-                controls=[naqsha_totals_unit, naqsha_share_unit],
-                wrap=True, spacing=10,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(naqsha_totals_unit,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(naqsha_share_unit,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=10,
             ),
-            ft.Row(
-                controls=[naqsha_numerator_source, naqsha_denominator_source],
-                wrap=True, spacing=10,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(naqsha_numerator_source,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(naqsha_denominator_source,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=10,
             ),
             naqsha_show_unit,
             naqsha_apply_on_clear,
+            ft.Text("Layout", size=12, weight=ft.FontWeight.W_500,
+                    color="#334155"),
+            naqsha_direction,
+            ft.Text(
+                "Custom merged header rows (optional)", size=12,
+                weight=ft.FontWeight.W_500, color="#334155",
+            ),
+            naqsha_header_help,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(naqsha_land_header,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(naqsha_owner_header,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=10,
+            ),
             ft.Text("Default rounding", size=12, weight=ft.FontWeight.W_500,
                     color="#334155"),
-            ft.Row(
-                controls=[naqsha_rounding_scope, naqsha_rounding_precision],
-                wrap=True, spacing=10,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(naqsha_rounding_scope,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(naqsha_rounding_precision,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=10,
             ),
-            ft.Row(
-                controls=[naqsha_rounding_method, naqsha_rounding_decimals],
-                wrap=True, spacing=10,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(naqsha_rounding_method,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(naqsha_rounding_decimals,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=10,
             ),
             naqsha_rounding_column_container,
             naqsha_rounding_note,
-            ft.Row(
-                controls=[
-                    ft.Button("Save Naqsha defaults",
-                              on_click=save_naqsha_settings),
-                    ft.OutlinedButton("Reset Naqsha defaults",
-                                      on_click=reset_naqsha_settings),
+            ft.ResponsiveRow(
+                [
+                    ft.Container(
+                        ft.Button("Save Naqsha defaults",
+                                  on_click=save_naqsha_settings),
+                        col={"xs": 12, "sm": 6, "md": 4},
+                    ),
+                    ft.Container(
+                        ft.OutlinedButton("Reset Naqsha defaults",
+                                          on_click=reset_naqsha_settings),
+                        col={"xs": 12, "sm": 6, "md": 4},
+                    ),
                 ],
-                wrap=True, spacing=8,
+                run_spacing=8,
             ),
             naqsha_status,
         ],
@@ -2687,6 +3086,12 @@ def build_settings_page(page: ft.Page) -> ft.Control:
                 "Choose which built-in client fields get a one-click Copy "
                 "button, including email, phone, address, CNIC, and password.",
                 copy_fields_card,
+            ),
+            _category_tile(
+                "FBR Clients — date format and email generator",
+                "Choose how dates are typed/shown, and build the auto-generated "
+                "email template and provider used by the client form.",
+                client_format_card,
             ),
             _category_tile(
                 "FBR Clients — ATL PSID archive",

@@ -118,3 +118,23 @@ def test_shorthand_in_calculate_operations(monkeypatch):
     asyncio.run(button.on_click(None))
     status = _find(root, ft.Text, text_prefix="Please check your inputs:")
     assert "shorthand such as 10k5m" in status.value
+
+def test_area_calculator_layout_is_responsive(monkeypatch):
+    """Main controls use responsive columns instead of fixed widths."""
+    monkeypatch.setattr(area_calculator, "save_calculation", lambda **kwargs: 1)
+    monkeypatch.setattr(area_calculator, "list_calculations", lambda limit=100: [])
+    _page, root, value_a, value_b, operation, _button = _page_and_button()
+
+    assert getattr(value_a, "col", None) == {"xs": 12, "sm": 6}
+    assert getattr(value_b, "col", None) == {"xs": 12, "sm": 6}
+    assert getattr(operation, "col", None) == {"xs": 12, "sm": 6}
+
+    marla_dropdown = _find(root, ft.Dropdown, label="Square feet per marla")
+    conversion = _find(root, ft.Dropdown, label="Show result as")
+    assert getattr(marla_dropdown, "col", None) == {"xs": 12, "sm": 6}
+    assert getattr(conversion, "col", None) == {"xs": 12, "sm": 6}
+    assert getattr(marla_dropdown, "width", None) is None
+    assert getattr(conversion, "width", None) is None
+
+    responsive_rows = [c for c in _walk(root) if isinstance(c, ft.ResponsiveRow)]
+    assert len(responsive_rows) >= 4

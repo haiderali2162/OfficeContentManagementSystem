@@ -1,7 +1,7 @@
 """Client import / swap and automatic backup service tests (temp DBs)."""
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -11,7 +11,26 @@ from sqlalchemy.orm import sessionmaker
 from core import database as core_database
 from core.database import Base
 from core.models import Client
-from services import backup_service, client_import_service, client_service
+from services import (
+    backup_service,
+    client_format_service,
+    client_import_service,
+    client_service,
+)
+
+
+@pytest.fixture(autouse=True)
+def default_client_formats(monkeypatch):
+    """Keep date parsing/display on the default format without a live DB."""
+    monkeypatch.setattr(
+        client_format_service,
+        "get_client_format_settings",
+        lambda: {
+            "date_format": "%Y-%m-%d",
+            "email_template": "{name}.{cnic_last4}",
+            "email_domain": "gmail.com",
+        },
+    )
 
 
 @pytest.fixture
@@ -611,6 +630,116 @@ def test_manual_backup_creates_and_prunes_files(import_database, tmp_path):
     )
     with pytest.raises(backup_service.BackupServiceError):
         backup_service.create_backup_now()
+
+
+def test_cnic_without_dashes_is_stored_in_standard_shape(import_database):
+    """Requirement v0.2.57: CNIC may be typed with or without dashes."""
+    client_id = client_service.create_client(
+        name="Dashless Client",
+        cnic="3520199999999",
+        cnic_expiry_date="2030-01-01",
+        phone_number="0300-9999999",
+        email="dash@example.com",
+        referred_by="Referral",
+        payment_amount="1000",
+        amount_received="0",
+        password="secret123",
+    )
+    with client_service.SessionLocal() as session:
+        client = session.get(Client, client_id)
+        assert client.cnic == "35201-9999999-9"
+
+
+def test_create_and_update_client_lifetime_cnic(import_database):
+    """A lifetime CNIC keeps no expiry date and survives an update."""
+    client_id = client_service.create_client(
+        name="Lifetime Client",
+        cnic="35201-7777777-7",
+        cnic_expiry_date="",
+        cnic_lifetime=True,
+        phone_number="0300-7777777",
+        email="life@example.com",
+        referred_by="Referral",
+        payment_amount="1000",
+        amount_received="0",
+        password="secret123",
+    )
+    with client_service.SessionLocal() as session:
+        client = session.get(Client, client_id)
+        assert client.cnic_lifetime is True
+        assert client.cnic_expiry_date is None
+
+    # Switching back to a dated CNIC clears the lifetime flag.
+    client_service.update_client(
+        client_id,
+        name="Lifetime Client",
+        cnic="35201-7777777-7",
+        cnic_expiry_date="2030-01-02",
+        cnic_lifetime=False,
+        phone_number="0300-7777777",
+        email="life@example.com",
+        referred_by="Referral",
+        payment_amount="1000",
+        amount_received="0",
+    )
+    with client_service.SessionLocal() as session:
+        client = session.get(Client, client_id)
+        assert client.cnic_lifetime is False
+        assert client.cnic_expiry_date == date(2030, 1, 2)
+
+
+def test_import_preview_and_record_recognise_lifetime_expiry(import_database):
+    headers = [
+        "Name", "CNIC", "CNIC expiry date", "Phone", "Email", "Referred By",
+    ]
+    rows = [[
+        "Ali Raza", "35201-1234567-1", "Lifetime", "0300-1234567",
+        "ali@example.com", "Referral",
+    ]]
+    mapping = {
+        "name": 0, "cnic": 1, "cnic_expiry_date": 2, "phone_number": 3,
+        "email": 4, "referred_by": 5,
+    }
+    required = dict(client_import_service.REQUIREMENT_DEFAULTS)
+    preview = client_import_service.build_client_import_preview(
+        headers, rows, mapping, default_password="secret123",
+        required=required,
+    )
+    assert preview["ready"] == 1
+    row = preview["rows"][0]
+    assert row["problem"] == ""
+    assert row["values"]["cnic_lifetime"] is True
+    assert row["values"]["cnic_expiry_date"] == ""
+
+    summary = client_import_service.import_clients(
+        [row], default_password="secret123", required=required,
+    )
+    assert summary["created"] == 1
+    with client_import_service.SessionLocal() as session:
+        client = session.scalar(
+            select(Client).where(Client.name == "Ali Raza")
+        )
+        assert client.cnic_lifetime is True
+        assert client.cnic_expiry_date is None
+
+
+def test_export_clients_writes_lifetime_for_a_lifetime_cnic(import_database):
+    with client_import_service.SessionLocal.begin() as session:
+        session.add(Client(
+            name="Lifetime User",
+            cnic="35201-8888888-8",
+            cnic_lifetime=True,
+            referred_by="Referral",
+        ))
+    with client_import_service.SessionLocal() as session:
+        records = session.scalars(select(Client)).all()
+
+    csv_payload = client_import_service.export_clients(
+        records, "csv"
+    ).decode("utf-8-sig")
+    assert "Lifetime User" in csv_payload
+    assert "Lifetime" in csv_payload
+
 
 
 def test_startup_due_check_uses_newest_real_backup_file(

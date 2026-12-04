@@ -6,8 +6,22 @@ from types import SimpleNamespace
 
 import pytest
 
-from services import client_copy_service
+from services import client_copy_service, client_format_service
 from services.settings_service import SettingsError
+
+
+@pytest.fixture(autouse=True)
+def default_client_formats(monkeypatch):
+    """Keep date-copy tests on the default ISO format without a live DB."""
+    monkeypatch.setattr(
+        client_format_service,
+        "get_client_format_settings",
+        lambda: {
+            "date_format": "%Y-%m-%d",
+            "email_template": "{name}.{cnic_last4}",
+            "email_domain": "gmail.com",
+        },
+    )
 
 
 def test_format_copy_value_uses_plain_clipboard_text():

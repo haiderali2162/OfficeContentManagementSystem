@@ -69,7 +69,12 @@ from sqlalchemy.orm import joinedload
 
 from core.area_engine import AreaError, AreaSettings, parse_area_expression
 from core.database import SessionLocal
-from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord
+from core.models import (
+    NaqshaLandRow,
+    NaqshaOwnerRow,
+    NaqshaRecord,
+    NaqshaRecordHistory,
+)
 from core.search import like_pattern
 from services.settings_service import get_setting, set_setting
 
@@ -193,6 +198,11 @@ DEFAULT_NAQSHA_ROUNDING = {
 # marla internally; the unit controls how they are displayed. The defaults are
 # deliberately conservative so existing previews keep their original wording.
 NAQSHA_PREVIEW_DEFAULTS_KEY = "naqsha.preview_defaults"
+NAQSHA_DIRECTION_LABELS = {
+    "ltr": "Left to right (LTR)",
+    "rtl": "Right to left (RTL)",
+}
+NAQSHA_DIRECTIONS = tuple(NAQSHA_DIRECTION_LABELS)
 DEFAULT_NAQSHA_PREVIEW_DEFAULTS = {
     "totals_unit": "marla",
     "share_unit": "marla",
@@ -202,7 +212,22 @@ DEFAULT_NAQSHA_PREVIEW_DEFAULTS = {
     # the user explicitly turns unit labels off in Settings.
     "show_totals_unit": True,
     "apply_defaults_on_clear": True,
+    # v0.2.56: layout direction for the Naqsha preview, Alif dialog, and PDF.
+    "direction": "ltr",
 }
+
+# v0.2.56: user-defined Excel-style merged header rows for the land and owner
+# tables. Rows are stored as a list of cell dictionaries (text, colspan,
+# rowspan); a colspan of 0 means "all remaining columns" (``~*`` in the
+# editor). Each Alif snapshot keeps its own compiled copy.
+NAQSHA_HEADER_TEMPLATES_KEY = "naqsha.header_templates"
+HEADER_TABLE_KEYS = ("land", "owner")
+DEFAULT_NAQSHA_HEADER_TEMPLATES = {"land": [], "owner": []}
+HEADER_PLACEHOLDER_NAMES = (
+    "province", "district", "tehsil", "qanoongoi", "mauza",
+    "khewat_no", "khatoni_no", "land_total", "owner_total", "checkage",
+)
+_HEADER_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 class NaqshaError(ValueError):
@@ -1059,6 +1084,7 @@ def normalize_naqsha_preview_defaults(raw: Any = None) -> dict[str, Any]:
         ),
         "show_totals_unit": flag("show_totals_unit"),
         "apply_defaults_on_clear": flag("apply_defaults_on_clear"),
+        "direction": choice("direction", NAQSHA_DIRECTIONS),
     }
 
 
@@ -1081,6 +1107,267 @@ def set_naqsha_preview_defaults(raw: Any) -> dict[str, Any]:
 def reset_naqsha_preview_defaults() -> dict[str, Any]:
     """Restore the conservative built-in Naqsha preview defaults."""
     return set_naqsha_preview_defaults(DEFAULT_NAQSHA_PREVIEW_DEFAULTS)
+
+
+def _clean_header_cell(value: Any) -> dict[str, Any]:
+    """Coerce one header cell from JSON or editor input into a safe cell."""
+    source = value if isinstance(value, dict) else {"text": value}
+    raw_colspan = source.get("colspan", 1)
+    if str(raw_colspan).strip() == "*":
+        colspan = 0
+    else:
+        try:
+            colspan = int(raw_colspan)
+        except (TypeError, ValueError):
+            colspan = 1
+    try:
+        rowspan = int(source.get("rowspan", 1))
+    except (TypeError, ValueError):
+        rowspan = 1
+    return {
+        "text": str(source.get("text") or ""),
+        "colspan": max(0, colspan),
+        "rowspan": max(1, rowspan),
+    }
+
+
+def _parse_header_cell_token(token: str) -> dict[str, Any]:
+    """Read one ``Text ~colspan ^rowspan`` cell from the header editor."""
+    text = str(token or "").strip()
+    colspan = 1
+    rowspan = 1
+    # Both directives may appear, in either order, at the end of the cell.
+    for _ in range(3):
+        match = re.search(r"\s*~(\*|\d+)\s*$", text)
+        if match:
+            raw = match.group(1)
+            colspan = 0 if raw == "*" else max(0, int(raw))
+            text = text[: match.start()].rstrip()
+            continue
+        match = re.search(r"\s*\^(\d+)\s*$", text)
+        if match:
+            rowspan = max(1, int(match.group(1)))
+            text = text[: match.start()].rstrip()
+            continue
+        break
+    return {"text": text, "colspan": colspan, "rowspan": rowspan}
+
+
+def expand_naqsha_header_rows(
+    rows: list[list[dict[str, Any]]],
+    auto_headers: list[str],
+) -> list[list[dict[str, Any] | None]] | None:
+    """Place merged-header cells into a grid matching the real columns.
+
+    ``auto_headers`` are the table's normal column labels. Cells are placed
+    left-to-right while skipping positions already covered by a rowspan. The
+    final header row receives the normal label for every column the template
+    does not cover, so a short template still labels the remaining columns.
+    Returns ``None`` when the template cannot fit (for example because an
+    explicit colspan is wider than the table), letting callers fall back to
+    the automatic single-row header instead of dropping data.
+    """
+    width = len(auto_headers)
+    if not rows or width <= 0:
+        return None
+    row_count = len(rows)
+    grid: list[list[dict[str, Any] | None]] = [
+        [None] * width for _ in range(row_count)
+    ]
+    covered = [[False] * width for _ in range(row_count)]
+    for row_index, row in enumerate(rows):
+        column = 0
+        for cell in row:
+            while column < width and (
+                covered[row_index][column]
+                or grid[row_index][column] is not None
+            ):
+                column += 1
+            if column >= width:
+                return None
+            colspan = int(cell.get("colspan", 1) or 0)
+            if colspan == 0:
+                colspan = width - column
+            if colspan <= 0 or column + colspan > width:
+                return None
+            rowspan = max(1, int(cell.get("rowspan", 1) or 1))
+            if row_index + rowspan > row_count:
+                return None
+            for row_offset in range(rowspan):
+                for column_offset in range(colspan):
+                    target_row = row_index + row_offset
+                    target_column = column + column_offset
+                    if (
+                        covered[target_row][target_column]
+                        or grid[target_row][target_column] is not None
+                    ):
+                        return None
+            grid[row_index][column] = {
+                "text": str(cell.get("text") or ""),
+                "colspan": colspan,
+                "rowspan": rowspan,
+            }
+            for row_offset in range(rowspan):
+                for column_offset in range(colspan):
+                    if row_offset or column_offset:
+                        covered[row_index + row_offset][
+                            column + column_offset
+                        ] = True
+            column += colspan
+    last_row = row_count - 1
+    for column in range(width):
+        if grid[last_row][column] is None and not covered[last_row][column]:
+            grid[last_row][column] = {
+                "text": auto_headers[column] if column < len(auto_headers) else "",
+                "colspan": 1,
+                "rowspan": 1,
+            }
+    for row_index in range(row_count):
+        for column in range(width):
+            if grid[row_index][column] is None and not covered[row_index][column]:
+                grid[row_index][column] = {
+                    "text": "", "colspan": 1, "rowspan": 1,
+                }
+    return grid
+
+
+def _validate_naqsha_header_rows(rows: list[list[dict[str, Any]]]) -> None:
+    """Reject header rows that cannot form a consistent merged grid."""
+    if not rows:
+        return
+    width = 1
+    for row in rows:
+        row_width = 0
+        for cell in row:
+            colspan = int(cell.get("colspan", 1) or 0)
+            row_width += 1 if colspan <= 0 else colspan
+        width = max(width, row_width)
+    if expand_naqsha_header_rows(rows, [str(i) for i in range(width)]) is None:
+        raise NaqshaError(
+            "The header rows do not form a consistent grid. Check the "
+            "colspans, rowspans, and any '~*' cell."
+        )
+
+
+def parse_naqsha_header_rows(text: Any) -> list[list[dict[str, Any]]]:
+    """Parse the Settings header editor into validated cell rows.
+
+    One line is one header row and ``|`` separates cells. A cell may end with
+    ``~N`` (span N columns), ``^N`` (span N rows), or ``~*`` (span all
+    remaining columns). Directives can be combined, for example
+    ``Land details ~4 | Khewat ^2``.
+    """
+    if isinstance(text, (list, tuple)):
+        rows = [
+            [_clean_header_cell(cell) for cell in row]
+            for row in text if isinstance(row, (list, tuple))
+        ]
+        _validate_naqsha_header_rows(rows)
+        return rows
+    rows: list[list[dict[str, Any]]] = []
+    for line_number, raw_line in enumerate(str(text or "").splitlines(), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        cells = [
+            _parse_header_cell_token(token) for token in line.split("|")
+        ]
+        rest_positions = [
+            index for index, cell in enumerate(cells)
+            if cell["colspan"] == 0
+        ]
+        if len(rest_positions) > 1:
+            raise NaqshaError(
+                f"Header row {line_number}: use at most one '~*' cell."
+            )
+        if rest_positions and rest_positions[0] != len(cells) - 1:
+            raise NaqshaError(
+                f"Header row {line_number}: the '~*' cell must be last."
+            )
+        rows.append(cells)
+    _validate_naqsha_header_rows(rows)
+    return rows
+
+
+def format_naqsha_header_rows(rows: list[list[dict[str, Any]]]) -> str:
+    """Render stored header cells back into the Settings editor text."""
+    lines: list[str] = []
+    for row in rows or []:
+        parts: list[str] = []
+        for cell in row:
+            text = str(cell.get("text") or "").replace("\n", " ").strip()
+            colspan = int(cell.get("colspan", 1) or 0)
+            rowspan = max(1, int(cell.get("rowspan", 1) or 1))
+            if colspan == 0:
+                text = f"{text} ~*".strip()
+            elif colspan > 1:
+                text = f"{text} ~{colspan}".strip()
+            if rowspan > 1:
+                text = f"{text} ^{rowspan}".strip()
+            parts.append(text)
+        lines.append(" | ".join(parts))
+    return "\n".join(lines)
+
+
+def normalize_naqsha_header_templates(raw: Any) -> dict[str, list[list[dict[str, Any]]]]:
+    """Validate and normalize both land/owner header templates."""
+    source = raw if isinstance(raw, dict) else {}
+    normalized: dict[str, list[list[dict[str, Any]]]] = {}
+    for table in HEADER_TABLE_KEYS:
+        value = source.get(table, [])
+        if isinstance(value, str):
+            rows = parse_naqsha_header_rows(value)
+        elif isinstance(value, (list, tuple)):
+            rows = [
+                [_clean_header_cell(cell) for cell in row]
+                for row in value if isinstance(row, (list, tuple))
+            ]
+            _validate_naqsha_header_rows(rows)
+        else:
+            rows = []
+        normalized[table] = rows
+    return normalized
+
+
+def get_naqsha_header_templates() -> dict[str, list[list[dict[str, Any]]]]:
+    """Return saved header templates, repairing malformed stored values."""
+    stored = get_setting(
+        NAQSHA_HEADER_TEMPLATES_KEY, DEFAULT_NAQSHA_HEADER_TEMPLATES
+    )
+    try:
+        return normalize_naqsha_header_templates(stored)
+    except NaqshaError:
+        return {table: [] for table in HEADER_TABLE_KEYS}
+
+
+def set_naqsha_header_templates(
+    raw: Any,
+) -> dict[str, list[list[dict[str, Any]]]]:
+    """Persist validated merged-header templates in ``app_settings``."""
+    normalized = normalize_naqsha_header_templates(raw)
+    set_setting(NAQSHA_HEADER_TEMPLATES_KEY, normalized)
+    return normalized
+
+
+def reset_naqsha_header_templates() -> dict[str, list[list[dict[str, Any]]]]:
+    """Remove both custom header templates (return to automatic headers)."""
+    return set_naqsha_header_templates(DEFAULT_NAQSHA_HEADER_TEMPLATES)
+
+
+def expand_header_placeholders(
+    text: Any, values: dict[str, Any],
+) -> tuple[str, list[str]]:
+    """Replace ``{name}`` placeholders, preserving unknown ones for review."""
+    unknown: list[str] = []
+
+    def replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key in values:
+            return str(values[key])
+        unknown.append(key)
+        return match.group(0)
+
+    return _HEADER_PLACEHOLDER.sub(replace, str(text or "")), unknown
 
 
 def rounding_for_column(
@@ -2200,6 +2487,7 @@ def save_naqsha_records(
                   if field in ("district", "tehsil", "qanoongoi", "mauza",
                                "khewat_no")),
             ))
+            created = record is None
             if record is None:
                 record = NaqshaRecord(**{
                     field: value for field, value in values.items()
@@ -2291,6 +2579,15 @@ def save_naqsha_records(
                 session.add(new_owner)
                 existing_owner[key] = new_owner
                 owner_added += 1
+            # NAQ-5: keep a read-only snapshot of every explicit save. The
+            # rows were just flushed, so the snapshot reflects the merged
+            # khewat, not only the incoming preview group.
+            session.flush()
+            session.expire(record, ["land_rows", "owner_rows"])
+            _add_record_history(
+                session, record,
+                action="created" if created else "updated",
+            )
     return {
         "records": saved_records,
         "land_rows_added": land_added,
@@ -2311,6 +2608,8 @@ def _record_dict(record: NaqshaRecord) -> dict[str, Any]:
         "khatoni_no": record.khatoni_no,
         "source_note": record.source_note,
         "rounding": _decode_rounding(record.rounding_json),
+        "created_at": record.created_at.isoformat() if record.created_at else "",
+        "updated_at": record.updated_at.isoformat() if record.updated_at else "",
         "land_rows": [
             {
                 "id": row.id,
@@ -2353,6 +2652,84 @@ def _record_dict(record: NaqshaRecord) -> dict[str, Any]:
             for row in record.owner_rows
         ],
     }
+
+
+def _history_snapshot_json(record_dict: dict[str, Any]) -> str:
+    """Serialise a khewat snapshot for the read-only history table."""
+    return json.dumps(
+        record_dict, ensure_ascii=False, sort_keys=True, default=str,
+    )
+
+
+def _history_dict(row: NaqshaRecordHistory) -> dict[str, Any]:
+    try:
+        snapshot = json.loads(row.snapshot_json or "{}")
+    except (TypeError, ValueError):
+        snapshot = {}
+    if not isinstance(snapshot, dict):
+        snapshot = {}
+    return {
+        "id": row.id,
+        "record_id": row.record_id,
+        "action": row.action,
+        "district": row.district,
+        "tehsil": row.tehsil,
+        "qanoongoi": row.qanoongoi,
+        "mauza": row.mauza,
+        "khewat_no": row.khewat_no,
+        "created_at": row.created_at.isoformat() if row.created_at else "",
+        "land_rows": len(snapshot.get("land_rows") or []),
+        "owner_rows": len(snapshot.get("owner_rows") or []),
+        "snapshot": snapshot,
+    }
+
+
+def _add_record_history(
+    session,
+    record: NaqshaRecord,
+    *,
+    action: str,
+    snapshot: dict[str, Any] | None = None,
+) -> None:
+    """Append one audit snapshot in the same transaction as the save/delete."""
+    data = snapshot if snapshot is not None else _record_dict(record)
+    session.add(NaqshaRecordHistory(
+        record_id=None if action == "deleted" else record.id,
+        action=action,
+        district=str(data.get("district") or ""),
+        tehsil=str(data.get("tehsil") or ""),
+        qanoongoi=str(data.get("qanoongoi") or ""),
+        mauza=str(data.get("mauza") or ""),
+        khewat_no=str(data.get("khewat_no") or ""),
+        snapshot_json=_history_snapshot_json(data),
+    ))
+
+
+def list_naqsha_record_history(
+    record_id: int, *, limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Read-only save/delete history for one khewat, newest first."""
+    with SessionLocal() as session:
+        rows = session.scalars(
+            select(NaqshaRecordHistory)
+            .where(NaqshaRecordHistory.record_id == record_id)
+            .order_by(NaqshaRecordHistory.created_at.desc(),
+                      NaqshaRecordHistory.id.desc())
+            .limit(max(1, limit))
+        ).all()
+        return [_history_dict(row) for row in rows]
+
+
+def list_naqsha_history(*, limit: int = 200) -> list[dict[str, Any]]:
+    """Read all history entries (including deleted khewats), newest first."""
+    with SessionLocal() as session:
+        rows = session.scalars(
+            select(NaqshaRecordHistory)
+            .order_by(NaqshaRecordHistory.created_at.desc(),
+                      NaqshaRecordHistory.id.desc())
+            .limit(max(1, limit))
+        ).all()
+        return [_history_dict(row) for row in rows]
 
 
 def list_naqsha_records(
@@ -2400,12 +2777,53 @@ def delete_naqsha_record(record_id: int) -> bool:
         record = session.get(NaqshaRecord, record_id)
         if record is None:
             return False
+        snapshot = _record_dict(record)
+        _add_record_history(
+            session, record, action="deleted", snapshot=snapshot,
+        )
         session.delete(record)
     return True
 
 
+def _overlay_saved_share_fields(
+    owner: dict[str, Any], saved: dict[str, Any],
+) -> None:
+    """Keep the share unit/source snapshot stored with a saved owner row.
+
+    Totals/checkage are still recomputed (and displayed with the current
+    Settings unit), but a corrected share that was calculated when the khewat
+    was saved must not silently change from sq ft/sarsahi back to marla. Older
+    rows without a snapshot keep the Settings-based recomputed value.
+    """
+    snapshot = saved.get("share_calculation")
+    if not isinstance(snapshot, dict) or not snapshot:
+        return
+    text = str(saved.get("share_text_corrected") or "")
+    owner["share_text_corrected"] = text
+    owner["share_numerator"] = saved.get("share_numerator")
+    owner["share_denominator"] = saved.get("share_denominator")
+    owner["share_calculation"] = snapshot
+    owner["share_problem"] = str(snapshot.get("problem") or "")
+    numerator_display = ""
+    denominator_display = ""
+    if "/" in text:
+        numerator_display, denominator_display = text.split("/", 1)
+        unit = str(snapshot.get("unit") or "")
+        suffix = f" {AREA_UNIT_LABELS.get(unit, unit)}"
+        if suffix.strip() and denominator_display.endswith(suffix):
+            denominator_display = denominator_display[: -len(suffix)]
+    owner["share_numerator_display"] = numerator_display
+    owner["share_denominator_display"] = denominator_display
+
+
 def summarize_naqsha_record(record: dict[str, Any]) -> dict[str, Any]:
-    """Totals/checkage for a saved record (recomputed, never stored stale)."""
+    """Totals/checkage for a saved record (recomputed, never stored stale).
+
+    The display unit/sources come from the current Naqsha Settings for rows
+    that predate the saved share snapshot. Rows that do carry a snapshot keep
+    the corrected share text/unit/sources that were saved with them.
+    """
+    defaults = get_naqsha_preview_defaults()
     land_rows = [
         {**row, "row_number": row["id"], "problem": "",
          "khewat_no": record["khewat_no"]}
@@ -2416,9 +2834,21 @@ def summarize_naqsha_record(record: dict[str, Any]) -> dict[str, Any]:
          "khewat_no": record["khewat_no"]}
         for row in record["owner_rows"]
     ]
-    return summarize_khewat_group(
-        land_rows, owner_rows, rounding=record.get("rounding") or None,
+    summary = summarize_khewat_group(
+        land_rows, owner_rows,
+        share_unit=defaults["share_unit"],
+        numerator_source=defaults["numerator_source"],
+        denominator_source=defaults["denominator_source"],
+        rounding=record.get("rounding") or None,
     )
+    saved_owner_rows = {
+        row["id"]: row for row in record["owner_rows"]
+    }
+    for owner in summary["owner_rows"]:
+        saved = saved_owner_rows.get(owner["id"])
+        if saved is not None:
+            _overlay_saved_share_fields(owner, saved)
+    return summary
 
 
 def naqsha_land_rows_for_valuation(record: dict[str, Any]) -> list[dict[str, Any]]:

@@ -62,6 +62,7 @@ def build_area_calculator_page(page: ft.Page) -> ft.Control:
             ft.dropdown.Option("custom", "Custom"),
         ],
         expand=True,
+        col={"xs": 12, "sm": 6},
     )
     custom_marla_field = ft.TextField(
         label="Custom square feet per marla",
@@ -70,18 +71,21 @@ def build_area_calculator_page(page: ft.Page) -> ft.Control:
         value="",
         expand=True,
         visible=False,
+        col={"xs": 12, "sm": 6},
     )
     conversion_dropdown = ft.Dropdown(
         label="Show result as",
         value="Kanal-Marla-Foot",
         options=[ft.dropdown.Option(unit) for unit in DISPLAY_UNITS],
         expand=True,
+        col={"xs": 12, "sm": 6},
     )
     operation_dropdown = ft.Dropdown(
         label="Operation",
         value="Convert",
         options=[ft.dropdown.Option(operation) for operation in OPERATIONS],
         expand=True,
+        col={"xs": 12, "sm": 6},
     )
 
     # Area inputs use K, K-M, K-M-F, or shorthand (1k, 10m, 100f,
@@ -92,11 +96,13 @@ def build_area_calculator_page(page: ft.Page) -> ft.Control:
         hint_text="Examples: 3-10-120, 1k10m20f, 10m20f, 12 kilas, 3 acres",
         expand=True,
         autofocus=True,
+        col={"xs": 12, "sm": 6},
     )
     value_b = ft.TextField(
         label="B",
         hint_text="Area: K-M-F or shorthand (10k5m)",
         expand=True,
+        col={"xs": 12, "sm": 6},
     )
     preview_a = ft.Text(
         "Enter an area as K-M-F or shorthand (1k, 10m, 100f, 10k10m20f) to preview its units.",
@@ -121,7 +127,7 @@ def build_area_calculator_page(page: ft.Page) -> ft.Control:
         border_radius=10,
         expand=True,
     )
-    preview_a_card.col = {"sm": 6, "md": 6}
+    preview_a_card.col = {"xs": 12, "sm": 6, "md": 6}
     preview_b_card = ft.Container(
         content=ft.Column(
             controls=[ft.Text("B area preview", weight=ft.FontWeight.BOLD), preview_b],
@@ -133,7 +139,7 @@ def build_area_calculator_page(page: ft.Page) -> ft.Control:
         border_radius=10,
         expand=True,
     )
-    preview_b_card.col = {"sm": 6, "md": 6}
+    preview_b_card.col = {"xs": 12, "sm": 6, "md": 6}
     calculate_button = ft.Button("Calculate")
     clear_button = ft.OutlinedButton("Clear")
     status_text = ft.Text("", color="#B91C1C", size=12)

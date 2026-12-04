@@ -190,3 +190,28 @@ def test_parse_area_expression_rejects_ambiguous_or_invalid_text():
     ):
         with pytest.raises(area_engine.AreaError):
             area_engine.parse_area_expression(bad_text)
+
+
+def test_parse_area_share_expression_uses_deed_area_for_fractions():
+    assert area_engine.parse_area_share_expression(
+        "1/1", Decimal("200")
+    ) == Decimal("200")
+    assert area_engine.parse_area_share_expression(
+        "1/2", Decimal("200")
+    ) == Decimal("100")
+    assert area_engine.parse_area_share_expression(
+        "3/4", Decimal("20")
+    ) == Decimal("15")
+    # Normal written area forms remain absolute, not fractions of the deed.
+    assert area_engine.parse_area_share_expression(
+        "10k5m", Decimal("200")
+    ) == Decimal("205")
+
+
+def test_parse_area_share_expression_validates_fraction_and_deed_area():
+    for bad_text in ("2/1", "1/0"):
+        with pytest.raises(area_engine.AreaError):
+            area_engine.parse_area_share_expression(bad_text, Decimal("20"))
+    with pytest.raises(area_engine.AreaError) as excinfo:
+        area_engine.parse_area_share_expression("1/2", Decimal("0"))
+    assert "Valuation Rates & Area" in str(excinfo.value)

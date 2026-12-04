@@ -47,15 +47,43 @@ v0.2.50 adds a preview field for entering a Khewat No. at any stage (filling
 only blank cells in both datasets) and a dialog to mark any built-in/custom
 field required or optional. Required blanks are warnings, not save blockers;
 Khewat No. is still needed before a khewat can be saved.
+v0.2.54 (NAQ-2) adds a layout selector for the current detailed tables or a
+print-friendly Naqsha sheet, for both the live preview and saved khewats. The
+same layout can be saved as a PDF or sent to the Windows default printer. The
+sheet keeps source rows, their order, area text, and custom fields unchanged;
+it is an application layout, not an official Alif form.
 """
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import flet as ft
 
+from services.naqsha_alif_service import (
+    alif_pdf_filename,
+    build_alif_pdf,
+    create_or_refresh_alif_document,
+    get_alif_document,
+    print_alif_pdf,
+)
+from services.naqsha_export_service import (
+    build_naqsha_preview_excel,
+    build_naqsha_records_excel,
+    naqsha_excel_filename,
+)
+from services.naqsha_layout_service import (
+    DEFAULT_NAQSHA_LAYOUT,
+    NAQSHA_LAYOUTS,
+    build_naqsha_layout_document,
+    build_naqsha_pdf,
+    naqsha_pdf_filename,
+    normalize_naqsha_direction,
+    normalize_naqsha_layout,
+    print_naqsha_pdf,
+)
 from services.naqsha_service import (
     AREA_UNIT_LABELS,
     AREA_UNITS,
@@ -85,9 +113,13 @@ from services.naqsha_service import (
     format_row_area_in_unit,
     get_custom_fields,
     get_field_requirements,
+    get_naqsha_header_templates,
     get_naqsha_preview_defaults,
+    get_naqsha_record,
     get_rounding_options,
     list_naqsha_context_suggestions,
+    list_naqsha_history,
+    list_naqsha_record_history,
     list_naqsha_records,
     mapping_to_column_fields,
     normalize_rounding_options,
@@ -102,7 +134,7 @@ from services.naqsha_service import (
 )
 from services.dc_rate_service import is_signal_race_error
 from services.settings_service import get_default_file_location
-from ui.file_location import ask_location_choice
+from ui.file_location import ask_location_choice, write_export_to_folder
 from ui.flet_compat import text_button
 
 # Full-table mapping dialog geometry. A fixed cell width keeps every data row
@@ -156,13 +188,32 @@ def _data_table(
     selected_indices: set[int] | None = None,
     on_selection=None,
     total_row: list[str] | None = None,
+    header_rows: list[list[dict[str, Any] | None]] | None = None,
+    rtl: bool = False,
 ) -> ft.Control:
-    """Compact table; optionally selectable rows with a bold TOTAL row."""
+    """Compact table; optionally selectable rows with a bold TOTAL row.
+
+    ``header_rows`` renders a multi-line merged-header approximation: each
+    column label stacks the header text that starts above it, while positions
+    covered by a colspan/rowspan stay blank. The PDF uses true merged cells;
+    Flet's DataTable has no span support, so this keeps the on-screen preview
+    readable without hiding the structure.
+    """
     if not rows and total_row is None:
         return ft.Text("No rows.", size=12, color="#64748B")
     columns = list(headers)
+    compiled_headers: list[list[dict[str, Any] | None]] | None = None
+    if header_rows:
+        compiled_headers = [list(row) for row in header_rows]
     if selection_column:
         columns.insert(0, "Use")
+        if compiled_headers:
+            for index, row in enumerate(compiled_headers):
+                compiled_headers[index] = [None] + list(row)
+            if compiled_headers:
+                compiled_headers[-1][0] = {
+                    "text": "Use", "colspan": 1, "rowspan": 1,
+                }
     selected = selected_indices or set()
 
     def cell(text: str, *, bold: bool = False) -> ft.DataCell:
@@ -171,9 +222,33 @@ def _data_table(
                 str(text), size=11, max_lines=2,
                 overflow=ft.TextOverflow.ELLIPSIS,
                 weight=ft.FontWeight.BOLD if bold else None,
+                rtl=rtl,
             ),
             width=110,
         ))
+
+    def column_label(index: int) -> ft.Control:
+        if not compiled_headers:
+            return ft.Text(
+                columns[index], size=11, weight=ft.FontWeight.BOLD, rtl=rtl,
+            )
+        labels: list[str] = []
+        for row in compiled_headers:
+            cell_value = row[index] if index < len(row) else None
+            labels.append(
+                str(cell_value.get("text") or "") if cell_value else ""
+            )
+        return ft.Column(
+            [
+                ft.Text(
+                    label or " ", size=11, weight=ft.FontWeight.BOLD,
+                    rtl=rtl, max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                )
+                for label in labels
+            ],
+            spacing=0, tight=True,
+        )
 
     data_rows: list[ft.DataRow] = []
     for index, row in enumerate(rows):
@@ -196,13 +271,16 @@ def _data_table(
         data_rows.append(ft.DataRow(
             cells=[cell(value, bold=True) for value in values]
         ))
+    header_line_count = max(1, len(compiled_headers or []))
     return ft.DataTable(
-        columns=[ft.DataColumn(ft.Text(header, size=11,
-                                       weight=ft.FontWeight.BOLD))
-                 for header in columns],
+        columns=[
+            ft.DataColumn(column_label(index), rtl=rtl)
+            for index in range(len(columns))
+        ],
         rows=data_rows,
         column_spacing=12,
-        heading_row_height=30,
+        heading_row_height=max(30, 18 * header_line_count),
+        rtl=rtl,
         # Flet 1.0.4 replaced data_row_height with min/max bounds. Setting both
         # preserves the previous fixed 34px row height.
         data_row_min_height=34,
@@ -260,6 +338,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     # and the confirmed worksheet name. Nothing here is persisted yet.
     datasets: dict[str, dict[str, Any]] = {"land": {}, "owner": {}}
     preview_groups: list[dict[str, Any]] = []
+    preview_issues: list[dict[str, Any]] = []
     # Selected source row numbers for "Selected land rows" denominators,
     # keyed by case-folded khewat. Held in the current import only; saved rows
     # keep their own share-calculation snapshot.
@@ -285,8 +364,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     )
     land_file_text = ft.Text("", size=11, color="#64748B")
     owner_file_text = ft.Text("", size=11, color="#64748B")
-    land_mapping_row = ft.Row(wrap=True, spacing=10)
-    owner_mapping_row = ft.Row(wrap=True, spacing=10)
+    # Columns (not wrap Rows) so the responsive mapping grid inside them has
+    # a bounded width to lay out against.
+    land_mapping_row = ft.Column(spacing=10)
+    owner_mapping_row = ft.Column(spacing=10)
     land_load_status = ft.Text("", size=11, color="#64748B", selectable=True)
     owner_load_status = ft.Text("", size=11, color="#64748B", selectable=True)
     # v0.2.34 (NAQ-1): one switch controls both datasets. The grid uses plain
@@ -295,7 +376,6 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     mapping_mode = ft.Dropdown(
         label="Column mapping method",
         value="dropdown",
-        width=260,
         options=[
             ft.dropdown.Option("dropdown", "Dropdown columns"),
             ft.dropdown.Option("grid", "Grid columns"),
@@ -367,6 +447,42 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             return None
         chosen = chosen_files[0]
         return chosen.bytes, chosen.name
+
+    async def _save_export_payload(
+        payload: bytes, filename: str, *, kind: str = "PDF",
+    ) -> str | None:
+        """Save a generated Naqsha export through the default folder or picker."""
+        default_location = ""
+        try:
+            default_location = get_default_file_location()
+        except Exception:
+            default_location = ""
+        choice = await ask_location_choice(
+            page, action=f"save Naqsha {kind}",
+            default_location=default_location,
+        )
+        if choice is None:
+            return None
+        if choice == "default":
+            return write_export_to_folder(
+                default_location, filename, payload,
+            )
+        extension = Path(filename).suffix.lstrip(".").lower() or "pdf"
+        destination = await file_picker.save_file(
+            dialog_title=f"Save Naqsha {kind}",
+            file_name=filename,
+            allowed_extensions=[extension],
+            src_bytes=payload,
+        )
+        if destination:
+            path = Path(destination)
+            if not path.is_file() or path.stat().st_size != len(payload):
+                path.write_bytes(payload)
+        return destination
+
+    async def _save_pdf_payload(payload: bytes, filename: str) -> str | None:
+        """Save a generated Naqsha PDF (kept for existing call sites)."""
+        return await _save_export_payload(payload, filename, kind="PDF")
 
     def _apply_dataset(dataset: str, headers: list[Any], rows: list[list[Any]],
                        *, filename: str = "", sheet_name: str = "",
@@ -617,7 +733,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     key=str(index), text=f"{index + 1}. {header}"[:60],
                 ))
             dropdown = ft.Dropdown(
-                label=labels[field], width=280, options=options,
+                label=labels[field], options=options,
+                col={"xs": 12, "sm": 6, "md": 4},
                 value=str(state["mapping"].get(field))
                 if state["mapping"].get(field) is not None else "-1",
             )
@@ -641,7 +758,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             controls.append(dropdown)
         name = "Land Details" if dataset == "land" else "Owner Details"
         return ft.Column([
-            ft.Row(controls, wrap=True, spacing=10),
+            ft.ResponsiveRow(controls, run_spacing=10),
             ft.OutlinedButton(
                 f"Fill missing values / correct rows — {name}",
                 on_click=lambda _: _open_grid_mapping_dialog(dataset),
@@ -1240,6 +1357,30 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ],
         )
 
+    def _record_custom_table_values(
+        dataset: str, rows: list[dict[str, Any]],
+    ) -> tuple[list[str], list[list[str]]]:
+        """Keep saved custom values even when their definition was removed."""
+        definitions = custom_fields[dataset]
+        keys = [str(item["key"]) for item in definitions if item.get("key")]
+        labels = {
+            str(item["key"]): str(item.get("label") or item["key"])
+            for item in definitions if item.get("key")
+        }
+        for row in rows:
+            for key in (row.get("custom_values") or {}):
+                key_text = str(key)
+                if key_text and key_text not in keys:
+                    keys.append(key_text)
+        return (
+            [labels.get(key, key) for key in keys],
+            [
+                [str((row.get("custom_values") or {}).get(key, ""))
+                 for key in keys]
+                for row in rows
+            ],
+        )
+
     def load_land_data(_=None):
         try:
             _load_dataset("land", land_paste.value or "")
@@ -1366,10 +1507,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     # Preview: per-khewat totals, checkage, corrected shares
     # ------------------------------------------------------------------
     unmatched_khewat_field = ft.TextField(
-        label="Unmatched owners belong to Khewat No. (optional)", width=280,
+        label="Unmatched owners belong to Khewat No. (optional)",
     )
     blank_khewat_field = ft.TextField(
-        label="Khewat No. for blank rows (both datasets)", width=280,
+        label="Khewat No. for blank rows (both datasets)",
         hint_text="Fills only blank Khewat cells; existing numbers are kept",
     )
 
@@ -1393,12 +1534,14 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     # "Apply & save rounding" still controls rounding separately.
     preview_defaults = get_naqsha_preview_defaults()
     show_totals_unit = bool(preview_defaults["show_totals_unit"])
+    page_direction = preview_defaults["direction"]
+    page_rtl = page_direction == "rtl"
+    header_templates = get_naqsha_header_templates()
 
     def _unit_dropdown(label: str, value: str = "marla") -> ft.Dropdown:
         return ft.Dropdown(
             label=label,
             value=value,
-            width=190,
             options=[
                 ft.dropdown.Option(key, AREA_UNIT_LABELS[key])
                 for key in AREA_UNITS
@@ -1414,7 +1557,6 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     numerator_source_dropdown = ft.Dropdown(
         label="Share numerator",
         value=preview_defaults["numerator_source"],
-        width=210,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in NUMERATOR_SOURCE_LABELS.items()
@@ -1423,18 +1565,17 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     denominator_source_dropdown = ft.Dropdown(
         label="Share denominator",
         value=preview_defaults["denominator_source"],
-        width=230,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in DENOMINATOR_SOURCE_LABELS.items()
         ],
     )
     manual_numerator_field = ft.TextField(
-        label="Manual numerator (selected unit)", width=220,
+        label="Manual numerator (selected unit)",
         hint_text="e.g. 100 or 10k5m",
     )
     manual_denominator_field = ft.TextField(
-        label="Manual denominator (selected unit)", width=220,
+        label="Manual denominator (selected unit)",
         hint_text="e.g. 501 or 25-0-0",
     )
     apply_share_options_button = ft.OutlinedButton("Apply share options")
@@ -1452,7 +1593,6 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     rounding_scope_dropdown = ft.Dropdown(
         label="Rounding scope",
         value=saved_rounding["scope"],
-        width=360,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in ROUNDING_SCOPE_LABELS.items()
@@ -1461,7 +1601,6 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     rounding_precision_dropdown = ft.Dropdown(
         label="Rounding precision",
         value=saved_rounding["precision_mode"],
-        width=310,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in PRECISION_MODE_LABELS.items()
@@ -1470,7 +1609,6 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     rounding_method_dropdown = ft.Dropdown(
         label="Rounding method",
         value=saved_rounding["method"],
-        width=210,
         options=[
             ft.dropdown.Option(key, text)
             for key, text in ROUNDING_METHOD_LABELS.items()
@@ -1479,7 +1617,6 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     rounding_decimals_dropdown = ft.Dropdown(
         label="Decimal places",
         value=str(saved_rounding["decimals"]),
-        width=140,
         options=[
             ft.dropdown.Option(str(value), str(value))
             for value in range(0, 7)
@@ -1495,7 +1632,6 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         method_control = ft.Dropdown(
             label=f"{column_label} method",
             value=column_settings["method"],
-            width=210,
             options=[
                 ft.dropdown.Option(key, text)
                 for key, text in ROUNDING_METHOD_LABELS.items()
@@ -1504,7 +1640,6 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         decimals_control = ft.Dropdown(
             label=f"{column_label} decimals",
             value=str(column_settings["decimals"]),
-            width=160,
             options=[
                 ft.dropdown.Option(str(value), str(value))
                 for value in range(0, 7)
@@ -1513,12 +1648,16 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         rounding_column_controls[column] = {
             "method": method_control, "decimals": decimals_control,
         }
-        rounding_column_rows.append(ft.Row(
+        rounding_column_rows.append(ft.ResponsiveRow(
             [
-                ft.Text(column_label, size=11, width=150),
-                method_control, decimals_control,
+                ft.Container(ft.Text(column_label, size=11),
+                             col={"xs": 12, "sm": 4, "md": 4}),
+                ft.Container(method_control,
+                             col={"xs": 12, "sm": 4, "md": 4}),
+                ft.Container(decimals_control,
+                             col={"xs": 12, "sm": 4, "md": 4}),
             ],
-            wrap=True, spacing=8,
+            run_spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ))
     rounding_column_container = ft.Column(
@@ -1529,7 +1668,15 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     rounding_warning = ft.Text("", size=11, color="#B91C1C", selectable=True)
     rounding_save_warning = ""
     rounding_precision_state = {"last": saved_rounding["precision_mode"]}
-    preview_column = ft.Column(spacing=10)
+    preview_column = ft.Column(spacing=10, rtl=page_rtl)
+    layout_dropdown = ft.Dropdown(
+        label="Naqsha layout",
+        value=DEFAULT_NAQSHA_LAYOUT,
+        options=[
+            ft.dropdown.Option(key, label)
+            for key, label in NAQSHA_LAYOUTS.items()
+        ],
+    )
 
     def _rounding_decimals(control: ft.Dropdown) -> int:
         try:
@@ -1720,7 +1867,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         )
 
     def build_preview(_=None):
-        nonlocal preview_groups
+        nonlocal preview_groups, preview_issues
         refresh_share_option_visibility()
         refresh_rounding_visibility()
         rounding_options = _current_rounding_options()
@@ -1733,19 +1880,21 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         # Clear the previous preview first: a failed re-build must never leave
         # an old table that looks like the result of the latest mapping.
         preview_groups = []
+        preview_issues = []
         preview_column.controls = [
             ft.Text("Building preview…", size=12, color="#64748B")
         ]
         save_section.visible = False
         if not datasets["land"]:
             status.value = "Load the Land Details (Dataset A) first."
-            preview_column.controls = [_render_issues(number_preview_issues([{
+            preview_issues = number_preview_issues([{
                 "number": "NAQ-001",
                 "severity": "error",
                 "message": "Land Details have not been loaded.",
                 "fix": "Paste or load Dataset A, confirm its sheet, then "
                        "build the preview again.",
-            }]))]
+            }])
+            preview_column.controls = [_render_issues(preview_issues)]
             page.update()
             return
         correction_warnings: list[str] = []
@@ -1796,28 +1945,28 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             )
         except NaqshaError as exc:
             status.value = str(exc)
-            preview_column.controls = [_render_issues(number_preview_issues([{
+            preview_issues = number_preview_issues([{
                 "number": "NAQ-900",
                 "severity": "error", "message": str(exc),
                 "fix": "Check the mapping and any filled values, then build "
                        "the preview again.",
-            }]))]
+            }])
+            preview_column.controls = [_render_issues(preview_issues)]
             page.update()
             return
         except Exception as exc:
             status.value = f"Preview failed: {exc}"
-            preview_column.controls = [_render_issues(number_preview_issues([{
+            preview_issues = number_preview_issues([{
                 "number": "NAQ-901",
                 "severity": "error", "message": f"Preview failed: {exc}",
                 "fix": "Check the loaded data and mapping, then build the "
                        "preview again.",
-            }]))]
+            }])
+            preview_column.controls = [_render_issues(preview_issues)]
             page.update()
             return
-        preview_column.controls = [
-            _render_issues(issues),
-            *[_render_group(group, issues) for group in preview_groups],
-        ]
+        preview_issues = issues
+        render_preview()
         save_section.visible = True
         status.value = (
             f"Preview ready: {len(preview_groups)} khewat(s), "
@@ -1935,6 +2084,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             selected_indices=selected_indices,
             on_selection=toggle_land_row,
             total_row=land_total_row,
+            rtl=page_rtl,
         )
         owner_custom_headers, owner_custom_cells = _custom_table_values(
             "owner", group["owner_rows"]
@@ -1965,9 +2115,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
              + cells + [_row_status(row, "owner", issues)]
              for row, cells in zip(group["owner_rows"], owner_custom_cells)],
             total_row=owner_total_row,
+            rtl=page_rtl,
         ) if group["owner_rows"] else ft.Text(
             "No owner rows were loaded for this khewat.", size=12,
-            color="#64748B",
+            color="#64748B", rtl=page_rtl,
         )
         return ft.Container(
             ft.Column([
@@ -2016,18 +2167,292 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             bgcolor="#F8FAFC",
             border=ft.Border.all(1, "#E2E8F0"),
             border_radius=8,
+            rtl=page_rtl,
         )
+
+    # ------------------------------------------------------------------
+    # NAQ-2 layout selection and PDF/print output
+    # ------------------------------------------------------------------
+    def _preview_location() -> dict[str, Any]:
+        return {
+            "province": province_field.value,
+            "district": district_field.value,
+            "tehsil": tehsil_field.value,
+            "qanoongoi": qanoongoi_field.value,
+            "mauza": mauza_field.value,
+        }
+
+    def _document_for_preview() -> dict[str, Any]:
+        return build_naqsha_layout_document(
+            preview_groups,
+            location=_preview_location(),
+            source_note=source_note_field.value or "",
+            totals_unit=totals_unit_dropdown.value or "marla",
+            show_totals_unit=show_totals_unit,
+            rounding=_current_rounding_options(),
+            custom_fields=custom_fields,
+            layout=layout_dropdown.value or DEFAULT_NAQSHA_LAYOUT,
+            direction=page_direction,
+            header_templates=header_templates,
+        )
+
+    def _document_for_record(
+        record: dict[str, Any], layout: str,
+    ) -> dict[str, Any]:
+        return build_naqsha_layout_document(
+            [summarize_naqsha_record(record)],
+            location=record,
+            source_note=record.get("source_note") or "",
+            totals_unit=preview_defaults["totals_unit"],
+            show_totals_unit=bool(preview_defaults["show_totals_unit"]),
+            rounding=record.get("rounding") or None,
+            custom_fields={
+                "land": get_custom_fields("land"),
+                "owner": get_custom_fields("owner"),
+            },
+            layout=layout,
+            direction=page_direction,
+            header_templates=header_templates,
+        )
+
+    def _render_sheet_group(
+        group: dict[str, Any], *, direction: str | None = None,
+    ) -> ft.Control:
+        rtl = (direction or page_direction) == "rtl"
+        land_headers = list(group.get("land_headers") or [])
+        land_total_row = [""] * len(land_headers)
+        if land_total_row:
+            land_total_row[0] = "TOTAL"
+        if "Area" in land_headers:
+            land_total_row[land_headers.index("Area")] = (
+                group.get("land_total_text") or ""
+            )
+        land_table = _data_table(
+            land_headers,
+            list(group.get("land_rows") or []),
+            total_row=land_total_row,
+            header_rows=group.get("land_header_rows") or None,
+            rtl=rtl,
+        )
+
+        owner_headers = list(group.get("owner_headers") or [])
+        owner_rows = list(group.get("owner_rows") or [])
+        if owner_rows:
+            owner_total_row = [""] * len(owner_headers)
+            if owner_total_row:
+                owner_total_row[0] = "TOTAL"
+            if "Raqba" in owner_headers:
+                owner_total_row[owner_headers.index("Raqba")] = (
+                    group.get("owner_total_text") or ""
+                )
+            owner_table: ft.Control = _data_table(
+                owner_headers, owner_rows, total_row=owner_total_row,
+                header_rows=group.get("owner_header_rows") or None,
+                rtl=rtl,
+            )
+        else:
+            owner_table = ft.Text(
+                "No owner rows were loaded for this khewat.", size=12,
+                color="#64748B", rtl=rtl,
+            )
+        checkage_color = {
+            "valid": "#166534", "mismatch": "#B91C1C",
+        }.get(group.get("checkage_status"), "#B45309")
+        return ft.Container(
+            ft.Column([
+                ft.Text(
+                    f"Khewat {group.get('khewat_no') or '—'}",
+                    size=13, weight=ft.FontWeight.BOLD, color="#1E293B",
+                    rtl=rtl,
+                ),
+                ft.Text(
+                    f"Land rows: {len(group.get('land_rows') or [])} · "
+                    f"Total land area: {group.get('land_total_text') or '—'} · "
+                    f"Owners: {len(owner_rows)} · Total owner area: "
+                    f"{group.get('owner_total_text') or '—'}",
+                    size=11, color="#64748B", rtl=rtl,
+                ),
+                ft.Text(
+                    f"Checkage: {group.get('checkage_text') or '—'}",
+                    size=12, weight=ft.FontWeight.BOLD,
+                    color=checkage_color, rtl=rtl,
+                ),
+                *([
+                    ft.Column(
+                        [ft.Text(problem, size=11, color="#B91C1C", rtl=rtl)
+                         for problem in group.get("problems") or []],
+                        spacing=2,
+                    )
+                ] if group.get("problems") else []),
+                *([
+                    ft.Column(
+                        [ft.Text(warning, size=11, color="#B45309", rtl=rtl)
+                         for warning in (
+                             list(group.get("land_header_warnings") or [])
+                             + list(group.get("owner_header_warnings") or [])
+                         )],
+                        spacing=2,
+                    )
+                ] if (
+                    group.get("land_header_warnings")
+                    or group.get("owner_header_warnings")
+                ) else []),
+                ft.Text("Land Details (Dataset A)", size=12,
+                        weight=ft.FontWeight.BOLD, color="#1E293B", rtl=rtl),
+                land_table,
+                ft.Divider(height=18, color="#CBD5E1", thickness=1),
+                ft.Text("Owner Details (Dataset B)", size=12,
+                        weight=ft.FontWeight.BOLD, color="#1E293B", rtl=rtl),
+                owner_table,
+            ], spacing=6, rtl=rtl),
+            padding=10,
+            bgcolor="#FFFFFF",
+            border=ft.Border.all(1, "#E2E8F0"),
+            border_radius=8,
+            rtl=rtl,
+        )
+
+    def render_preview() -> None:
+        if not preview_groups:
+            return
+        if normalize_naqsha_layout(layout_dropdown.value) == "sheet":
+            document = _document_for_preview()
+            direction = document.get("direction") or page_direction
+            sheet_rtl = direction == "rtl"
+            header: list[ft.Control] = []
+            if document.get("location_text"):
+                header.append(ft.Text(
+                    document["location_text"], size=12,
+                    weight=ft.FontWeight.BOLD, color="#334155",
+                    rtl=sheet_rtl,
+                ))
+            if document.get("source_note"):
+                header.append(ft.Text(
+                    f"Source: {document['source_note']}",
+                    size=11, color="#64748B", rtl=sheet_rtl,
+                ))
+            preview_column.controls = [
+                _render_issues(preview_issues),
+                *header,
+                ft.Text(
+                    "Naqsha sheet — values are shown exactly as imported. "
+                    "This is an application layout, not an official Alif form.",
+                    size=11, color="#64748B", rtl=sheet_rtl,
+                ),
+                *[
+                    _render_sheet_group(group, direction=direction)
+                    for group in document.get("groups") or []
+                ],
+            ]
+        else:
+            preview_column.controls = [
+                _render_issues(preview_issues),
+                *[
+                    _render_group(group, preview_issues)
+                    for group in preview_groups
+                ],
+            ]
+
+    def _layout_changed(_=None) -> None:
+        render_preview()
+        page.update()
+
+    layout_dropdown.on_change = _layout_changed
+
+    async def save_preview_pdf(_=None) -> None:
+        if not preview_groups:
+            status.value = "Build the preview before saving a Naqsha PDF."
+            page.update()
+            return
+        try:
+            document = _document_for_preview()
+            payload = await asyncio.to_thread(build_naqsha_pdf, document)
+            filename = naqsha_pdf_filename(document)
+            destination = await _save_pdf_payload(payload, filename)
+        except Exception as exc:
+            status.value = f"Could not create the Naqsha PDF: {exc}"
+            page.update()
+            return
+        status.value = (
+            f"Naqsha PDF saved to {destination}."
+            if destination else "Naqsha PDF save cancelled."
+        )
+        page.update()
+
+    async def print_preview_pdf(_=None) -> None:
+        if not preview_groups:
+            status.value = "Build the preview before printing Naqsha data."
+            page.update()
+            return
+        try:
+            document = _document_for_preview()
+            payload = await asyncio.to_thread(build_naqsha_pdf, document)
+            await asyncio.to_thread(
+                print_naqsha_pdf, payload, "naqsha_preview",
+            )
+        except Exception as exc:
+            status.value = f"Could not print the Naqsha PDF: {exc}"
+            page.update()
+            return
+        status.value = "Naqsha PDF sent to the Windows default printer."
+        page.update()
+
+    async def save_preview_excel(_=None) -> None:
+        if not preview_groups:
+            status.value = "Build the preview before saving a Naqsha Excel file."
+            page.update()
+            return
+        try:
+            location = _preview_location()
+            sources = {
+                dataset: {
+                    "file": datasets[dataset].get("file") or "",
+                    "sheet": datasets[dataset].get("sheet") or "",
+                }
+                for dataset in ("land", "owner")
+            }
+            payload = await asyncio.to_thread(
+                build_naqsha_preview_excel,
+                preview_groups,
+                location=location,
+                source_note=source_note_field.value or "",
+                custom_fields=custom_fields,
+                issues=preview_issues,
+                totals_unit=totals_unit_dropdown.value or "marla",
+                show_totals_unit=show_totals_unit,
+                rounding=_current_rounding_options(),
+                sources=sources,
+            )
+            khewat_no = (
+                str(preview_groups[0].get("khewat_no") or "")
+                if len(preview_groups) == 1 else ""
+            )
+            filename = naqsha_excel_filename(
+                location, khewat_no=khewat_no,
+            )
+            destination = await _save_export_payload(
+                payload, filename, kind="Excel",
+            )
+        except Exception as exc:
+            status.value = f"Could not create the Naqsha Excel file: {exc}"
+            page.update()
+            return
+        status.value = (
+            f"Naqsha Excel saved to {destination}."
+            if destination else "Naqsha Excel save cancelled."
+        )
+        page.update()
 
     # ------------------------------------------------------------------
     # Save under the hierarchy
     # ------------------------------------------------------------------
-    province_field = ft.TextField(label="Province (optional)", width=190)
-    district_field = ft.TextField(label="District", width=190)
-    tehsil_field = ft.TextField(label="Tehsil", width=190)
-    qanoongoi_field = ft.TextField(label="Qanoongoi", width=190)
-    mauza_field = ft.TextField(label="Mauza", width=190)
+    province_field = ft.TextField(label="Province (optional)")
+    district_field = ft.TextField(label="District")
+    tehsil_field = ft.TextField(label="Tehsil")
+    qanoongoi_field = ft.TextField(label="Qanoongoi")
+    mauza_field = ft.TextField(label="Mauza")
     source_note_field = ft.TextField(
-        label="Source note (optional)", width=280,
+        label="Source note (optional)",
         hint_text="e.g. Punjab Zameen portal, 15-11-2026",
     )
 
@@ -2087,12 +2512,13 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     # ------------------------------------------------------------------
     # Saved records: search, view, delete
     # ------------------------------------------------------------------
-    search_khewat = ft.TextField(label="Khewat No.", width=140)
-    search_mauza = ft.TextField(label="Mauza", width=160)
-    search_district = ft.TextField(label="District", width=150)
-    search_tehsil = ft.TextField(label="Tehsil", width=150)
-    search_qanoongoi = ft.TextField(label="Qanoongoi", width=150)
+    search_khewat = ft.TextField(label="Khewat No.")
+    search_mauza = ft.TextField(label="Mauza")
+    search_district = ft.TextField(label="District")
+    search_tehsil = ft.TextField(label="Tehsil")
+    search_qanoongoi = ft.TextField(label="Qanoongoi")
     saved_table = ft.Column(spacing=8)
+    saved_records_state: dict[str, list[dict[str, Any]]] = {"records": []}
 
     def clear_saved_search(_=None):
         for field in (search_khewat, search_mauza, search_district,
@@ -2115,6 +2541,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 status.value = f"Could not load the saved khewats: {exc}"
                 page.update()
                 return
+            saved_records_state["records"] = list(records)
             saved_table.controls = [
                 _render_saved_record(record) for record in records
             ] or [ft.Text(
@@ -2138,6 +2565,18 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         size=13, weight=ft.FontWeight.BOLD, color="#1E293B",
                         expand=True,
                     ),
+                    ft.TextButton(
+                        "Alif",
+                        on_click=lambda _, r=record: alif_record(r),
+                    ),
+                    ft.TextButton(
+                        "Reuse",
+                        on_click=lambda _, r=record: reuse_record(r),
+                    ),
+                    ft.TextButton(
+                        "History",
+                        on_click=lambda _, r=record: show_history(r),
+                    ),
                     ft.TextButton("View",
                                   on_click=lambda _, r=record: view_record(r)),
                     ft.TextButton(
@@ -2160,15 +2599,505 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             border_radius=8,
         )
 
-    def view_record(record: dict[str, Any]):
-        summary = summarize_naqsha_record(record)
-        checkage_color = {
-            "valid": "#166534", "mismatch": "#B91C1C",
-        }.get(summary["checkage_status"], "#B45309")
+    def _apply_saved_rounding(rounding: dict[str, Any] | None) -> None:
+        """Apply a saved khewat's rounding snapshot to the rounding controls."""
+        if not rounding:
+            return
+        try:
+            options = normalize_rounding_options(rounding)
+        except Exception:
+            return
+        rounding_scope_dropdown.value = options["scope"]
+        rounding_precision_dropdown.value = options["precision_mode"]
+        rounding_method_dropdown.value = options["method"]
+        rounding_decimals_dropdown.value = str(options["decimals"])
+        for column, controls in rounding_column_controls.items():
+            settings = options["columns"].get(column) or {
+                "method": options["method"],
+                "decimals": options["decimals"],
+            }
+            controls["method"].value = settings["method"]
+            controls["decimals"].value = str(settings["decimals"])
+        rounding_precision_state["last"] = options["precision_mode"]
+        refresh_rounding_visibility()
+
+    def reuse_record(record: dict[str, Any]) -> None:
+        """Load a saved khewat into the preview/save workflow (NAQ-5)."""
+        nonlocal preview_groups, preview_issues
+        try:
+            fresh = get_naqsha_record(record["id"]) or record
+        except Exception as exc:
+            status.value = f"Could not reuse the saved khewat: {exc}"
+            page.update()
+            return
+        for field, control in (
+            ("province", province_field), ("district", district_field),
+            ("tehsil", tehsil_field), ("qanoongoi", qanoongoi_field),
+            ("mauza", mauza_field),
+        ):
+            control.value = str(fresh.get(field) or "")
+        source_note_field.value = str(fresh.get("source_note") or "")
+        _apply_saved_rounding(fresh.get("rounding") or {})
+        preview_groups = [summarize_naqsha_record(fresh)]
+        preview_issues = []
+        selected_land_rows.clear()
+        layout_dropdown.value = DEFAULT_NAQSHA_LAYOUT
+        render_preview()
+        save_section.visible = True
+        status.value = (
+            f"Khewat {fresh.get('khewat_no') or '—'} in "
+            f"{fresh.get('mauza') or '—'} loaded into the preview. The saved "
+            "record is unchanged until you click 'Save khewat records'."
+        )
+        status.color = "#166534"
+        page.update()
+
+    def show_history(record: dict[str, Any] | None = None) -> None:
+        """Show the read-only save/delete audit trail (NAQ-5)."""
+        title = (
+            f"History — Khewat {record['khewat_no']} · {record['mauza']}"
+            if record else "Naqsha saved-khewat history"
+        )
+        body = ft.Column(
+            [ft.Text("Loading history…", size=12, color="#64748B")],
+            spacing=6, scroll=ft.ScrollMode.AUTO,
+        )
+
+        def render(entries: list[dict[str, Any]]) -> None:
+            if not entries:
+                body.controls = [ft.Text(
+                    "No history entries were recorded for this selection.",
+                    size=12, color="#64748B",
+                )]
+                return
+            controls: list[ft.Control] = [ft.Text(
+                "Read-only audit trail. Restoring an old snapshot is not "
+                "performed automatically.",
+                size=11, color="#64748B",
+            )]
+            labels = {
+                "created": "Saved", "updated": "Re-saved",
+                "deleted": "Deleted",
+            }
+            for entry in entries:
+                timestamp = str(entry.get("created_at") or "").replace(
+                    "T", " ", 1,
+                )[:19]
+                action = labels.get(
+                    str(entry.get("action")), str(entry.get("action") or "—"),
+                )
+                location = " · ".join(
+                    part for part in (
+                        str(entry.get("district") or ""),
+                        str(entry.get("tehsil") or ""),
+                        str(entry.get("qanoongoi") or ""),
+                        str(entry.get("mauza") or ""),
+                    ) if part
+                )
+                controls.append(ft.Container(
+                    ft.Column([
+                        ft.Text(
+                            f"{action} · Khewat "
+                            f"{entry.get('khewat_no') or '—'} · "
+                            f"{timestamp or 'time not recorded'}",
+                            size=12, weight=ft.FontWeight.BOLD,
+                            color="#1E293B",
+                        ),
+                        ft.Text(
+                            f"{location or 'Location not recorded'} · "
+                            f"Land rows: {entry.get('land_rows', 0)} · "
+                            f"Owners: {entry.get('owner_rows', 0)}",
+                            size=11, color="#64748B",
+                        ),
+                    ], spacing=2),
+                    padding=8, bgcolor="#FFFFFF",
+                    border=ft.Border.all(1, "#E2E8F0"), border_radius=6,
+                ))
+            body.controls = controls
+
+        async def load() -> None:
+            try:
+                entries = await asyncio.to_thread(
+                    list_naqsha_record_history, record["id"],
+                ) if record else await asyncio.to_thread(list_naqsha_history)
+            except Exception as exc:
+                body.controls = [ft.Text(
+                    f"Could not load the history: {exc}",
+                    size=12, color="#B91C1C",
+                )]
+                page.update()
+                return
+            render(entries)
+            page.update()
+
         page.show_dialog(ft.AlertDialog(
             modal=True,
+            title=ft.Text(title),
+            content=ft.Container(body, width=620, height=420),
+            actions=[ft.TextButton(
+                "Close", on_click=lambda _: page.pop_dialog(),
+            )],
+        ))
+        if hasattr(page, "run_task"):
+            page.run_task(load)
+
+    async def export_saved_excel(_=None) -> None:
+        """Export the current saved-khewat search result to .xlsx (NAQ-4)."""
+        records = list(saved_records_state["records"])
+        if not records:
+            status.value = (
+                "No saved khewats to export. Search or save a khewat first."
+            )
+            page.update()
+            return
+        location = (
+            records[0] if len(records) == 1 else {
+                "district": search_district.value or "",
+                "tehsil": search_tehsil.value or "",
+                "qanoongoi": search_qanoongoi.value or "",
+                "mauza": search_mauza.value or "",
+            }
+        )
+        khewat_no = (
+            str(records[0].get("khewat_no") or "")
+            if len(records) == 1 else ""
+        )
+        try:
+            payload = await asyncio.to_thread(
+                build_naqsha_records_excel,
+                records,
+                custom_fields=custom_fields,
+            )
+            filename = naqsha_excel_filename(
+                location, khewat_no=khewat_no, prefix="naqsha_saved",
+            )
+            destination = await _save_export_payload(
+                payload, filename, kind="Excel",
+            )
+        except Exception as exc:
+            status.value = f"Could not export the saved khewats: {exc}"
+            page.update()
+            return
+        status.value = (
+            f"Saved-khewat Excel exported to {destination}."
+            if destination else "Saved-khewat Excel export cancelled."
+        )
+        page.update()
+
+    def alif_record(record: dict[str, Any]):
+        """View or create the frozen Alif snapshot for one saved khewat."""
+        dialog_body = ft.Column(spacing=8)
+        dialog_status = ft.Text("", size=11, color="#475569", selectable=True)
+        snapshot_state: dict[str, Any] = {"value": None}
+
+        def render_snapshot() -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_body.controls = [
+                    ft.Text(
+                        "No saved Alif document exists for this khewat yet.",
+                        size=12, color="#64748B", rtl=page_rtl,
+                    ),
+                    ft.Text(
+                        "Create it from the saved khewat to freeze the current "
+                        "location, land rows, owner rows, custom values, and "
+                        "rounding. Later khewat edits do not change it until "
+                        "you refresh it here.",
+                        size=11, color="#64748B", rtl=page_rtl,
+                    ),
+                ]
+                return
+            document = snapshot.get("document") or {}
+            direction = document.get("direction") or page_direction
+            rtl = normalize_naqsha_direction(direction) == "rtl"
+            controls: list[ft.Control] = []
+            if document.get("location_text"):
+                controls.append(ft.Text(
+                    document["location_text"], size=12,
+                    weight=ft.FontWeight.BOLD, color="#334155", rtl=rtl,
+                ))
+            if document.get("source_note"):
+                controls.append(ft.Text(
+                    f"Source: {document['source_note']}", size=11,
+                    color="#64748B", rtl=rtl,
+                ))
+            if document.get("disclaimer"):
+                controls.append(ft.Text(
+                    document["disclaimer"], size=11, color="#64748B",
+                    rtl=rtl,
+                ))
+            controls.extend(
+                _render_sheet_group(group, direction=direction)
+                for group in document.get("groups") or []
+            )
+            controls.append(ft.Text(
+                "Snapshot saved: "
+                + (snapshot.get("updated_at")
+                   or snapshot.get("created_at") or "—"),
+                size=10, color="#94A3B8", rtl=rtl,
+            ))
+            dialog_body.controls = controls
+
+        def load_snapshot() -> None:
+            try:
+                snapshot_state["value"] = get_alif_document(record["id"])
+            except Exception as exc:
+                snapshot_state["value"] = None
+                dialog_status.value = (
+                    f"Could not load the Alif document: {exc}"
+                )
+            render_snapshot()
+
+        async def save_snapshot(_=None) -> None:
+            existed = snapshot_state["value"] is not None
+            try:
+                snapshot = await asyncio.to_thread(
+                    create_or_refresh_alif_document, record["id"],
+                )
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not create the Alif document: {exc}"
+                )
+                page.update()
+                return
+            snapshot_state["value"] = snapshot
+            render_snapshot()
+            dialog_status.value = (
+                "Alif document refreshed from the current saved khewat."
+                if existed else
+                "Alif document created from the current saved khewat."
+            )
+            page.update()
+
+        async def save_alif_pdf(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = (
+                    "Create the Alif document first, then save its PDF."
+                )
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+            try:
+                payload = await asyncio.to_thread(build_alif_pdf, document)
+                destination = await _save_pdf_payload(
+                    payload, alif_pdf_filename(document),
+                )
+            except Exception as exc:
+                dialog_status.value = f"Could not create the Alif PDF: {exc}"
+                page.update()
+                return
+            dialog_status.value = (
+                f"Alif PDF saved to {destination}."
+                if destination else "Alif PDF save cancelled."
+            )
+            page.update()
+
+        async def print_alif_document(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = (
+                    "Create the Alif document first, then print it."
+                )
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+            try:
+                payload = await asyncio.to_thread(build_alif_pdf, document)
+                await asyncio.to_thread(
+                    print_alif_pdf, payload, "naqsha_alif",
+                )
+            except Exception as exc:
+                dialog_status.value = f"Could not print the Alif PDF: {exc}"
+                page.update()
+                return
+            dialog_status.value = (
+                "Alif PDF sent to the Windows default printer."
+            )
+            page.update()
+
+        load_snapshot()
+        snapshot = snapshot_state["value"] or {}
+        alif_direction = normalize_naqsha_direction(
+            (snapshot.get("document") or {}).get("direction") or page_direction
+        )
+        alif_rtl = alif_direction == "rtl"
+        dialog_body.rtl = alif_rtl
+        dialog_status.rtl = alif_rtl
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            rtl=alif_rtl,
+            title=ft.Text(
+                f"Naqsha Alif — Khewat {record['khewat_no']} · "
+                f"{record['mauza']}",
+                rtl=alif_rtl,
+            ),
+            content=ft.Column([
+                ft.Text(
+                    f"{record['district']} · {record['tehsil']} · "
+                    f"{record['qanoongoi']}"
+                    + (f" · {record['province']}"
+                       if record["province"] else ""),
+                    size=11, color="#64748B", rtl=alif_rtl,
+                ),
+                dialog_body,
+                dialog_status,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO, rtl=alif_rtl),
+            actions=[
+                ft.TextButton("Close",
+                              on_click=lambda _: page.pop_dialog()),
+                ft.TextButton(
+                    "Create / refresh from khewat",
+                    on_click=save_snapshot,
+                ),
+                ft.TextButton("Save Alif PDF…", on_click=save_alif_pdf),
+                ft.TextButton("Print Alif", on_click=print_alif_document),
+            ],
+        ))
+
+    def view_record(record: dict[str, Any]):
+        summary = summarize_naqsha_record(record)
+        dialog_layout = ft.Dropdown(
+            label="Naqsha layout",
+            value=DEFAULT_NAQSHA_LAYOUT,
+            width=250,
+            options=[
+                ft.dropdown.Option(key, label)
+                for key, label in NAQSHA_LAYOUTS.items()
+            ],
+        )
+        dialog_body = ft.Column(spacing=8)
+        dialog_status = ft.Text("", size=11, color="#475569", selectable=True)
+
+        def render_dialog_body() -> None:
+            layout = normalize_naqsha_layout(dialog_layout.value)
+            if layout == "sheet":
+                document = _document_for_record(record, layout)
+                direction = document.get("direction") or page_direction
+                sheet_rtl = normalize_naqsha_direction(direction) == "rtl"
+                sheet_header: list[ft.Control] = []
+                if document.get("location_text"):
+                    sheet_header.append(ft.Text(
+                        document["location_text"], size=12,
+                        weight=ft.FontWeight.BOLD, color="#334155",
+                        rtl=sheet_rtl,
+                    ))
+                if document.get("source_note"):
+                    sheet_header.append(ft.Text(
+                        f"Source: {document['source_note']}",
+                        size=11, color="#64748B", rtl=sheet_rtl,
+                    ))
+                dialog_body.controls = [
+                    *sheet_header,
+                    ft.Text(
+                        document["disclaimer"], size=11, color="#64748B",
+                        rtl=sheet_rtl,
+                    ),
+                    *[
+                        _render_sheet_group(group, direction=direction)
+                        for group in document.get("groups") or []
+                    ],
+                ]
+                return
+            checkage_color = {
+                "valid": "#166534", "mismatch": "#B91C1C",
+            }.get(summary["checkage_status"], "#B45309")
+            dialog_body.controls = [
+                ft.Text(
+                    f"Total land area: {summary['land_total_text']} marla · "
+                    f"Total owner area: {summary['owner_total_text']} marla",
+                    size=12, rtl=page_rtl,
+                ),
+                ft.Text(
+                    f"Checkage: {summary['checkage_ratio'] or summary['checkage_status']}",
+                    size=12, weight=ft.FontWeight.BOLD, color=checkage_color,
+                    rtl=page_rtl,
+                ),
+                _data_table(
+                    ["Khewat", "Khatoni", "Square", "Killa", "Qism", "Area"]
+                    + _record_custom_table_values(
+                        "land", record["land_rows"]
+                    )[0],
+                    [[row["khewat_no"], row["khatoni_no"], row["square_no"],
+                      row["killa_no"], row["land_type"], row["area_text"]]
+                     + cells
+                     for row, cells in zip(
+                         record["land_rows"],
+                         _record_custom_table_values(
+                             "land", record["land_rows"]
+                         )[1],
+                     )],
+                    rtl=page_rtl,
+                ),
+                _data_table(
+                    ["Owner", "Relation", "Parent", "Qaum", "Hissa",
+                     "Raqba", "Corrected share"]
+                    + _record_custom_table_values(
+                        "owner", record["owner_rows"]
+                    )[0],
+                    [[row["owner_name_raw"] or row["owner_name"],
+                      row["relation"], row["parent_name"], row["caste"],
+                      row["share_text"], row["area_text"],
+                      row["share_text_corrected"] or "—"]
+                     + cells
+                     for row, cells in zip(
+                         record["owner_rows"],
+                         _record_custom_table_values(
+                             "owner", record["owner_rows"]
+                         )[1],
+                     )],
+                    rtl=page_rtl,
+                ),
+            ]
+
+        def change_dialog_layout(_=None) -> None:
+            render_dialog_body()
+            page.update()
+
+        dialog_layout.on_change = change_dialog_layout
+        render_dialog_body()
+
+        async def save_record_pdf(_=None) -> None:
+            try:
+                layout = normalize_naqsha_layout(dialog_layout.value)
+                document = _document_for_record(record, layout)
+                payload = await asyncio.to_thread(build_naqsha_pdf, document)
+                destination = await _save_pdf_payload(
+                    payload, naqsha_pdf_filename(document),
+                )
+            except Exception as exc:
+                dialog_status.value = f"Could not create the Naqsha PDF: {exc}"
+                page.update()
+                return
+            dialog_status.value = (
+                f"PDF saved to {destination}."
+                if destination else "PDF save cancelled."
+            )
+            page.update()
+
+        async def print_record_pdf(_=None) -> None:
+            try:
+                layout = normalize_naqsha_layout(dialog_layout.value)
+                document = _document_for_record(record, layout)
+                payload = await asyncio.to_thread(build_naqsha_pdf, document)
+                await asyncio.to_thread(
+                    print_naqsha_pdf, payload, "naqsha_saved",
+                )
+            except Exception as exc:
+                dialog_status.value = f"Could not print the Naqsha PDF: {exc}"
+                page.update()
+                return
+            dialog_status.value = "PDF sent to the Windows default printer."
+            page.update()
+
+        dialog_body.rtl = page_rtl
+        dialog_status.rtl = page_rtl
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            rtl=page_rtl,
             title=ft.Text(
                 f"Khewat {record['khewat_no']} — {record['mauza']}",
+                rtl=page_rtl,
             ),
             content=ft.Column([
                 ft.Text(
@@ -2177,45 +3106,18 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     + (f" · {record['province']}" if record["province"] else "")
                     + (f" · Source: {record['source_note']}"
                        if record["source_note"] else ""),
-                    size=11, color="#64748B",
+                    size=11, color="#64748B", rtl=page_rtl,
                 ),
-                ft.Text(
-                    f"Total land area: {summary['land_total_text']} marla · "
-                    f"Total owner area: {summary['owner_total_text']} marla",
-                    size=12,
-                ),
-                ft.Text(
-                    f"Checkage: {summary['checkage_ratio'] or summary['checkage_status']}",
-                    size=12, weight=ft.FontWeight.BOLD, color=checkage_color,
-                ),
-                _data_table(
-                    ["Khewat", "Khatoni", "Square", "Killa", "Qism", "Area"]
-                    + _custom_table_values("land", record["land_rows"])[0],
-                    [[row["khewat_no"], row["khatoni_no"], row["square_no"],
-                      row["killa_no"], row["land_type"], row["area_text"]]
-                     + cells
-                     for row, cells in zip(
-                         record["land_rows"],
-                         _custom_table_values("land", record["land_rows"])[1],
-                     )],
-                ),
-                _data_table(
-                    ["Owner", "Relation", "Parent", "Qaum", "Hissa",
-                     "Raqba", "Corrected share"]
-                    + _custom_table_values("owner", record["owner_rows"])[0],
-                    [[row["owner_name_raw"] or row["owner_name"],
-                      row["relation"], row["parent_name"], row["caste"],
-                      row["share_text"], row["area_text"],
-                      row["share_text_corrected"] or "—"]
-                     + cells
-                     for row, cells in zip(
-                         record["owner_rows"],
-                         _custom_table_values("owner", record["owner_rows"])[1],
-                     )],
-                ),
-            ], spacing=8, scroll=ft.ScrollMode.AUTO),
-            actions=[ft.TextButton("Close",
-                                   on_click=lambda _: page.pop_dialog())],
+                dialog_layout,
+                dialog_body,
+                dialog_status,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO, rtl=page_rtl),
+            actions=[
+                ft.TextButton("Close",
+                              on_click=lambda _: page.pop_dialog()),
+                ft.TextButton("Save PDF…", on_click=save_record_pdf),
+                ft.TextButton("Print PDF", on_click=print_record_pdf),
+            ],
         ))
 
     def confirm_delete_record(record: dict[str, Any]):
@@ -2250,10 +3152,12 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
 
     def clear_all_loaded_data(_=None) -> None:
         """Clear the current import only; saved khewats stay untouched."""
-        nonlocal preview_groups, show_totals_unit
+        nonlocal preview_groups, preview_issues, show_totals_unit
         for dataset in ("land", "owner"):
             datasets[dataset] = {}
         preview_groups = []
+        preview_issues = []
+        layout_dropdown.value = DEFAULT_NAQSHA_LAYOUT
         preview_column.controls = [ft.Text(
             "No preview yet. Load both datasets, map columns, then build "
             "the preview.",
@@ -2304,71 +3208,99 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             "columns are ignored.",
             size=12, color="#64748B",
         ),
-        ft.Row([
-            mapping_mode,
-            ft.OutlinedButton(
-                "Add / manage custom fields…",
-                on_click=lambda _: _open_custom_fields_dialog(),
+        ft.ResponsiveRow([
+            ft.Container(mapping_mode, col={"xs": 12, "sm": 6, "md": 3}),
+            ft.Container(
+                ft.OutlinedButton(
+                    "Add / manage custom fields…",
+                    on_click=lambda _: _open_custom_fields_dialog(),
+                ),
+                col={"xs": 12, "sm": 6, "md": 3},
             ),
-            ft.OutlinedButton(
-                "Field requirements…",
-                on_click=lambda _: _open_field_requirements_dialog(),
+            ft.Container(
+                ft.OutlinedButton(
+                    "Field requirements…",
+                    on_click=lambda _: _open_field_requirements_dialog(),
+                ),
+                col={"xs": 12, "sm": 6, "md": 3},
             ),
-            ft.OutlinedButton(
-                "Clear all loaded files/data",
-                on_click=clear_all_loaded_data,
+            ft.Container(
+                ft.OutlinedButton(
+                    "Clear all loaded files/data",
+                    on_click=clear_all_loaded_data,
+                ),
+                col={"xs": 12, "sm": 6, "md": 3},
             ),
-            ft.Text(
-                "Choose dropdowns (one field at a time) or a spreadsheet-style "
-                "grid (one field per column). Add a custom field when a "
-                "needed portal column is missing.",
-                size=11, color="#64748B",
-            ),
-        ], wrap=True, spacing=8,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ], run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ft.Text(
+            "Choose dropdowns (one field at a time) or a spreadsheet-style "
+            "grid (one field per column). Add a custom field when a "
+            "needed portal column is missing.",
+            size=11, color="#64748B",
+        ),
         ft.Text("Dataset A — Land Details", size=13,
                 weight=ft.FontWeight.W_600),
         land_paste,
-        ft.Row([
-            ft.OutlinedButton("Load pasted land data", on_click=load_land_data),
-            ft.OutlinedButton("Load land file…", on_click=load_land_file),
-            land_file_text,
-        ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        ft.Row([
-            land_load_status,
-            text_button(
-                "Copy land status",
-                on_click=lambda _: _copy_status(
-                    land_load_status, "land status", status
-                ),
+        ft.ResponsiveRow([
+            ft.Container(
+                ft.OutlinedButton("Load pasted land data", on_click=load_land_data),
+                col={"xs": 12, "sm": 6, "md": 3},
             ),
-        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Container(
+                ft.OutlinedButton("Load land file…", on_click=load_land_file),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+            ft.Container(land_file_text, col={"xs": 12, "sm": 12, "md": 6}),
+        ], run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ft.ResponsiveRow([
+            ft.Container(land_load_status, col={"xs": 12, "md": 9}),
+            ft.Container(
+                text_button(
+                    "Copy land status",
+                    on_click=lambda _: _copy_status(
+                        land_load_status, "land status", status
+                    ),
+                ),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+        ], run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Container(land_mapping_row),
         ft.Divider(height=8),
         ft.Text("Dataset B — Owner Details", size=13,
                 weight=ft.FontWeight.W_600),
         owner_paste,
-        ft.Row([
-            ft.OutlinedButton("Load pasted owner data", on_click=load_owner_data),
-            ft.OutlinedButton("Load owner file…", on_click=load_owner_file),
-            owner_file_text,
-        ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        ft.Row([
-            owner_load_status,
-            text_button(
-                "Copy owner status",
-                on_click=lambda _: _copy_status(
-                    owner_load_status, "owner status", status
-                ),
+        ft.ResponsiveRow([
+            ft.Container(
+                ft.OutlinedButton("Load pasted owner data", on_click=load_owner_data),
+                col={"xs": 12, "sm": 6, "md": 3},
             ),
-        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Container(
+                ft.OutlinedButton("Load owner file…", on_click=load_owner_file),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+            ft.Container(owner_file_text, col={"xs": 12, "sm": 12, "md": 6}),
+        ], run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ft.ResponsiveRow([
+            ft.Container(owner_load_status, col={"xs": 12, "md": 9}),
+            ft.Container(
+                text_button(
+                    "Copy owner status",
+                    on_click=lambda _: _copy_status(
+                        owner_load_status, "owner status", status
+                    ),
+                ),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+        ], run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Container(owner_mapping_row),
         unmatched_khewat_field,
-        ft.Row([
-            blank_khewat_field,
-            apply_blank_khewat_button,
-        ], wrap=True, spacing=8,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ft.ResponsiveRow([
+            ft.Container(blank_khewat_field, col={"xs": 12, "sm": 8, "md": 6}),
+            ft.Container(
+                apply_blank_khewat_button,
+                col={"xs": 12, "sm": 4, "md": 3},
+            ),
+        ], run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Text(
             "A Khewat for blank rows can be entered here at any stage. It "
             "fills only blank cells in both datasets; the separate unmatched "
@@ -2380,20 +3312,62 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
     ])
     preview_section = _collapsible_card(page, "2. Preview, totals & checkage", [
         ft.Column([
-            ft.Row(
-                [totals_unit_dropdown, share_unit_dropdown],
-                wrap=True, spacing=8,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(layout_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 3}),
+                    ft.Container(
+                        ft.OutlinedButton(
+                            "Save preview PDF…", on_click=save_preview_pdf,
+                        ),
+                        col={"xs": 12, "sm": 6, "md": 3},
+                    ),
+                    ft.Container(
+                        ft.OutlinedButton(
+                            "Save preview Excel…", on_click=save_preview_excel,
+                        ),
+                        col={"xs": 12, "sm": 6, "md": 3},
+                    ),
+                    ft.Container(
+                        ft.OutlinedButton(
+                            "Print preview PDF", on_click=print_preview_pdf,
+                        ),
+                        col={"xs": 12, "sm": 6, "md": 3},
+                    ),
+                ],
+                run_spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            ft.Row(
-                [numerator_source_dropdown, denominator_source_dropdown,
-                 apply_share_options_button],
-                wrap=True, spacing=8,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(totals_unit_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(share_unit_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            ft.Row(
-                [manual_numerator_field, manual_denominator_field],
-                wrap=True, spacing=8,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(numerator_source_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 4}),
+                    ft.Container(denominator_source_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 4}),
+                    ft.Container(apply_share_options_button,
+                                 col={"xs": 12, "sm": 6, "md": 4}),
+                ],
+                run_spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.ResponsiveRow(
+                [
+                    ft.Container(manual_numerator_field,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(manual_denominator_field,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             preview_options_note,
@@ -2401,17 +3375,26 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ft.Text(
                 "Rounding (optional)", size=13, weight=ft.FontWeight.W_600,
             ),
-            ft.Row(
-                [rounding_scope_dropdown, rounding_precision_dropdown],
-                wrap=True, spacing=8,
+            ft.ResponsiveRow(
+                [
+                    ft.Container(rounding_scope_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                    ft.Container(rounding_precision_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 6}),
+                ],
+                run_spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            ft.Row(
+            ft.ResponsiveRow(
                 [
-                    rounding_method_dropdown, rounding_decimals_dropdown,
-                    apply_rounding_button,
+                    ft.Container(rounding_method_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 5}),
+                    ft.Container(rounding_decimals_dropdown,
+                                 col={"xs": 12, "sm": 6, "md": 3}),
+                    ft.Container(apply_rounding_button,
+                                 col={"xs": 12, "sm": 12, "md": 4}),
                 ],
-                wrap=True, spacing=8,
+                run_spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             rounding_column_container,
@@ -2427,8 +3410,14 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             "mauzas; re-saving a khewat skips rows that are already stored.",
             size=12, color="#64748B",
         ),
-        ft.Row([province_field, district_field, tehsil_field, qanoongoi_field,
-                mauza_field, source_note_field], wrap=True, spacing=8),
+        ft.ResponsiveRow([
+            ft.Container(province_field, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(district_field, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(tehsil_field, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(qanoongoi_field, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(mauza_field, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(source_note_field, col={"xs": 12, "sm": 6, "md": 2}),
+        ], run_spacing=8),
         ft.Row([
             ft.FilledButton("Save khewat records", on_click=save_records),
         ], spacing=8),
@@ -2440,12 +3429,22 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             "DC / FBR rates khewat option ('Import from Naqsha').",
             size=12, color="#64748B",
         ),
-        ft.Row([search_khewat, search_mauza, search_district, search_tehsil,
-                search_qanoongoi,
-                ft.OutlinedButton("Search", on_click=refresh_saved_records),
-                ft.TextButton("Show all", on_click=clear_saved_search)],
-               wrap=True, spacing=8,
-               vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ft.ResponsiveRow([
+            ft.Container(search_khewat, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(search_mauza, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(search_district, col={"xs": 12, "sm": 6, "md": 3}),
+            ft.Container(search_tehsil, col={"xs": 12, "sm": 6, "md": 3}),
+            ft.Container(search_qanoongoi, col={"xs": 12, "sm": 6, "md": 2}),
+        ], run_spacing=8),
+        ft.Row([
+            ft.OutlinedButton("Search", on_click=refresh_saved_records),
+            ft.OutlinedButton(
+                "Export saved Excel…", on_click=export_saved_excel,
+            ),
+            ft.TextButton("All history", on_click=lambda _: show_history()),
+            ft.TextButton("Show all", on_click=clear_saved_search),
+        ], wrap=True, spacing=8,
+           vertical_alignment=ft.CrossAxisAlignment.CENTER),
         saved_table,
     ])
 

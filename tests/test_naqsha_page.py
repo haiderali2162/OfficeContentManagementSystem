@@ -2,13 +2,15 @@
 
 import asyncio
 import threading
+from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
 
 import flet as ft
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from services import dc_rate_service, naqsha_service
+from services import naqsha_layout_service
 from services.naqsha_service import EMPTY_COLUMN_KEY
 from ui.pages import naqsha
 
@@ -209,14 +211,33 @@ def _patch_preview_defaults(monkeypatch, options=None):
     return store
 
 
+def _patch_header_templates(monkeypatch, templates=None):
+    """Keep merged header templates in memory instead of the live database."""
+    store = {
+        "templates": naqsha_service.normalize_naqsha_header_templates(
+            templates or {}
+        )
+    }
+
+    def get():
+        return store["templates"]
+
+    monkeypatch.setattr(naqsha, "get_naqsha_header_templates", get)
+    return store
+
+
 def _page_with_workbook(
     monkeypatch, workbook_bytes, filename="naqsha.xlsx", preview_defaults=None,
+    saved_records=None, header_templates=None,
 ):
     custom_store = _patch_custom_fields(monkeypatch)
     requirement_store = _patch_field_requirements(monkeypatch)
     rounding_store = _patch_rounding_settings(monkeypatch)
     preview_defaults_store = _patch_preview_defaults(
         monkeypatch, preview_defaults
+    )
+    header_template_store = _patch_header_templates(
+        monkeypatch, header_templates
     )
 
     async def choose_default(*_args, **_kwargs):
@@ -231,12 +252,13 @@ def _page_with_workbook(
     monkeypatch.setattr(naqsha, "ask_location_choice", choose_default)
     monkeypatch.setattr(naqsha, "get_default_file_location", lambda: "")
     monkeypatch.setattr(naqsha, "list_naqsha_context_suggestions", lambda: {})
-    monkeypatch.setattr(naqsha, "list_naqsha_records", lambda **_kwargs: [])
+    monkeypatch.setattr(naqsha, "list_naqsha_records", lambda **_kwargs: list(saved_records or []))
     page = FakePage()
     page.custom_fields = custom_store
     page.field_requirements = requirement_store
     page.rounding_store = rounding_store
     page.preview_defaults_store = preview_defaults_store
+    page.header_template_store = header_template_store
     root = naqsha.build_naqsha_page(page)
     return page, root
 
@@ -1722,3 +1744,520 @@ def test_preview_khewat_field_fills_blank_rows_at_any_stage(monkeypatch):
     assert _text_field(
         root, "Khewat No. for blank rows (both datasets)"
     ).value == ""
+
+
+def _saved_record_sample():
+    return {
+        "id": 1,
+        "province": "Punjab",
+        "district": "Lahore",
+        "tehsil": "Model Town",
+        "qanoongoi": "Q-1",
+        "mauza": "Test Mauza",
+        "khewat_no": "12",
+        "khatoni_no": "101",
+        "source_note": "Synthetic test source",
+        "rounding": {},
+        "land_rows": [{
+            "id": 1, "khewat_no": "12", "khatoni_no": "101",
+            "square_no": "5", "killa_no": "23", "land_type": "Nehri",
+            "area_text": "2-0-0", "area_marla": Decimal("40"),
+            "custom_values": {"mutation": "M-17"},
+        }],
+        "owner_rows": [{
+            "id": 1, "owner_name": "Ali", "relation": "s/o",
+            "parent_name": "Muhammad", "owner_name_raw": "Ali s/o Muhammad",
+            "caste": "Rajput", "share_text": "1/4", "area_text": "1-0-0",
+            "area_marla": Decimal("20"), "share_text_corrected": "1/4",
+            "share_numerator": 1, "share_denominator": 4,
+            "share_calculation": {},
+            "custom_values": {"cnic": "35202-0000000-1"},
+        }],
+    }
+
+
+def test_naqsha_layout_selector_switches_preview_to_print_sheet(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(
+        root,
+        "Khewat No\tKhatoni No\tMurabba\tKilla\tQism Arazi\tRaqba\n"
+        "12\t101\t5\t23\tNehri\t2-0-0\n"
+        "12\t101\t5\t24\tNehri\t10k5m\n",
+    )
+    _load_owner_paste(
+        root, "Name of Owner\tQaum\tHissa\tRaqba\n"
+        "Ali s/o Muhammad\tRajput\t1/4\t1-0-0\n",
+    )
+    _button(root, "Build preview & checkage").on_click(object())
+
+    layout = _dropdown(root, "Naqsha layout")
+    assert layout.value == "detailed"
+    assert "Status" in _datatable_texts(_land_preview_table(root))
+
+    layout.value = "sheet"
+    layout.on_change(object())
+    sheet_texts = _datatable_texts(_land_preview_table(root))
+    assert "2-0-0" in sheet_texts and "10k5m" in sheet_texts
+    assert "Status" not in sheet_texts
+    assert _text_containing(root, "not an official Alif form")
+
+    layout.value = "detailed"
+    layout.on_change(object())
+    assert "Status" in _datatable_texts(_land_preview_table(root))
+
+
+def test_preview_print_uses_the_selected_layout(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(root, "Khewat No\tRaqba\n12\t2-0-0\n")
+    _load_owner_paste(root, "Name of Owner\tRaqba\nAli s/o Muhammad\t1-0-0\n")
+    _button(root, "Build preview & checkage").on_click(object())
+    _dropdown(root, "Naqsha layout").value = "sheet"
+    _dropdown(root, "Naqsha layout").on_change(object())
+
+    printed = []
+    monkeypatch.setattr(
+        naqsha, "print_naqsha_pdf",
+        lambda payload, job_name: printed.append((payload, job_name)) or "job.pdf",
+    )
+    asyncio.run(_button(root, "Print preview PDF").on_click(object()))
+
+    assert len(printed) == 1
+    payload, job_name = printed[0]
+    assert payload.startswith(b"%PDF")
+    assert job_name == "naqsha_preview"
+    assert _text_containing(root, "sent to the Windows default printer")
+
+
+def test_saved_khewat_dialog_switches_layout_and_has_pdf_actions(monkeypatch):
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        saved_records=[_saved_record_sample()],
+    )
+    _button(root, "View").on_click(object())
+    dialog = page.dialogs[-1]
+
+    layout = _dropdown(dialog, "Naqsha layout")
+    assert layout.value == "detailed"
+    assert _button(dialog, "Save PDF…") is not None
+    assert _button(dialog, "Print PDF") is not None
+    assert "M-17" in _datatable_texts(
+        next(
+            table for table in _walk(dialog)
+            if isinstance(table, ft.DataTable)
+            and "Khewat" in _datatable_texts(table)
+        )
+    )
+
+    layout.value = "sheet"
+    layout.on_change(object())
+    sheet_texts = [
+        text for table in _walk(dialog) if isinstance(table, ft.DataTable)
+        for text in _datatable_texts(table)
+    ]
+    assert "M-17" in sheet_texts
+    assert "35202-0000000-1" in sheet_texts
+    assert _text_containing(dialog, "Lahore · Model Town · Q-1 · Test Mauza")
+    assert _text_containing(dialog, "not an official government Alif form")
+
+
+def _alif_snapshot(record, *, direction="ltr", header_templates=None):
+    document = naqsha_layout_service.build_naqsha_layout_document(
+        [naqsha_service.summarize_naqsha_record(record)],
+        location=record,
+        source_note=record.get("source_note") or "",
+        custom_fields={"land": [], "owner": []},
+        layout="sheet",
+        direction=direction,
+        header_templates=header_templates,
+    )
+    document.update({
+        "document_type": "alif",
+        "record_id": record["id"],
+        "title": "Naqsha Alif",
+        "disclaimer": (
+            "Application-generated Alif record built only from saved Naqsha "
+            "data. No official government fields."
+        ),
+    })
+    return {
+        "id": 1,
+        "record_id": record["id"],
+        "created_at": "2026-12-03T09:00:00+00:00",
+        "updated_at": "2026-12-03T09:00:00+00:00",
+        "document": document,
+    }
+
+
+def _all_table_texts(root):
+    return [
+        text for table in _walk(root) if isinstance(table, ft.DataTable)
+        for text in _datatable_texts(table)
+    ]
+
+
+def test_saved_record_alif_dialog_creates_snapshot_and_pdf_actions(monkeypatch):
+    record = _saved_record_sample()
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        saved_records=[record],
+    )
+    monkeypatch.setattr(naqsha, "get_alif_document", lambda record_id: None)
+    created = []
+    monkeypatch.setattr(
+        naqsha, "create_or_refresh_alif_document",
+        lambda record_id: created.append(record_id) or _alif_snapshot(record),
+    )
+
+    _button(root, "Alif").on_click(object())
+    dialog = page.dialogs[-1]
+    assert _text_containing(dialog, "No saved Alif document exists")
+    assert _button(dialog, "Create / refresh from khewat") is not None
+
+    # PDF/print are guarded until the snapshot exists.
+    asyncio.run(_button(dialog, "Save Alif PDF…").on_click(object()))
+    assert _text_containing(
+        dialog, "Create the Alif document first, then save its PDF"
+    )
+    asyncio.run(_button(dialog, "Print Alif").on_click(object()))
+    assert _text_containing(
+        dialog, "Create the Alif document first, then print it"
+    )
+
+    asyncio.run(
+        _button(dialog, "Create / refresh from khewat").on_click(object())
+    )
+    assert created == [record["id"]]
+    assert _text_containing(
+        dialog, "Alif document created from the current saved khewat"
+    )
+    assert _text_containing(dialog, "No official government fields")
+    assert "M-17" in _all_table_texts(dialog)
+    assert "35202-0000000-1" in _all_table_texts(dialog)
+
+    destinations = []
+    monkeypatch.setattr(
+        naqsha, "build_alif_pdf", lambda document: b"%PDF-alif",
+    )
+    monkeypatch.setattr(
+        naqsha, "write_export_to_folder",
+        lambda folder, filename, payload: (
+            destinations.append((folder, filename, payload))
+            or f"C:/out/{filename}"
+        ),
+    )
+    asyncio.run(_button(dialog, "Save Alif PDF…").on_click(object()))
+    assert len(destinations) == 1
+    folder, filename, payload = destinations[0]
+    assert folder == ""
+    assert payload == b"%PDF-alif"
+    assert filename.startswith("alif_Test_Mauza_12_")
+    assert filename.endswith(".pdf")
+    assert _text_containing(dialog, "Alif PDF saved to C:/out/")
+
+    printed = []
+    monkeypatch.setattr(
+        naqsha, "print_alif_pdf",
+        lambda payload, job_name: (
+            printed.append((payload, job_name)) or "alif.pdf"
+        ),
+    )
+    asyncio.run(_button(dialog, "Print Alif").on_click(object()))
+    assert printed == [(b"%PDF-alif", "naqsha_alif")]
+    assert _text_containing(
+        dialog, "Alif PDF sent to the Windows default printer"
+    )
+
+
+def test_saved_record_alif_dialog_shows_existing_snapshot_and_refreshes(
+    monkeypatch,
+):
+    record = _saved_record_sample()
+    snapshot = _alif_snapshot(record)
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        saved_records=[record],
+    )
+    monkeypatch.setattr(
+        naqsha, "get_alif_document", lambda record_id: snapshot,
+    )
+    refreshed = []
+    monkeypatch.setattr(
+        naqsha, "create_or_refresh_alif_document",
+        lambda record_id: (
+            refreshed.append(record_id) or _alif_snapshot(record)
+        ),
+    )
+
+    _button(root, "Alif").on_click(object())
+    dialog = page.dialogs[-1]
+    assert _text_containing(dialog, "Lahore · Model Town · Q-1 · Test Mauza")
+    assert _text_containing(
+        dialog, "Snapshot saved: 2026-12-03T09:00:00+00:00"
+    )
+    assert "M-17" in _all_table_texts(dialog)
+
+    asyncio.run(
+        _button(dialog, "Create / refresh from khewat").on_click(object())
+    )
+    assert refreshed == [record["id"]]
+    assert _text_containing(
+        dialog, "Alif document refreshed from the current saved khewat"
+    )
+
+
+def test_preview_uses_settings_direction_and_merged_headers(monkeypatch):
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        preview_defaults={"direction": "rtl"},
+        header_templates={
+            "land": (
+                "Khewat ^2 | Khatoni ^2 | Land details ~4\n"
+                "Square | Killa | Qism | Area"
+            ),
+            "owner": [],
+        },
+    )
+    _load_land_paste(
+        root,
+        "Khewat No\tKhatoni No\tMurabba\tKilla\tQism Arazi\tRaqba\n"
+        "12\t101\t5\t23\tNehri\t2-0-0\n",
+    )
+    _load_owner_paste(
+        root, "Name of Owner\tQaum\tHissa\tRaqba\n"
+        "Ali s/o Muhammad\tRajput\t1/4\t1-0-0\n",
+    )
+    _button(root, "Build preview & checkage").on_click(object())
+    layout = _dropdown(root, "Naqsha layout")
+    layout.value = "sheet"
+    layout.on_change(object())
+
+    table = _land_preview_table(root)
+    assert table.rtl is True
+    assert "Land details" in _datatable_texts(table)
+    labels = table.columns[2].label
+    assert isinstance(labels, ft.Column)
+    label_texts = [
+        control.value for control in labels.controls
+        if isinstance(control, ft.Text)
+    ]
+    assert label_texts[:2] == ["Land details", "Square"]
+
+
+def test_alif_dialog_uses_snapshot_direction_and_headers(monkeypatch):
+    record = _saved_record_sample()
+    snapshot = _alif_snapshot(
+        record,
+        direction="rtl",
+        header_templates={
+            "land": naqsha_service.parse_naqsha_header_rows(
+                "Khewat ^2 | Khatoni ^2 | Land details ~4\n"
+                "Square | Killa | Qism | Area"
+            ),
+            "owner": [],
+        },
+    )
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        saved_records=[record],
+    )
+    monkeypatch.setattr(
+        naqsha, "get_alif_document", lambda record_id: snapshot,
+    )
+
+    _button(root, "Alif").on_click(object())
+    dialog = page.dialogs[-1]
+    assert dialog.rtl is True
+    tables = [
+        control for control in _walk(dialog)
+        if isinstance(control, ft.DataTable)
+    ]
+    assert tables and all(table.rtl is True for table in tables)
+    assert "Land details" in _all_table_texts(dialog)
+
+
+def test_saved_record_view_uses_settings_direction(monkeypatch):
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        preview_defaults={"direction": "rtl"},
+        header_templates={
+            "land": (
+                "Khewat ^2 | Khatoni ^2 | Land details ~4\n"
+                "Square | Killa | Qism | Area"
+            ),
+            "owner": [],
+        },
+        saved_records=[_saved_record_sample()],
+    )
+    _button(root, "View").on_click(object())
+    dialog = page.dialogs[-1]
+    assert dialog.rtl is True
+    layout = _dropdown(dialog, "Naqsha layout")
+    layout.value = "sheet"
+    layout.on_change(object())
+    tables = [
+        control for control in _walk(dialog)
+        if isinstance(control, ft.DataTable)
+    ]
+    assert tables and all(table.rtl is True for table in tables)
+    assert "Land details" in _all_table_texts(dialog)
+
+
+def test_preview_excel_action_exports_workbook(monkeypatch):
+    page, root = _page_with_workbook(monkeypatch, _xlsx_bytes([
+        ("Sheet1", [["Notes"], ["nothing"]]),
+    ]))
+    _load_land_paste(root, "Khewat No\tRaqba\n12\t2-0-0\n")
+    _load_owner_paste(root, "Name of Owner\tRaqba\nAli s/o Muhammad\t1-0-0\n")
+    _button(root, "Build preview & checkage").on_click(object())
+    _text_field(root, "District").value = "Lahore"
+    _text_field(root, "Tehsil").value = "Model Town"
+    _text_field(root, "Qanoongoi").value = "Q-1"
+    _text_field(root, "Mauza").value = "Test Mauza"
+
+    saved = []
+    monkeypatch.setattr(
+        naqsha, "write_export_to_folder",
+        lambda folder, filename, payload: (
+            saved.append((folder, filename, payload))
+            or f"C:/out/{filename}"
+        ),
+    )
+    asyncio.run(_button(root, "Save preview Excel…").on_click(object()))
+
+    assert len(saved) == 1
+    _folder, filename, payload = saved[0]
+    assert filename.startswith("naqsha_Test_Mauza_12_")
+    assert filename.endswith(".xlsx")
+    workbook = load_workbook(BytesIO(payload))
+    assert workbook.sheetnames == [
+        "Summary", "Land Details", "Owner Details", "Warnings", "Notes",
+    ]
+    assert "preview export" in str(workbook["Summary"]["A1"].value)
+    owner_text = " ".join(
+        str(cell.value) for row in workbook["Owner Details"].iter_rows()
+        for cell in row if cell.value is not None
+    )
+    assert "Ali s/o Muhammad" in owner_text
+    assert _text_containing(root, "Naqsha Excel saved to C:/out/")
+
+
+def test_saved_records_excel_action_exports_search_result(monkeypatch):
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        saved_records=[_saved_record_sample()],
+    )
+    saved = []
+    monkeypatch.setattr(
+        naqsha, "write_export_to_folder",
+        lambda folder, filename, payload: (
+            saved.append((folder, filename, payload))
+            or f"C:/out/{filename}"
+        ),
+    )
+    asyncio.run(_button(root, "Export saved Excel…").on_click(object()))
+
+    assert len(saved) == 1
+    _folder, filename, payload = saved[0]
+    assert filename.startswith("naqsha_saved_Test_Mauza_12_")
+    assert filename.endswith(".xlsx")
+    workbook = load_workbook(BytesIO(payload))
+    assert "saved khewat" in str(workbook["Summary"]["A1"].value)
+    owner_text = " ".join(
+        str(cell.value) for row in workbook["Owner Details"].iter_rows()
+        for cell in row if cell.value is not None
+    )
+    assert "Ali s/o Muhammad" in owner_text
+    assert _text_containing(root, "Saved-khewat Excel exported")
+
+
+def test_saved_record_history_dialog_shows_audit_entries(monkeypatch):
+    record = _saved_record_sample()
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        saved_records=[record],
+    )
+    monkeypatch.setattr(
+        naqsha, "list_naqsha_record_history",
+        lambda record_id: [{
+            "id": 3, "record_id": record_id, "action": "updated",
+            "district": "Lahore", "tehsil": "Model Town",
+            "qanoongoi": "Q-1", "mauza": "Test Mauza", "khewat_no": "12",
+            "created_at": "2026-12-04T09:00:00+00:00",
+            "land_rows": 1, "owner_rows": 1, "snapshot": {},
+        }],
+    )
+
+    _button(root, "History").on_click(object())
+    dialog = page.dialogs[-1]
+    assert _text_containing(dialog, "Re-saved · Khewat 12")
+    assert _text_containing(dialog, "2026-12-04 09:00:00")
+    assert _text_containing(dialog, "Land rows: 1 · Owners: 1")
+    assert _text_containing(dialog, "Read-only audit trail")
+
+
+def test_all_history_dialog_includes_deleted_snapshots(monkeypatch):
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        saved_records=[_saved_record_sample()],
+    )
+    monkeypatch.setattr(
+        naqsha, "list_naqsha_history",
+        lambda: [{
+            "id": 9, "record_id": None, "action": "deleted",
+            "district": "Lahore", "tehsil": "Model Town",
+            "qanoongoi": "Q-1", "mauza": "Test Mauza", "khewat_no": "12",
+            "created_at": "2026-12-04T10:00:00+00:00",
+            "land_rows": 2, "owner_rows": 3, "snapshot": {},
+        }],
+    )
+
+    _button(root, "All history").on_click(object())
+    dialog = page.dialogs[-1]
+    assert _text_containing(dialog, "Deleted · Khewat 12")
+    assert _text_containing(dialog, "Land rows: 2 · Owners: 3")
+
+
+def test_reuse_loads_saved_khewat_into_preview_and_rounding(monkeypatch):
+    record = _saved_record_sample()
+    record["rounding"] = naqsha_service.normalize_rounding_options({
+        "scope": "display_checkage",
+        "precision_mode": "global",
+        "method": "round",
+        "decimals": 2,
+    })
+    page, root = _page_with_workbook(
+        monkeypatch,
+        _xlsx_bytes([("Sheet1", [["Notes"], ["nothing"]])]),
+        saved_records=[record],
+    )
+    monkeypatch.setattr(
+        naqsha, "get_naqsha_record", lambda record_id: record,
+    )
+
+    _button(root, "Reuse").on_click(object())
+
+    assert _text_field(root, "District").value == "Lahore"
+    assert _text_field(root, "Tehsil").value == "Model Town"
+    assert _text_field(root, "Qanoongoi").value == "Q-1"
+    assert _text_field(root, "Mauza").value == "Test Mauza"
+    assert _text_field(root, "Source note (optional)").value == (
+        "Synthetic test source"
+    )
+    assert _dropdown(root, "Rounding method").value == "round"
+    assert _dropdown(root, "Decimal places").value == "2"
+    assert _text_containing(root, "loaded into the preview")
+    assert _text_containing(root, "Khewat 12")
+    assert "Ali" in _all_table_texts(root)

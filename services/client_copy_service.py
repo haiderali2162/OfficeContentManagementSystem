@@ -22,6 +22,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from core.security import decrypt_secret
+from services.client_format_service import format_client_date
 from services.client_service import get_client
 from services.settings_service import CLIENT_COPY_FIELD_LABELS, SettingsError
 
@@ -88,8 +89,9 @@ def format_copy_value(field: str, value: Any) -> str:
     if not text:
         return ""
     if key in DATE_COPY_FIELDS:
-        isoformat = getattr(value, "isoformat", None)
-        return str(isoformat()) if callable(isoformat) else text
+        # Dates are stored as ISO but copied in the user's chosen client
+        # display format (v0.2.57); the default remains YYYY-MM-DD.
+        return format_client_date(value)
     if key in AMOUNT_COPY_FIELDS:
         try:
             return format(Decimal(text), "f")

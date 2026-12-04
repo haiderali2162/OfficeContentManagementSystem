@@ -37,7 +37,7 @@ CLIENT_FIELD_LABELS = {
     "father_name": "Father / husband name",
     "cnic": "CNIC (00000-0000000-0)",
     "ntn_number": "NTN number",
-    "cnic_expiry_date": "CNIC expiry date (YYYY-MM-DD)",
+    "cnic_expiry_date": "CNIC expiry date or Lifetime",
     "phone_number": "Phone number",
     "email": "Email",
     "address": "Address",
@@ -113,6 +113,17 @@ REQUIREMENT_DEFAULTS = {
 
 # Recognizable placeholder for rows whose name cell is empty.
 UNNAMED_PLACEHOLDER = "(unnamed"
+
+# v0.2.57: expiry cells can say the CNIC is issued for life instead of a date.
+_LIFETIME_EXPIRY_TEXT = frozenset({
+    "lifetime", "life time", "life-time", "no expiry", "no expiry date",
+    "permanent",
+})
+
+
+def is_lifetime_expiry_text(value: Any) -> bool:
+    """Return whether an expiry cell says the CNIC has no expiry date."""
+    return _clean(value).lower() in _LIFETIME_EXPIRY_TEXT
 
 # Date cell formats seen in office spreadsheets, most common first:
 # DD-MM-YYYY, DD.MM.YYYY, DD/MM/YYYY, DD-MM-YY, and ISO YYYY-MM-DD.
@@ -298,10 +309,18 @@ def build_client_import_preview(
             values["name"] = f"{UNNAMED_PLACEHOLDER} — row {position})"
         # Spreadsheet dates arrive as DD-MM-YYYY, DD.MM.YYYY, DD/MM/YYYY,
         # DD-MM-YY, or ISO — normalize to ISO before validation/storage
-        # (developer request 2026-11-21).
-        expiry_iso, expiry_error = normalise_date_cell(
-            values["cnic_expiry_date"], "CNIC expiry date",
+        # (developer request 2026-11-21). "Lifetime" is stored as a flag and
+        # deliberately leaves the date empty (v0.2.57).
+        values["cnic_lifetime"] = is_lifetime_expiry_text(
+            values["cnic_expiry_date"]
         )
+        if values["cnic_lifetime"]:
+            values["cnic_expiry_date"] = ""
+            expiry_iso, expiry_error = "", ""
+        else:
+            expiry_iso, expiry_error = normalise_date_cell(
+                values["cnic_expiry_date"], "CNIC expiry date",
+            )
         if expiry_error:
             values["cnic_expiry_date"] = ""
         else:
@@ -313,6 +332,7 @@ def build_client_import_preview(
                 cnic=values["cnic"],
                 ntn_number=values["ntn_number"],
                 cnic_expiry_date=values["cnic_expiry_date"],
+                cnic_lifetime=values["cnic_lifetime"],
                 phone_number=values["phone_number"],
                 email=values["email"],
                 referred_by=values["referred_by"],
@@ -433,6 +453,7 @@ def import_clients(
                 cnic=values["cnic"],
                 ntn_number=values["ntn_number"],
                 cnic_expiry_date=values["cnic_expiry_date"],
+                cnic_lifetime=bool(values.get("cnic_lifetime")),
                 phone_number=values["phone_number"],
                 email=values["email"],
                 address=values["address"],
@@ -512,6 +533,18 @@ def apply_name_split(
     }
 
 
+def _export_client_value(client: Any, field: str) -> str:
+    """Return one export cell, preserving ISO dates and lifetime CNICs."""
+    if field == "cnic_expiry_date" and bool(
+        getattr(client, "cnic_lifetime", False)
+    ):
+        return "Lifetime"
+    value = getattr(client, field, None)
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value or "")
+
+
 def export_clients(
     records: list[Any],
     file_format: str,
@@ -525,7 +558,7 @@ def export_clients(
 
     headers = [CLIENT_FIELD_LABELS[field] for field in EXPORT_FIELD_ORDER]
     rows = [
-        [str(getattr(client, field) or "") for field in EXPORT_FIELD_ORDER]
+        [_export_client_value(client, field) for field in EXPORT_FIELD_ORDER]
         for client in records
     ]
     return _export_simple_table(

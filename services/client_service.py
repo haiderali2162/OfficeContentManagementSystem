@@ -15,6 +15,7 @@ from core.models import (
     CustomFieldDefinition,
 )
 from core.security import encrypt_secret
+from services.client_format_service import ClientFormatError, parse_client_date
 
 
 class ClientServiceError(Exception):
@@ -225,9 +226,9 @@ def _parse_date(
             raise ClientServiceError(f"{label} is required.")
         return None
     try:
-        return date.fromisoformat(value)
-    except ValueError as exc:
-        raise ClientServiceError(f"{label} must use YYYY-MM-DD format.") from exc
+        return parse_client_date(value, label)
+    except ClientFormatError as exc:
+        raise ClientServiceError(str(exc)) from exc
 
 
 def _parse_amount(
@@ -259,7 +260,7 @@ def _validate_client_data(
     *, name, cnic, ntn_number, cnic_expiry_date, phone_number, email, referred_by,
     payment_amount, amount_received, required: dict[str, bool] | None = None,
     father_name: str = "", tehsil: str = "", district: str = "",
-    city: str = "", province: str = "",
+    city: str = "", province: str = "", cnic_lifetime: bool = False,
 ):
     """Validate one client's core values.
 
@@ -348,8 +349,15 @@ def _validate_client_data(
 
     # CNIC expiry applies only when the record includes a CNIC identifier.
     # The import's optional-fields choice also relaxes it (the manual
-    # forms keep the original rule).
-    expiry = _parse_date(
+    # forms keep the original rule). A lifetime CNIC deliberately stores no
+    # expiry date at all.
+    lifetime = bool(cnic_lifetime)
+    if isinstance(cnic_lifetime, str):
+        lifetime = cnic_lifetime.strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+    lifetime = lifetime and bool(normalized_cnic)
+    expiry = None if lifetime else _parse_date(
         cnic_expiry_date,
         "CNIC expiry date",
         required=bool(normalized_cnic) and required is None,
@@ -368,6 +376,7 @@ def _validate_client_data(
         normalized_name, normalized_cnic or None, normalized_ntn or None,
         expiry, normalized_referrer,
         normalized_phone or None, normalized_email or None, total, received,
+        lifetime,
     )
 
 
@@ -418,6 +427,7 @@ def create_client(
     cnic: str = "",
     ntn_number: str = "",
     cnic_expiry_date: str = "",
+    cnic_lifetime: bool = False,
     date_of_birth: str = "",
     registration_date: str = "",
     status_updated_date: str = "",
@@ -441,13 +451,14 @@ def create_client(
     values = _validate_client_data(
         name=name, cnic=cnic, ntn_number=ntn_number,
         cnic_expiry_date=cnic_expiry_date,
+        cnic_lifetime=cnic_lifetime,
         phone_number=phone_number, email=email, referred_by=referred_by,
         payment_amount=payment_amount, amount_received=amount_received,
         required=field_requirements,
     )
     (
         name, cnic, ntn_number, expiry, referred_by,
-        phone_number, email, total, received,
+        phone_number, email, total, received, lifetime,
     ) = values
     password = (password or "").strip()
     if not password and not allow_missing_password:
@@ -460,6 +471,7 @@ def create_client(
             cnic=cnic,
             ntn_number=ntn_number,
             cnic_expiry_date=expiry,
+            cnic_lifetime=lifetime,
             date_of_birth=_parse_date(date_of_birth, "Date of birth"),
             registration_date=_parse_date(registration_date, "Registration date") or date.today(),
             status_updated_date=_parse_date(status_updated_date, "Status update date") or date.today(),
@@ -498,6 +510,7 @@ def update_client(
     cnic: str = "",
     ntn_number: str = "",
     cnic_expiry_date: str = "",
+    cnic_lifetime: bool = False,
     date_of_birth: str = "",
     registration_date: str = "",
     status_updated_date: str = "",
@@ -519,12 +532,13 @@ def update_client(
     values = _validate_client_data(
         name=name, cnic=cnic, ntn_number=ntn_number,
         cnic_expiry_date=cnic_expiry_date,
+        cnic_lifetime=cnic_lifetime,
         phone_number=phone_number, email=email, referred_by=referred_by,
         payment_amount=payment_amount, amount_received=amount_received,
     )
     (
         name, cnic, ntn_number, expiry, referred_by,
-        phone_number, email, total, received,
+        phone_number, email, total, received, lifetime,
     ) = values
 
     with SessionLocal.begin() as session:
@@ -542,6 +556,7 @@ def update_client(
         client.cnic = cnic
         client.ntn_number = ntn_number
         client.cnic_expiry_date = expiry
+        client.cnic_lifetime = lifetime
         client.date_of_birth = _parse_date(date_of_birth, "Date of birth")
         client.registration_date = _parse_date(registration_date, "Registration date") or client.registration_date or date.today()
         if (

@@ -598,6 +598,52 @@ def parse_area_expression(
     return marla_value
 
 
+def parse_area_share_expression(
+    value: str,
+    base_area_marla: Decimal | int | str,
+    settings: AreaSettings | None = None,
+) -> Decimal:
+    """Parse a party area that may be a fraction of the deed area.
+
+    A plain fraction such as ``1/1``, ``1/2``, or ``3/4`` is interpreted
+    against ``base_area_marla`` (the whole deed area). Other values use the
+    normal :func:`parse_area_expression` written forms, so ``2-5-0`` and
+    ``10k5m`` still mean an absolute area.
+    """
+
+    settings = settings or AreaSettings()
+    if isinstance(base_area_marla, bool):
+        raise AreaError("The deed area must be a valid number.")
+    try:
+        base_marla = Decimal(str(base_area_marla))
+    except (InvalidOperation, ValueError, TypeError):
+        raise AreaError("The deed area must be a valid number.") from None
+    if not base_marla.is_finite():
+        raise AreaError("The deed area must be a finite number.")
+
+    text = value.strip() if isinstance(value, str) else ""
+    fraction = re.fullmatch(r"(\d+)\s*/\s*(\d+)", text)
+    if not fraction:
+        return parse_area_expression(value, settings=settings)
+
+    numerator = int(fraction.group(1))
+    denominator = int(fraction.group(2))
+    if denominator == 0:
+        raise AreaError("The share denominator must be greater than zero.")
+    if numerator > denominator:
+        raise AreaError(
+            "The share cannot exceed 1/1 (the whole deed area)."
+        )
+    if base_marla <= 0:
+        raise AreaError(
+            "Enter the deed area in the 'Valuation Rates & Area' section "
+            "before using a fractional share such as 1/2."
+        )
+    return (
+        base_marla * Decimal(numerator) / Decimal(denominator)
+    )
+
+
 def normalize_area_expression(
     value: str,
     settings: AreaSettings | None = None,

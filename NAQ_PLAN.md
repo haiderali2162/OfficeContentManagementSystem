@@ -1,8 +1,11 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
-**Last updated:** 2026-12-01
-**Current authorized stage:** NAQ-1 only  
-**Rule:** Do not begin NAQ-2 or any later stage until the developer explicitly approves it.
+**Last updated:** 2026-12-04
+**Current authorized stage:** NAQ-4 (Excel exports) and the NAQ-5 history/reuse
+work implemented (v0.2.58); Bay/Jeem deferred pending developer-confirmed
+fields/rules.
+**Rule:** Do not begin Bay/Jeem or any later stage until the developer
+explicitly approves it and supplies the required field/rule definitions.
 
 This file is a reminder of what has already been decided and what remains. The
 current work request is the four preview issues written by the developer in
@@ -147,34 +150,136 @@ FBR/DC basis selector. This does not start NAQ-2 templates or any later stage.
   when no usable source column exists; per-row edits happen in the full-table
   dialog; changes affect the current import only.
 
-## Deferred stages — not started
+## NAQ-2 — Naqsha templates (v0.2.54)
 
-### NAQ-2 — Naqsha templates
+### Implemented
 
-Design and implement selectable Naqsha/Alif-style layouts for viewing or
-printing the imported/previewed data. Must preserve the exact source values,
-row order, khewat grouping, area units, and any user-added fields. No data
-rewrite and no invented official formatting rules.
+- Added a **Naqsha layout** selector with two layouts: **Detailed tables**
+  (the existing separated land/owner tables with status columns) and **Naqsha
+  sheet (print-friendly)**.
+- The selector drives both the live preview and the saved-khewat viewer. A saved
+  khewat keeps its own rounding snapshot; the layout only changes presentation.
+- The Naqsha sheet shows the location hierarchy, khewat grouping, land and owner
+  rows in source order, source `area_text` values, user-added custom fields, and
+  totals/checkage. It does not rewrite rows, reorder them, drop custom values, or
+  invent official column rules.
+- Added **Save preview PDF…**, **Print preview PDF**, and equivalent saved-record
+  actions. PDFs are generated with the installed `reportlab` dependency and
+  direct printing reuses the existing Windows print helper.
+- The sheet is explicitly labelled an application layout, not an official
+  government Alif form.
+- Added service tests for exact values/order/custom fields, saved-record
+  snapshots, PDF bytes and filenames, layout normalization, and print errors;
+  page tests cover the preview selector, saved-dialog selector, and print path.
 
-### NAQ-3 — Alif document model
+### Authoritative decisions for NAQ-2
 
-Model the Alif record structure and rendering separately from import storage.
-Confirm with the developer what an Alif document must contain before coding.
-Keep this additive to the existing Naqsha models and avoid changing saved
-rows.
+- Layouts are display-only and preserve the imported data exactly.
+- Both preview data and saved khewat records use the same selector.
+- PDF and Windows printing are included; no new dependency was added.
+- No official Alif field definitions, legal rules, or invented formatting were
+  introduced. NAQ-3 remains responsible for a confirmed Alif document model.
 
-### NAQ-4 — Exports and reports
+## NAQ-3 — Alif document snapshots (v0.2.55)
 
-Add appropriate exports/reports for imported/previewed and saved Naqsha data
-(Excel/PDF/print as supported elsewhere in the app). Include khewat, source
-sheet/cell context, units, checkage, warnings, and generation date. Test that
-generated files open and contain the expected data.
+### Implemented
 
-### NAQ-5 — Saved history, Bay, and Jeem
+- Added an additive `naqsha_alif_documents` table. Each row is a frozen Alif
+  snapshot for one saved `naqsha_records` khewat and is linked by a unique
+  `record_id` foreign key with `ON DELETE CASCADE`.
+- Added `services/naqsha_alif_service.py`. It builds the Alif snapshot from
+  **existing saved Naqsha data only**: location hierarchy, Khewat/Khatoni,
+  source note, source-order land and owner rows, exact `area_text` values,
+  custom values, totals, checkage, and the saved rounding context. It does not
+  add official government fields, rates, legal rules, or formatting.
+- The snapshot is built with the NAQ-2 sheet layout and labelled as an
+  application-generated Alif record. It is not presented as an official
+  government form.
+- Creating or refreshing the snapshot never rewrites imported/saved land or
+  owner rows. An existing snapshot stays frozen when the khewat is edited or
+  re-saved; **Create / refresh from khewat** explicitly replaces it from the
+  current saved data.
+- Added saved-record **Alif** actions in the Naqsha page: view the snapshot,
+  create or refresh it, save the Alif PDF, and print it. PDFs reuse the NAQ-2
+  `reportlab` renderer and the existing Windows print helper. The Alif filename
+  uses the `alif_` prefix.
+- Added focused service and page tests for exact values/order/custom fields,
+  freeze/refresh behaviour, JSON serialisability, missing records, cascade
+  deletion, PDF bytes/filenames, print calls, the create/view/refresh dialog,
+  the no-snapshot guards, and the saved PDF path.
 
-Add history/reuse workflows and Bay/Jeem support only after the developer
-confirms the required fields and rules. Preserve saved Alif/import records and
-never repurpose them as Bay/Jeem records.
+### Authoritative decisions for NAQ-3
+
+- One saved khewat equals one Alif document; Bay and Jeem remain NAQ-5.
+- Only existing Naqsha data is used; no official Alif field list, rate, or
+  legal rule is invented.
+- Alif snapshots live in a separate additive table and can be viewed on screen,
+  saved as PDF, and printed.
+- Editing or re-saving a khewat does not silently update its frozen Alif
+  snapshot.
+
+### Follow-up fixes (v0.2.56)
+
+- Alif corrected-share cells use the saved per-row share unit and
+  numerator/denominator sources. Current Naqsha Settings are used only as a
+  fallback for legacy rows that have no saved share snapshot.
+- A global **Layout direction** (`ltr`/`rtl`) preference applies to the Naqsha
+  preview, Alif dialog, saved-record view, and PDFs, not the whole application.
+- Optional land/owner merged header-row templates are configured globally in
+  Naqsha Settings, snapshotted into each Alif document, and support `|`
+  separators, `~N` colspan, `^N` rowspan, `~*` (all remaining columns), and
+  placeholders for the location/khewat totals.
+- Custom header rows replace the automatic header row; uncovered columns keep
+  their normal labels in the last header row. Invalid or conflicting grids are
+  rejected and the previous saved template is kept.
+- On-screen spans are approximated with stacked column labels (Flet
+  `DataTable` cannot merge cells); PDFs use true reportlab `SPAN` merges and
+  honour the direction setting.
+
+## NAQ-4 — Excel exports and reports (v0.2.58)
+
+### Implemented
+
+- **Save preview Excel…** exports the current preview to a formatted `.xlsx`
+  workbook with `Summary`, `Land Details`, `Owner Details`, `Warnings`, and
+  `Notes` sheets. It includes location/khewat context, source sheet names when
+  loaded, exact normalized marla plus source Raqba text, the selected display
+  unit, per-khewat totals/checkage, built-in and custom fields, warnings, and
+  the generation date.
+- **Export saved Excel…** exports the current saved-khewat search result using
+  the same workbook shape, with a `naqsha_saved_` filename prefix.
+- Saved exports recompute totals via `summarize_naqsha_record` so historical
+  records are not presented with stale totals.
+- The existing PDF and Windows print actions remain available and unchanged.
+- Export files are application exports only, not official government
+  Alif/Bay/Jeem forms; the Notes sheet states this explicitly.
+
+### Authoritative decisions for NAQ-4
+
+- Excel export covers the live preview and the saved-record search result.
+  A combined multi-khewat official PDF/form was not requested and is not added.
+- No official rates, legal rules, or government field definitions are invented.
+
+## NAQ-5 — Saved history, reuse, Bay, and Jeem (v0.2.58)
+
+### Implemented
+
+- New additive `naqsha_record_history` table stores a read-only snapshot for
+  every explicit save (`created`/`updated`) and for delete (`deleted`) before
+  the record is removed. Snapshots copy the location/khewat fields so they stay
+  readable after deletion; `record_id` is `ON DELETE SET NULL`.
+- Per-record **History** shows that khewat's audit trail; the section-level
+  **All history** action shows every entry, including deleted khewats. History
+  is strictly read-only — no automatic restore is performed.
+- Per-record **Reuse** loads a saved khewat into the preview/save workflow,
+  including location, source note, rounding snapshot, and rows. The saved
+  record is unchanged until the user explicitly saves again.
+
+### Deferred — Bay and Jeem
+
+Bay and Jeem are **not implemented**. They require developer-confirmed required
+fields, layouts, and rules. Do not invent official field definitions, rates, or
+government form content, and do not repurpose Alif snapshots as Bay/Jeem.
 
 ## Guardrails for every NAQ stage
 

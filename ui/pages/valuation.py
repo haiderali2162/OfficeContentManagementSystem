@@ -45,7 +45,7 @@ from core.area_engine import (
     AreaError,
     AreaSettings,
     normalize_area_expression,
-    parse_area_expression,
+    parse_area_share_expression,
 )
 from core.models import DC_RATE_UNITS
 from services.dc_rate_service import (
@@ -298,7 +298,6 @@ def build_valuation_page(
     history_period = ft.Dropdown(
         label="Saved estimates",
         value="all",
-        width=210,
         options=[
             ft.dropdown.Option("all", "All saved dates"),
             ft.dropdown.Option("today", "Today"),
@@ -309,22 +308,21 @@ def build_valuation_page(
         data="history_period",
     )
     history_from = ft.TextField(
-        label="From date (YYYY-MM-DD)", width=190, data="history_from"
+        label="From date (YYYY-MM-DD)", data="history_from"
     )
     history_to = ft.TextField(
-        label="To date (YYYY-MM-DD)", width=190, data="history_to"
+        label="To date (YYYY-MM-DD)", data="history_to"
     )
     history_task_filter = ft.TextField(
-        label="Find task no.", width=190, data="history_task_filter"
+        label="Find task no.", data="history_task_filter"
     )
     history_waseeka_filter = ft.TextField(
-        label="Find waseeka name", width=210, data="history_waseeka_filter"
+        label="Find waseeka name", data="history_waseeka_filter"
     )
     history_status = ft.Text("", size=12, color="#475569", data="history_status")
     report_source = ft.Dropdown(
         label="Print / PDF source",
         value="selected",
-        width=260,
         options=[
             ft.dropdown.Option("selected", "Selected estimates"),
             ft.dropdown.Option("filtered", "Current filtered list"),
@@ -654,9 +652,11 @@ def build_valuation_page(
             selected_estimates.discard(estimate_id)
         _refresh_history_checkboxes()
 
+    # These four identity inputs live in a responsive row, so they stay
+    # width-flexible: the grid cell decides the width and the field fills it.
     client = ft.Dropdown(
         label="Client (optional unless required in Settings)",
-        width=260, value="none",
+        value="none",
         data="estimate_client",
         options=[
             ft.dropdown.Option("none", "No client linked"),
@@ -665,19 +665,16 @@ def build_valuation_page(
     )
     task_no = ft.TextField(
         label="Task no. (printed at the top of PDF/print)",
-        width=320,
         hint_text="e.g. 1234/26",
         data="estimate_task_no",
     )
     waseeka_name_field = ft.TextField(
         label="Waseeka name (saved with estimate)",
-        width=300,
         hint_text="e.g. Deed of sale, 12/26",
         data="estimate_waseeka_name",
     )
     registry_area_field = ft.TextField(
         label="Registry area (saved with estimate)",
-        width=260,
         hint_text="Leave blank to use the property profile area",
         data="estimate_registry_area",
     )
@@ -751,36 +748,38 @@ def build_valuation_page(
     property_profile = ft.RadioGroup(value="rural", content=ft.Row([
         ft.Radio(value="rural", label="Rural"), ft.Radio(value="urban", label="Urban"),
     ], spacing=16))
-    district = ft.AutoComplete(data="district", width=220, suggestions_max_height=220)
-    tehsil = ft.AutoComplete(data="tehsil", width=220, suggestions_max_height=220)
-    qanoongoi = ft.AutoComplete(data="qanoongoi", width=220, suggestions_max_height=220)
-    mauza = ft.AutoComplete(data="mauza", width=240, suggestions_max_height=220)
-    town = ft.AutoComplete(data="town", width=220, suggestions_max_height=220)
-    revenue_circle = ft.AutoComplete(data="revenue_circle", width=220, suggestions_max_height=220)
-    property_area = ft.AutoComplete(data="property_area", width=220, suggestions_max_height=220)
-    schedule_location = ft.AutoComplete(data="schedule_location", width=240, suggestions_max_height=220)
-    square_no = ft.AutoComplete(data="square_no", width=150, suggestions_max_height=220)
-    kila_no = ft.AutoComplete(data="kila_no", width=150, suggestions_max_height=220)
-    khasra_no = ft.TextField(label="Khasra no. (optional)", width=180)
+    # Location inputs are placed in a ResponsiveRow below; leaving their width
+    # unset lets each one fill its grid cell instead of leaving a right gap.
+    district = ft.AutoComplete(data="district", suggestions_max_height=220)
+    tehsil = ft.AutoComplete(data="tehsil", suggestions_max_height=220)
+    qanoongoi = ft.AutoComplete(data="qanoongoi", suggestions_max_height=220)
+    mauza = ft.AutoComplete(data="mauza", suggestions_max_height=220)
+    town = ft.AutoComplete(data="town", suggestions_max_height=220)
+    revenue_circle = ft.AutoComplete(data="revenue_circle", suggestions_max_height=220)
+    property_area = ft.AutoComplete(data="property_area", suggestions_max_height=220)
+    schedule_location = ft.AutoComplete(data="schedule_location", suggestions_max_height=220)
+    square_no = ft.AutoComplete(data="square_no", suggestions_max_height=220)
+    kila_no = ft.AutoComplete(data="kila_no", suggestions_max_height=220)
+    khasra_no = ft.TextField(label="Khasra no. (optional)")
     # Classification choices are DB-backed: the same unique values are shown
     # in rural and urban modes and passed to Lowest/Highest rate fetching.
-    classification = ft.Dropdown(label="Classification (optional)", width=220, options=[
+    classification = ft.Dropdown(label="Classification (optional)", options=[
         ft.dropdown.Option("none", "All / not specified"),
         *[
             ft.dropdown.Option(value, value)
             for value in list_classifications()
         ],
     ])
-    floor = ft.TextField(label="Floor (if applicable)", width=180)
+    floor = ft.TextField(label="Floor (if applicable)")
     # Searchable rate menus: the developer asked for a permanently visible
     # DC schedule dropdown with a type-to-filter entry option.
-    dc_rate_unit = ft.Dropdown(label="DC rate unit", hint_text="Unit appears when a matching rate is found", width=240, options=[
+    dc_rate_unit = ft.Dropdown(label="DC rate unit", hint_text="Unit appears when a matching rate is found", options=[
         ft.dropdown.Option(unit, RATE_UNITS[unit]) for unit in DC_RATE_UNITS
     ], menu_height=200)
-    fbr_rate_unit = ft.Dropdown(label="FBR rate unit (if available)", width=220, options=[
+    fbr_rate_unit = ft.Dropdown(label="FBR rate unit (if available)", options=[
         ft.dropdown.Option(unit, RATE_UNITS[unit]) for unit in DC_RATE_UNITS
     ], menu_height=200)
-    area_value = ft.TextField(label="Area (K-M-F or 10k5m)", width=210,
+    area_value = ft.TextField(label="Area (K-M-F or 10k5m)",
                               hint_text="e.g. 2-5-0, 10k5m, 5m, 100f; plain number = kanal")
     area_unit = ft.Dropdown(label="Area input unit", value="kmf", visible=False, options=[
         ft.dropdown.Option("kmf", "K-M-F")
@@ -874,10 +873,10 @@ def build_valuation_page(
             if restored is not None:
                 control.value = restored
     rate_match_status = ft.Text("Enter schedule details to find matching DC and FBR rates.", size=12, color="#475569")
-    marla_setting = ft.Dropdown(label="Square feet per marla", value="272", width=210, options=[
+    marla_setting = ft.Dropdown(label="Square feet per marla", value="272", options=[
         ft.dropdown.Option("272", "272 sq ft"), ft.dropdown.Option("225", "225 sq ft")
     ])
-    registry_written_value = ft.TextField(label="Registry written value (PKR)", width=230)
+    registry_written_value = ft.TextField(label="Registry written value (PKR)")
     # v0.2.43: 236C/236K can be assessed from either schedule for both rural
     # and urban deeds. "FBR when available" uses the matched FBR schedule when
     # one exists and falls back to DC otherwise; "DC schedule" always uses DC.
@@ -885,7 +884,6 @@ def build_valuation_page(
     filer_tax_basis = ft.Dropdown(
         label="236C/236K basis",
         value="fbr_when_available",
-        width=260,
         data="filer_tax_basis",
         options=[
             ft.dropdown.Option("fbr_when_available", "FBR schedule when available (else DC)"),
@@ -906,11 +904,11 @@ def build_valuation_page(
     # by revenue circle, property area, classification, location, and the
     # location square number. The fields show DB hints while typing
     # (developer note 1.3).
-    fbr_search_circle = ft.AutoComplete(width=190, suggestions_max_height=200, data="revenue_circle")
-    fbr_search_area = ft.AutoComplete(width=190, suggestions_max_height=200, data="property_area")
-    fbr_search_classification = ft.TextField(label="Classification", width=170)
-    fbr_search_location = ft.AutoComplete(width=190, suggestions_max_height=200, data="locality")
-    fbr_search_square = ft.AutoComplete(width=150, suggestions_max_height=200, data="square_no")
+    fbr_search_circle = ft.AutoComplete(suggestions_max_height=200, data="revenue_circle")
+    fbr_search_area = ft.AutoComplete(suggestions_max_height=200, data="property_area")
+    fbr_search_classification = ft.TextField(label="Classification")
+    fbr_search_location = ft.AutoComplete(suggestions_max_height=200, data="locality")
+    fbr_search_square = ft.AutoComplete(suggestions_max_height=200, data="square_no")
     fbr_search_button = ft.OutlinedButton("Search FBR schedule")
     fbr_search_status = ft.Text("", size=11, color="#64748B")
     fbr_search_result = ft.Dropdown(
@@ -926,16 +924,32 @@ def build_valuation_page(
             "and the 236C/236K fees.",
             size=11, color="#64748B",
         ),
-        ft.Row([
-            ft.Column([ft.Text("Revenue circle"), fbr_search_circle], spacing=2),
-            ft.Column([ft.Text("Property area"), fbr_search_area], spacing=2),
-            ft.Column([ft.Text("Classification"), fbr_search_classification], spacing=2),
-        ], wrap=True, spacing=6),
-        ft.Row([
-            ft.Column([ft.Text("Location"), fbr_search_location], spacing=2),
-            ft.Column([ft.Text("Location square no."), fbr_search_square], spacing=2),
-            fbr_search_button,
-        ], wrap=True, spacing=6),
+        ft.ResponsiveRow([
+            ft.Container(
+                ft.Column([ft.Text("Revenue circle"), fbr_search_circle], spacing=2),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+            ft.Container(
+                ft.Column([ft.Text("Property area"), fbr_search_area], spacing=2),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+            ft.Container(
+                ft.Column([ft.Text("Classification"), fbr_search_classification], spacing=2),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+            ft.Container(
+                ft.Column([ft.Text("Location square no."), fbr_search_square], spacing=2),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+            ft.Container(
+                ft.Column([ft.Text("Location"), fbr_search_location], spacing=2),
+                col={"xs": 12, "sm": 8, "md": 8},
+            ),
+            ft.Container(
+                ft.Column([ft.Text(""), fbr_search_button], spacing=2),
+                col={"xs": 12, "sm": 4, "md": 4},
+            ),
+        ], run_spacing=6),
         fbr_search_status,
         fbr_search_result,
     ], spacing=6)
@@ -955,7 +969,7 @@ def build_valuation_page(
     fbr_search_section = ft.Container(
         ft.Column([
             ft.Row([
-                ft.Text("Find FBR schedule (extended search)", size=13,
+                ft.Text("4. Find FBR schedule (extended search)", size=13,
                         weight=ft.FontWeight.BOLD, color="#1E293B", expand=True),
                 fbr_search_toggle_icon,
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -968,8 +982,8 @@ def build_valuation_page(
         visible=False,
     )
     constructed = ft.Checkbox(label="Property is constructed", value=False)
-    building_material_value = ft.TextField(label="Building material value (PKR)", width=230, value="0")
-    transaction_type = ft.Dropdown(label="Transaction type", value="sale", width=190, options=[
+    building_material_value = ft.TextField(label="Building material value (PKR)", value="0")
+    transaction_type = ft.Dropdown(label="Transaction type", value="sale", options=[
         ft.dropdown.Option(item, item.title()) for item in ("sale", "purchase", "gift", "transfer", "other")
     ])
     # Multiple buyers/sellers per deed: each party owns a share of the deed
@@ -997,29 +1011,60 @@ def build_valuation_page(
     def _append_party_row(role_value: str, name_value: str = "",
                           area_text: str = "", status_value: str = "unknown") -> None:
         row_controls: dict[str, Any] = {
-            "role": ft.Dropdown(label="Role", value=role_value, width=140, options=[
+            "role": ft.Dropdown(label="Role", value=role_value, options=[
                 ft.dropdown.Option("buyer", "Buyer"), ft.dropdown.Option("seller", "Seller"),
             ]),
-            "name": ft.TextField(label="Name (optional)", value=name_value, width=170),
-            "area": ft.TextField(label="Area share (K-M-F or 10k5m)", value=area_text, width=190,
-                                 hint_text="e.g. 2-5-0, 10k5m, 5m, 100f; plain number = kanal"),
-            "status": ft.Dropdown(label="Tax status", value=status_value, width=170, options=[
+            "name": ft.TextField(label="Name (optional)", value=name_value),
+            "area": ft.TextField(label="Area share (K-M-F or 10k5m)", value=area_text,
+                                 hint_text="e.g. 2-5-0, 10k5m, 5m, 100f; 1/2 = half the deed area"),
+            "same_as_deed": ft.Checkbox(
+                label="Same as deed area", value=False,
+                tooltip="Use the whole deed area from 'Valuation Rates & Area'.",
+            ),
+            "status": ft.Dropdown(label="Tax status", value=status_value, options=[
                 ft.dropdown.Option(item, label) for item, label in (
                     ("unknown", "Unknown"), ("ATL", "ATL / active filer"),
                     ("late_filer", "Late filer"), ("non_ATL", "Non-ATL / inactive"),
                 )
             ]),
         }
-        row_controls["container"] = ft.Row([
-            row_controls["role"], row_controls["name"], row_controls["area"],
-            row_controls["status"],
-            ft.OutlinedButton("Remove", on_click=_make_party_remove(row_controls)),
-        ], wrap=True, spacing=6)
+
+        def _same_as_deed_changed(_=None, controls=row_controls):
+            checked = bool(controls["same_as_deed"].value)
+            controls["area"].disabled = checked
+            if checked:
+                controls["area"].value = area_value.value or ""
+            page.update()
+
+        row_controls["same_as_deed"].on_change = _same_as_deed_changed
+        # A responsive row keeps the party controls on one line when the
+        # width allows and wraps them in a predictable order when it does
+        # not, instead of pushing the checkbox/Remove button under the
+        # nearest text box.
+        row_controls["container"] = ft.ResponsiveRow([
+            ft.Container(row_controls["role"], col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(row_controls["name"], col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(row_controls["area"], col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(row_controls["same_as_deed"], col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(row_controls["status"], col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(
+                ft.OutlinedButton("Remove", on_click=_make_party_remove(row_controls)),
+                col={"xs": 12, "sm": 6, "md": 2},
+            ),
+        ], spacing=6, run_spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER)
         party_rows.append(row_controls)
 
     _append_party_row(role_value="buyer")
     _append_party_row(role_value="seller")
     _render_party_rows()
+
+    def _sync_same_as_deed_areas(_=None):
+        for row in party_rows:
+            if row["same_as_deed"].value:
+                row["area"].value = area_value.value or ""
+
+    area_value.on_change = _sync_same_as_deed_areas
 
     custom_formula_fields: list[dict[str, Any]] = []
     custom_field_inputs: dict[str, ft.TextField] = {}
@@ -1033,7 +1078,7 @@ def build_valuation_page(
         custom_field_controls.controls.clear()
         for item in custom_formula_fields:
             key = item["field_key"]
-            field = ft.TextField(label=item["label"], width=220, hint_text="Optional numeric formula input")
+            field = ft.TextField(label=item["label"], hint_text="Optional numeric formula input")
             custom_field_inputs[key] = field
             custom_field_controls.controls.append(
                 ft.Container(field, col={"xs": 12, "md": 4})
@@ -2417,16 +2462,27 @@ def build_valuation_page(
             # are evaluated per party instead. Party areas accept the same
             # written formats as the deed area: "10" or "10k" means 10 kanal,
             # "5m" marla, "100f" square feet, "10k5m9f" or "10-5-9" the full
-            # K-M-F form (case-insensitive).
+            # K-M-F form (case-insensitive). A plain fraction such as "1/2" is
+            # read against the deed area from 'Valuation Rates & Area'.
             parties = []
             for row in party_rows:
                 area_text = (row["area"].value or "").strip()
+                party_name = (row["name"].value or "").strip() or row["role"].value or "party"
                 area_marla_text = None
-                if area_text:
+                if row["same_as_deed"].value:
+                    if area_marla <= 0:
+                        raise ValueError(
+                            f"Party '{party_name}': enter the deed area in "
+                            "'Valuation Rates & Area' before ticking "
+                            "'Same as deed area'."
+                        )
+                    area_marla_text = str(area_marla)
+                elif area_text:
                     try:
-                        area_marla_value = parse_area_expression(area_text, settings=settings)
+                        area_marla_value = parse_area_share_expression(
+                            area_text, area_marla, settings=settings,
+                        )
                     except AreaError as exc:
-                        party_name = (row["name"].value or "").strip() or row["role"].value or "party"
                         raise ValueError(f"Party '{party_name}': {exc}") from None
                     area_marla_text = str(area_marla_value)
                 parties.append({
@@ -2896,11 +2952,11 @@ def build_valuation_page(
 
     advanced_inputs = ft.Container(
         ft.ResponsiveRow([
-            ft.Container(constructed, col={"xs": 12, "md": 4}),
-            ft.Container(building_material_value, col={"xs": 12, "md": 4}),
-            ft.Container(transaction_type, col={"xs": 12, "md": 4}),
-            ft.Container(floor, col={"xs": 12, "md": 4}),
-            ft.Container(marla_setting, col={"xs": 12, "md": 4}),
+            ft.Container(constructed, col={"xs": 12, "sm": 6, "md": 4}),
+            ft.Container(building_material_value, col={"xs": 12, "sm": 6, "md": 4}),
+            ft.Container(transaction_type, col={"xs": 12, "sm": 6, "md": 4}),
+            ft.Container(floor, col={"xs": 12, "sm": 6, "md": 6}),
+            ft.Container(marla_setting, col={"xs": 12, "sm": 6, "md": 6}),
         ], run_spacing=8),
         padding=12,
         bgcolor="#F8FAFC",
@@ -2908,11 +2964,11 @@ def build_valuation_page(
         border_radius=8,
         visible=False,
     )
-    advanced_button = ft.TextButton("Show advanced calculation fields")
+    advanced_button = ft.TextButton("6. Show advanced calculation fields")
 
     def toggle_advanced_inputs(_=None):
         advanced_inputs.visible = not advanced_inputs.visible
-        advanced_button.content = "Hide advanced calculation fields" if advanced_inputs.visible else "Show advanced calculation fields"
+        advanced_button.content = "6. Hide advanced calculation fields" if advanced_inputs.visible else "6. Show advanced calculation fields"
         page.update()
 
     def switch_property_profile(_=None):
@@ -2928,14 +2984,18 @@ def build_valuation_page(
         classification_col.visible = True
         khasra_col.visible = not is_rural
         if is_rural:
-            locality_col.col = {"xs": 12, "sm": 6, "md": 6}
-            square_col.col = {"xs": 6, "sm": 3, "md": 3}
-            kila_col.col = {"xs": 6, "sm": 3, "md": 3}
-        else:
+            # Rural: two full rows of four equal cells (district/tehsil/
+            # qanoongoi/mauza, then classification/locality/square/kila).
             locality_col.col = {"xs": 12, "sm": 6, "md": 3}
-            square_col.col = {"xs": 4, "sm": 2, "md": 2}
-            kila_col.col = {"xs": 4, "sm": 2, "md": 2}
-            khasra_col.col = {"xs": 4, "sm": 2, "md": 2}
+            square_col.col = {"xs": 6, "sm": 6, "md": 3}
+            kila_col.col = {"xs": 6, "sm": 6, "md": 3}
+        else:
+            # Urban: tehsil/town/revenue circle/property area, then
+            # classification/locality with the narrower square/Kila/Khasra.
+            locality_col.col = {"xs": 12, "sm": 6, "md": 3}
+            square_col.col = {"xs": 4, "sm": 4, "md": 2}
+            kila_col.col = {"xs": 4, "sm": 4, "md": 2}
+            khasra_col.col = {"xs": 4, "sm": 4, "md": 2}
         # FBR dropdowns are no longer hidden for rural deeds here; the rate
         # refresh shows them whenever the matched locations carry FBR rows,
         # so rural FBR fees can calculate.
@@ -2963,12 +3023,14 @@ def build_valuation_page(
     )
 
     # Every input section is collapsible/expandable (developer request 4).
-    def make_collapsible_card(title: str, body_controls: list, *, visible: bool = True):
+    def make_collapsible_card(title: str, body_controls: list, *, visible: bool = True,
+                              number: int | None = None):
         body = ft.Column(body_controls, spacing=10)
         toggle_icon = ft.IconButton(
             icon=ft.Icons.EXPAND_LESS,
             tooltip="Collapse or expand this section",
         )
+        header_title = f"{number}. {title}" if number is not None else title
 
         def toggle(_=None):
             body.visible = not body.visible
@@ -2979,7 +3041,7 @@ def build_valuation_page(
 
         toggle_icon.on_click = toggle
         header = ft.Row(
-            [ft.Text(title, size=15, weight=ft.FontWeight.BOLD, color="#1E293B", expand=True),
+            [ft.Text(header_title, size=15, weight=ft.FontWeight.BOLD, color="#1E293B", expand=True),
              toggle_icon],
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
@@ -2999,12 +3061,12 @@ def build_valuation_page(
     # to a mauza, so the search can be scoped by mauza/district/tehsil,
     # and khewats saved on the DC/FBR rates tab are offered here too
     # (developer request, next batch: both stores have the same job).
-    khewat_no_field = ft.TextField(label="Khewat no.", width=180)
+    khewat_no_field = ft.TextField(label="Khewat no.")
     # Mauza scopes the khewat search and is auto-filled from the currently
     # searched schedule (rural and urban) when a row is saved; it offers
     # type-ahead hints of the available mauzas (developer request).
     khewat_mauza_scope = ft.AutoComplete(
-        data="khewat_mauza_scope", width=190, suggestions_max_height=220,
+        data="khewat_mauza_scope", suggestions_max_height=220,
     )
     khewat_mauza_col = ft.Column([
         ft.Text("Mauza (auto-filled)", size=12, weight=ft.FontWeight.W_500),
@@ -3034,13 +3096,23 @@ def build_valuation_page(
             "saved on the DC / FBR rates tab are offered here as well.",
             size=12, color="#64748B",
         ),
-        ft.Row([khewat_no_field, khewat_mauza_col, khewat_save_button,
-                khewat_load_button, khewat_view_button, khewat_duplicates_button,
-                khewat_naqsha_button],
-               wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        # Fields and actions are separate responsive bands: the two inputs
+        # fill their row, and the five buttons then form a predictable
+        # toolbar instead of wrapping underneath the text boxes.
+        ft.ResponsiveRow([
+            ft.Container(khewat_no_field, col={"xs": 12, "sm": 6, "md": 4}),
+            ft.Container(khewat_mauza_col, col={"xs": 12, "sm": 6, "md": 8}),
+        ], run_spacing=8),
+        ft.ResponsiveRow([
+            ft.Container(khewat_save_button, col={"xs": 12, "sm": 6, "md": 4}),
+            ft.Container(khewat_load_button, col={"xs": 12, "sm": 6, "md": 4}),
+            ft.Container(khewat_view_button, col={"xs": 12, "sm": 6, "md": 4}),
+            ft.Container(khewat_duplicates_button, col={"xs": 12, "sm": 6, "md": 6}),
+            ft.Container(khewat_naqsha_button, col={"xs": 12, "sm": 6, "md": 6}),
+        ], spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         khewat_pick,
         khewat_status,
-    ])
+    ], number=1)
     _saved_fbr_rows: dict[str, dict[str, Any]] = {}
 
     # Khewat schedule lookup handlers (developer request 3).
@@ -4043,10 +4115,10 @@ def build_valuation_page(
         ft.Text("Estimate inputs", size=19, weight=ft.FontWeight.BOLD),
         ft.Text("Choose Rural or Urban, enter schedule-backed location details, then enter the area in K-M-F format. Matching DC and FBR rates are fetched from saved schedules.", size=12, color="#9A3412"),
         ft.ResponsiveRow([
-            ft.Container(task_no, col={"xs": 12, "md": 3}),
-            ft.Container(waseeka_name_field, col={"xs": 12, "md": 3}),
-            ft.Container(registry_area_field, col={"xs": 12, "md": 3}),
-            ft.Container(client, col={"xs": 12, "md": 3}),
+            ft.Container(task_no, col={"xs": 12, "sm": 6, "md": 3}),
+            ft.Container(waseeka_name_field, col={"xs": 12, "sm": 6, "md": 3}),
+            ft.Container(registry_area_field, col={"xs": 12, "sm": 6, "md": 3}),
+            ft.Container(client, col={"xs": 12, "sm": 6, "md": 3}),
         ], run_spacing=8),
         naming_hint,
         khewat_section,
@@ -4065,7 +4137,7 @@ def build_valuation_page(
             location_search,
             ft.Row([rate_match_status, location_refresh_button],
                    wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        ]),
+        ], number=2),
         make_collapsible_card("Valuation Rates & Area", [
             ft.ResponsiveRow([
                 ft.Container(dc_rate_unit, col={"xs": 12, "md": 4}),
@@ -4075,12 +4147,12 @@ def build_valuation_page(
                 ft.Container(area_value, col={"xs": 12, "md": 4}),
                 # Optional written amount drives the under-valuation check
                 # (deficient amount) and the written-value fee comparison.
-                ft.Container(registry_written_value, col={"xs": 12, "md": 5}),
+                ft.Container(registry_written_value, col={"xs": 12, "md": 8}),
             ], run_spacing=8),
             ft.ResponsiveRow([
-                ft.Container(filer_tax_basis, col={"xs": 12, "md": 5}),
-                ft.Container(written_fbr_toggle, col={"xs": 12, "md": 4}),
-            ], run_spacing=8),
+                ft.Container(filer_tax_basis, col={"xs": 12, "md": 7}),
+                ft.Container(written_fbr_toggle, col={"xs": 12, "md": 5}),
+            ], run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             # Fetch the cheapest/dearest DC rate for the entered details
             # (including any single field and the classification filter).
             ft.Row([
@@ -4088,18 +4160,20 @@ def build_valuation_page(
                 ft.OutlinedButton("Lowest rate", on_click=fetch_lowest_dc_rate),
                 ft.OutlinedButton("Highest rate", on_click=fetch_highest_dc_rate),
             ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        ]),
+        ], number=3),
         fbr_search_section,
         make_collapsible_card("Buyers & sellers (deed parties)", [
             ft.Text(
                 "Add each buyer and seller with their own area share and tax status. "
                 "Areas accept 2-5-0, 10k5m, 5m, or 100f (a plain number means kanal). "
+                "Tick 'Same as deed area' for a party that owns the whole deed area, "
+                "or enter a fraction such as 1/2 or 1/4 of the deed area. "
                 "Taxes that depend on filer status are calculated per party on that party's share.",
                 size=12, color="#64748B",
             ),
             party_rows_column,
             ft.Row([ft.OutlinedButton("+ Add party", on_click=_add_party)], wrap=True, spacing=8),
-        ]),
+        ], number=5),
         advanced_button,
         advanced_inputs,
         custom_field_controls,
@@ -4130,12 +4204,17 @@ def build_valuation_page(
             "Tick the estimates to include them in a batch report.",
             size=12, color="#64748B",
         ),
+        ft.ResponsiveRow([
+            ft.Container(history_period, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(history_from, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(history_to, col={"xs": 12, "sm": 6, "md": 2}),
+            ft.Container(history_task_filter, col={"xs": 12, "sm": 6, "md": 3}),
+            ft.Container(history_waseeka_filter, col={"xs": 12, "sm": 6, "md": 3}),
+        ], run_spacing=8),
         ft.Row([
-            history_period, history_from, history_to,
-            history_task_filter, history_waseeka_filter,
             ft.Button("Apply history filters", on_click=_apply_history_filters),
             ft.OutlinedButton("Clear filters", on_click=_clear_history_filters),
-        ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.END),
+        ], wrap=True, spacing=8),
         ft.Row([
             ft.OutlinedButton("Select all shown", on_click=_select_all_history),
             ft.OutlinedButton("Clear selection", on_click=_clear_history_selection),
@@ -4143,15 +4222,24 @@ def build_valuation_page(
         ], wrap=True, spacing=8),
         history_list,
         ft.Divider(),
-        ft.Row([
-            report_source,
-            ft.Button("Print batch", on_click=_batch_report_handler("print"),
-                      tooltip="Print all estimates from the chosen source in one job"),
-            ft.OutlinedButton("Combined PDF", on_click=_batch_report_handler("pdf"),
-                              tooltip="Save all chosen estimates in one PDF"),
-            ft.OutlinedButton("Individual PDFs (ZIP)", on_click=_batch_report_handler("zip"),
-                              tooltip="Save one PDF per estimate inside a ZIP file"),
-        ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.END),
+        ft.ResponsiveRow([
+            ft.Container(report_source, col={"xs": 12, "sm": 6, "md": 3}),
+            ft.Container(
+                ft.Button("Print batch", on_click=_batch_report_handler("print"),
+                          tooltip="Print all estimates from the chosen source in one job"),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+            ft.Container(
+                ft.OutlinedButton("Combined PDF", on_click=_batch_report_handler("pdf"),
+                                  tooltip="Save all chosen estimates in one PDF"),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+            ft.Container(
+                ft.OutlinedButton("Individual PDFs (ZIP)", on_click=_batch_report_handler("zip"),
+                                  tooltip="Save one PDF per estimate inside a ZIP file"),
+                col={"xs": 12, "sm": 6, "md": 3},
+            ),
+        ], run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Row([
             ft.Text("History summary exports:", size=12, color="#475569"),
             ft.OutlinedButton("Export history CSV", on_click=history_export_handler("csv")),

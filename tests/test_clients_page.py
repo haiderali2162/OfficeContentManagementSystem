@@ -1,12 +1,29 @@
 """The FBR Clients page dialogs build against the installed Flet API."""
 
 import asyncio
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
 import flet as ft
+import pytest
 
+from services import client_format_service
 from ui.pages import clients
+
+
+@pytest.fixture(autouse=True)
+def default_client_formats(monkeypatch):
+    """Keep FBR page tests on the default formats without a live settings DB."""
+    monkeypatch.setattr(
+        client_format_service,
+        "get_client_format_settings",
+        lambda: {
+            "date_format": "%Y-%m-%d",
+            "email_template": "{name}.{cnic_last4}",
+            "email_domain": "gmail.com",
+        },
+    )
 
 
 class FakePage:
@@ -49,6 +66,7 @@ def _fake_client():
         cnic="12345-6789012-3",
         ntn_number="NTN-1",
         cnic_expiry_date=None,
+        cnic_lifetime=False,
         date_of_birth=None,
         registration_date=None,
         status_updated_date=None,
@@ -372,3 +390,138 @@ def test_password_copy_still_decrypts_only_on_click(monkeypatch):
     assert calls == [7]
     assert clipboard.copied == ["portal-secret"]
     assert "portal-secret" not in str(_fake_client())
+
+
+def _texts(root):
+    return [
+        control.value for control in _walk(root)
+        if isinstance(control, ft.Text) and isinstance(control.value, str)
+    ]
+
+
+def _field_by_label(root, label):
+    return next(
+        control for control in _walk(root)
+        if isinstance(control, ft.TextField) and control.label == label
+    )
+
+
+def _button_by_text(root, text):
+    return next(
+        control for control in _walk(root)
+        if isinstance(control, (ft.Button, ft.TextButton, ft.OutlinedButton))
+        and getattr(control, "content", "") == text
+    )
+
+
+def test_client_card_shows_cnic_expiry_date(monkeypatch):
+    """v0.2.57: each card shows the CNIC expiry in the configured format."""
+    record = _fake_client()
+    record.cnic_expiry_date = date(2030, 1, 2)
+    monkeypatch.setattr(clients, "list_clients", lambda **kwargs: [record])
+    monkeypatch.setattr(clients, "get_referrer_payment_totals", lambda: [])
+
+    root = clients.build_clients_page(FakePage())
+
+    assert any("CNIC expiry: 2030-01-02" in value for value in _texts(root))
+
+
+def test_client_card_shows_lifetime_instead_of_an_expiry_date(monkeypatch):
+    record = _fake_client()
+    record.cnic_expiry_date = None
+    record.cnic_lifetime = True
+    monkeypatch.setattr(clients, "list_clients", lambda **kwargs: [record])
+    monkeypatch.setattr(clients, "get_referrer_payment_totals", lambda: [])
+
+    root = clients.build_clients_page(FakePage())
+
+    assert any("CNIC expiry: Lifetime" in value for value in _texts(root))
+
+
+def test_client_card_shows_a_dash_when_no_expiry_is_recorded(monkeypatch):
+    _patch_client_listing(monkeypatch)
+
+    root = clients.build_clients_page(FakePage())
+
+    assert any("CNIC expiry: —" in value for value in _texts(root))
+
+
+def test_client_form_lifetime_toggle_clears_and_disables_expiry(monkeypatch):
+    _patch_client_listing(monkeypatch)
+    page = FakePage()
+    root = clients.build_clients_page(page)
+    _button_by_text(root, "Add client").on_click(None)
+    dialog = page.dialogs[-1]
+
+    expiry_field = _field_by_label(
+        dialog, "CNIC expiry date (required when CNIC is entered)"
+    )
+    lifetime = next(
+        control for control in _walk(dialog)
+        if isinstance(control, ft.Checkbox)
+        and control.label == "Lifetime CNIC (no expiry date)"
+    )
+    expiry_field.value = "2030-01-02"
+
+    lifetime.value = True
+    lifetime.on_change(None)
+    assert expiry_field.value == ""
+    assert expiry_field.disabled is True
+
+    lifetime.value = False
+    lifetime.on_change(None)
+    assert expiry_field.disabled is False
+
+
+def test_client_form_auto_generates_an_editable_email(monkeypatch):
+    _patch_client_listing(monkeypatch)
+    page = FakePage()
+    root = clients.build_clients_page(page)
+    _button_by_text(root, "Add client").on_click(None)
+    dialog = page.dialogs[-1]
+
+    _field_by_label(dialog, "Client name *").value = "Ali Raza"
+    _field_by_label(dialog, "Father name").value = "Muhammad Raza"
+    _field_by_label(dialog, "CNIC number (optional)").value = (
+        "35201-1234567-1"
+    )
+    email_field = _field_by_label(dialog, "Email *")
+
+    _button_by_text(dialog, "Auto-generate email").on_click(None)
+
+    assert email_field.value == "ali.raza.5671@gmail.com"
+    assert any(
+        "generated from the saved template" in value
+        for value in _texts(dialog)
+    )
+
+def test_clients_toolbar_uses_responsive_fields_and_buttons(monkeypatch):
+    """Search/filter fields and action buttons fill responsive grid cells."""
+    _patch_client_listing(monkeypatch)
+    root = clients.build_clients_page(FakePage())
+    controls = list(_walk(root))
+
+    search = next(
+        control for control in controls
+        if isinstance(control, ft.TextField)
+        and control.label == "Search name, CNIC, NTN, referral, or address"
+    )
+    status = next(
+        control for control in controls
+        if isinstance(control, ft.Dropdown) and control.label == "Status"
+    )
+    assert getattr(search, "width", None) is None
+    assert getattr(status, "width", None) is None
+    assert getattr(search, "col", None) == {"xs": 12, "sm": 12, "md": 6}
+    assert getattr(status, "col", None) == {"xs": 6, "sm": 4, "md": 2}
+
+    refresh = next(
+        control for control in controls
+        if isinstance(control, ft.OutlinedButton) and control.content == "Refresh"
+    )
+    assert getattr(refresh, "col", None) == {"xs": 12, "sm": 6, "md": 3}
+
+    responsive_rows = [
+        control for control in controls if isinstance(control, ft.ResponsiveRow)
+    ]
+    assert len(responsive_rows) >= 2

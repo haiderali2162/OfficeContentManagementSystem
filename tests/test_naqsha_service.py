@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
 from core.database import Base
-from services import naqsha_service
+from services import naqsha_layout_service, naqsha_service
 
 
 def test_blank_fallbacks_fill_only_empty_khewat_cells_and_row_edits_win():
@@ -368,6 +368,65 @@ def test_save_round_trip_delete_and_duplicate_skip(naqsha_database):
     assert naqsha_service.delete_naqsha_record(record["id"]) is True
     assert naqsha_service.list_naqsha_records(khewat_no="12") == []
     assert naqsha_service.delete_naqsha_record(record["id"]) is False
+
+
+def test_save_and_delete_write_read_only_history(naqsha_database):
+    context = {
+        "district": "Sheikhupura", "tehsil": "Safdarabad",
+        "qanoongoi": "Q1", "mauza": "History Mauza", "province": "Punjab",
+        "khatoni_no": "101", "source_note": "portal copy",
+    }
+    naqsha_service.save_naqsha_records(
+        context,
+        naqsha_service.build_naqsha_preview(_land_sample(), _owner_sample()),
+    )
+    record = naqsha_service.list_naqsha_records(
+        mauza="History Mauza"
+    )[0]
+
+    created = naqsha_service.list_naqsha_record_history(record["id"])
+    assert [entry["action"] for entry in created] == ["created"]
+    assert created[0]["record_id"] == record["id"]
+    assert created[0]["district"] == "Sheikhupura"
+    assert created[0]["khewat_no"] == "12"
+    assert created[0]["land_rows"] == 3
+    assert created[0]["owner_rows"] == 4
+    assert created[0]["created_at"]
+    assert created[0]["snapshot"]["khewat_no"] == "12"
+
+    # Re-saving the same import appends an "updated" snapshot without
+    # duplicating the khewat rows.
+    naqsha_service.save_naqsha_records(
+        context,
+        naqsha_service.build_naqsha_preview(_land_sample(), _owner_sample()),
+    )
+    updated = naqsha_service.list_naqsha_record_history(record["id"])
+    assert [entry["action"] for entry in updated] == ["updated", "created"]
+    assert updated[0]["land_rows"] == 3
+    assert updated[0]["owner_rows"] == 4
+
+    # A changed row is captured in the next snapshot.
+    changed = _land_sample()
+    changed[0]["killa_no"] = "99"
+    naqsha_service.save_naqsha_records(
+        context, naqsha_service.build_naqsha_preview(changed, []),
+    )
+    updated = naqsha_service.list_naqsha_record_history(record["id"])
+    assert [entry["action"] for entry in updated] == [
+        "updated", "updated", "created",
+    ]
+    assert updated[0]["land_rows"] == 4
+
+    assert naqsha_service.delete_naqsha_record(record["id"]) is True
+    assert naqsha_service.list_naqsha_record_history(record["id"]) == []
+    history = naqsha_service.list_naqsha_history()
+    assert history[0]["action"] == "deleted"
+    assert history[0]["record_id"] is None
+    assert history[0]["khewat_no"] == "12"
+    assert history[0]["land_rows"] == 4
+    assert history[0]["snapshot"]["mauza"] == "History Mauza"
+    # Every earlier snapshot survives the delete with a NULL record id.
+    assert {entry["record_id"] for entry in history} == {None}
 
 
 def test_save_requires_mauza_and_rejects_problem_rows(naqsha_database):
@@ -1353,3 +1412,336 @@ def test_saved_record_without_rounding_context_remains_exact(naqsha_database):
     assert record["land_rows"][0]["area_marla"] == stored_exact
     summary = naqsha_service.summarize_naqsha_record(record)
     assert summary["land_total_text"] == "501.1234"
+
+
+def test_naqsha_layout_document_preserves_exact_values_order_and_custom_fields():
+    land_rows = _land_sample()
+    owner_rows = _owner_sample()
+    for row in land_rows:
+        row["custom_values"] = {"mutation": "M-17"}
+    for row in owner_rows:
+        row["custom_values"] = {"cnic": "35202-0000000-1"}
+    groups = naqsha_service.build_naqsha_preview(land_rows, owner_rows)
+
+    document = naqsha_layout_service.build_naqsha_layout_document(
+        groups,
+        location={
+            "district": "Lahore", "tehsil": "Model Town",
+            "qanoongoi": "Q-1", "mauza": "Test Mauza",
+        },
+        source_note="Synthetic test source",
+        totals_unit="marla",
+        show_totals_unit=True,
+        custom_fields={
+            "land": [{"key": "mutation", "label": "Mutation No."}],
+            "owner": [{"key": "cnic", "label": "CNIC"}],
+        },
+        layout="sheet",
+    )
+
+    assert document["layout"] == "sheet"
+    assert document["location_text"] == (
+        "Lahore · Model Town · Q-1 · Test Mauza"
+    )
+    group = document["groups"][0]
+    assert group["khewat_no"] == "12"
+    assert group["land_headers"][-1] == "Mutation No."
+    assert [row[5] for row in group["land_rows"]] == [
+        "2-0-0", "2-0-0", "10k5m",
+    ]
+    assert [row[-1] for row in group["land_rows"]] == ["M-17"] * 3
+    assert group["owner_headers"][-1] == "CNIC"
+    assert [row[0] for row in group["owner_rows"]] == [
+        "Ali s/o Muhammad", "Ahmed d/o Fatima",
+        "Sara w/o Bilal", "Imran widow of Kasim",
+    ]
+    assert [row[5] for row in group["owner_rows"]] == [
+        "1-0-0", "20m", "2-0-0", "40m",
+    ]
+    assert [row[-1] for row in group["owner_rows"]] == [
+        "35202-0000000-1",
+    ] * 4
+    assert group["land_total_text"]
+    assert group["owner_total_text"]
+    # The source row dicts are not rewritten by document construction.
+    assert [row["area_text"] for row in groups[0]["land_rows"]] == [
+        "2-0-0", "2-0-0", "10k5m",
+    ]
+
+
+def test_saved_record_layout_document_keeps_saved_custom_values(
+    naqsha_database, custom_field_store,
+):
+    land_rows = _land_sample()
+    owner_rows = _owner_sample()
+    for row in land_rows:
+        row["custom_values"] = {"custom_land_1": "M-99"}
+    for row in owner_rows:
+        row["custom_values"] = {"custom_owner_1": "35202-1111111-2"}
+    groups = naqsha_service.build_naqsha_preview(land_rows, owner_rows)
+    naqsha_service.save_naqsha_records(
+        {"mauza": "Saved Mauza", "district": "Lahore"}, groups,
+    )
+    record = naqsha_service.list_naqsha_records(mauza="Saved Mauza")[0]
+
+    document = naqsha_layout_service.build_naqsha_layout_document(
+        [naqsha_service.summarize_naqsha_record(record)],
+        location=record,
+        source_note=record.get("source_note") or "",
+        totals_unit="marla",
+        show_totals_unit=True,
+        rounding=record.get("rounding") or None,
+        custom_fields={
+            "land": [{"key": "custom_land_1", "label": "Mutation No."}],
+            "owner": [{"key": "custom_owner_1", "label": "CNIC"}],
+        },
+        layout="detailed",
+    )
+
+    assert document["layout"] == "detailed"
+    assert document["location_text"].startswith("Lahore")
+    assert document["groups"][0]["land_rows"][0][-1] == "M-99"
+    assert document["groups"][0]["owner_rows"][0][-1] == "35202-1111111-2"
+    assert [row[5] for row in document["groups"][0]["land_rows"]] == [
+        "2-0-0", "2-0-0", "10k5m",
+    ]
+
+
+def test_naqsha_pdf_builds_printable_bytes_and_safe_filename():
+    groups = naqsha_service.build_naqsha_preview(
+        _land_sample(), _owner_sample(),
+    )
+    document = naqsha_layout_service.build_naqsha_layout_document(
+        groups,
+        location={"mauza": "Test Mauza"},
+        layout="sheet",
+    )
+
+    payload = naqsha_layout_service.build_naqsha_pdf(document)
+
+    assert payload.startswith(b"%PDF")
+    assert payload.rstrip().endswith(b"%%EOF")
+    assert len(payload) > 1000
+    filename = naqsha_layout_service.naqsha_pdf_filename(document)
+    assert filename.startswith("naqsha_Test_Mauza_12_")
+    assert filename.endswith(".pdf")
+
+
+def test_naqsha_layout_normalization_and_print_error(monkeypatch):
+    assert naqsha_layout_service.normalize_naqsha_layout("sheet") == "sheet"
+    assert naqsha_layout_service.normalize_naqsha_layout("unknown") == (
+        naqsha_layout_service.DEFAULT_NAQSHA_LAYOUT
+    )
+
+    def fail(*_args, **_kwargs):
+        raise naqsha_layout_service.ValuationReportError("printer unavailable")
+
+    monkeypatch.setattr(naqsha_layout_service, "print_pdf", fail)
+    with pytest.raises(naqsha_service.NaqshaError):
+        naqsha_layout_service.print_naqsha_pdf(b"%PDF", "test")
+
+
+def test_saved_share_snapshot_keeps_its_unit_when_settings_change(
+    naqsha_database, custom_field_store,
+):
+    groups = naqsha_service.build_naqsha_preview(
+        _land_sample(), _owner_sample(), share_unit="square_feet",
+    )
+    naqsha_service.save_naqsha_records(
+        {"mauza": "Share Mauza", "district": "Lahore"}, groups,
+    )
+    record = naqsha_service.list_naqsha_records(mauza="Share Mauza")[0]
+    saved_owner = record["owner_rows"][0]
+    assert saved_owner["share_calculation"]["unit"] == "square_feet"
+    assert saved_owner["share_text_corrected"].endswith("sq ft")
+
+    # A later Settings change must not rewrite the saved corrected share.
+    naqsha_service.set_naqsha_preview_defaults({
+        "share_unit": "marla",
+        "numerator_source": "owner_total",
+        "denominator_source": "owner_total",
+    })
+    summary = naqsha_service.summarize_naqsha_record(record)
+    summary_owner = summary["owner_rows"][0]
+    assert summary_owner["share_calculation"]["unit"] == "square_feet"
+    assert summary_owner["share_text_corrected"] == (
+        saved_owner["share_text_corrected"]
+    )
+    assert summary_owner["share_numerator_display"]
+    assert summary_owner["share_denominator_display"]
+
+
+def test_saved_row_without_share_snapshot_uses_current_settings(
+    naqsha_database, custom_field_store,
+):
+    from core.models import NaqshaOwnerRow
+
+    groups = naqsha_service.build_naqsha_preview(
+        _land_sample(), _owner_sample(),
+    )
+    naqsha_service.save_naqsha_records(
+        {"mauza": "Legacy Share Mauza", "district": "Lahore"}, groups,
+    )
+    record = naqsha_service.list_naqsha_records(
+        mauza="Legacy Share Mauza"
+    )[0]
+    with naqsha_service.SessionLocal.begin() as session:
+        row = session.scalars(select(NaqshaOwnerRow)).first()
+        row.share_calculation_json = "{}"
+        row.share_text_corrected = ""
+    legacy = naqsha_service.get_naqsha_record(record["id"])
+
+    naqsha_service.set_naqsha_preview_defaults({
+        "share_unit": "square_feet",
+        "numerator_source": "owner_area",
+        "denominator_source": "land_total",
+    })
+    summary = naqsha_service.summarize_naqsha_record(legacy)
+    assert summary["owner_rows"][0]["share_calculation"]["unit"] == (
+        "square_feet"
+    )
+    assert summary["owner_rows"][0]["share_text_corrected"].endswith("sq ft")
+
+
+def test_naqsha_header_rows_parse_format_and_reject_invalid_layouts():
+    text = (
+        "Khewat ^2 | Khatoni ^2 | Land details ~4\n"
+        "Square | Killa | Qism | Area"
+    )
+    rows = naqsha_service.parse_naqsha_header_rows(text)
+    assert rows[0][0] == {"text": "Khewat", "colspan": 1, "rowspan": 2}
+    assert rows[0][2] == {
+        "text": "Land details", "colspan": 4, "rowspan": 1,
+    }
+    assert [cell["text"] for cell in rows[1]] == [
+        "Square", "Killa", "Qism", "Area",
+    ]
+    assert naqsha_service.parse_naqsha_header_rows(
+        naqsha_service.format_naqsha_header_rows(rows)
+    ) == rows
+
+    with pytest.raises(naqsha_service.NaqshaError):
+        naqsha_service.parse_naqsha_header_rows("A ~* | B")
+    with pytest.raises(naqsha_service.NaqshaError):
+        naqsha_service.parse_naqsha_header_rows("A ~* | B ~*")
+
+
+def test_expand_naqsha_header_rows_fills_labels_and_rejects_overflow():
+    auto = ["Khewat", "Khatoni", "Square", "Killa", "Qism", "Area"]
+    rows = naqsha_service.parse_naqsha_header_rows(
+        "Khewat ^2 | Khatoni ^2 | Land details ~4\n"
+        "Square | Killa | Qism | Area"
+    )
+    grid = naqsha_service.expand_naqsha_header_rows(rows, auto)
+    assert grid is not None
+    assert len(grid) == 2 and len(grid[0]) == 6
+    assert grid[1][0] is None and grid[1][1] is None
+    assert grid[1][2]["text"] == "Square"
+    assert grid[1][5]["text"] == "Area"
+
+    # Columns the template does not cover receive their normal label.
+    partial = naqsha_service.expand_naqsha_header_rows(
+        naqsha_service.parse_naqsha_header_rows("A ~2"), auto,
+    )
+    assert partial[0][0]["text"] == "A"
+    assert partial[0][1] is None
+    assert [partial[0][index]["text"] for index in range(2, 6)] == [
+        "Square", "Killa", "Qism", "Area",
+    ]
+    assert naqsha_service.expand_naqsha_header_rows(
+        naqsha_service.parse_naqsha_header_rows("Too wide ~7"), auto,
+    ) is None
+
+
+def test_header_template_store_reset_and_malformed_fallback(custom_field_store):
+    saved = naqsha_service.set_naqsha_header_templates({
+        "land": "Khewat ^2 | Land details ~4\n"
+                 "Square | Killa | Qism | Area",
+        "owner": [["Owner", "Hissa"]],
+    })
+    assert saved["land"][0][0]["rowspan"] == 2
+    assert saved["land"][0][1]["colspan"] == 4
+    assert saved["owner"][0][1]["text"] == "Hissa"
+    assert naqsha_service.get_naqsha_header_templates() == saved
+
+    custom_field_store[naqsha_service.NAQSHA_HEADER_TEMPLATES_KEY] = {
+        "land": "A ~* | B",  # malformed: '~*' must be last
+    }
+    repaired = naqsha_service.get_naqsha_header_templates()
+    assert repaired == {"land": [], "owner": []}
+
+    assert naqsha_service.reset_naqsha_header_templates() == {
+        "land": [], "owner": [],
+    }
+
+
+def test_layout_document_compiles_headers_placeholders_and_direction():
+    groups = naqsha_service.build_naqsha_preview(
+        _land_sample(), _owner_sample(),
+    )
+    document = naqsha_layout_service.build_naqsha_layout_document(
+        groups,
+        location={
+            "district": "Lahore", "tehsil": "Model Town",
+            "qanoongoi": "Q-1", "mauza": "Header Mauza",
+        },
+        direction="rtl",
+        header_templates={
+            "land": naqsha_service.parse_naqsha_header_rows(
+                "Khewat ^2 | Khatoni ^2 | Land details ~4\n"
+                "Square | Killa | Qism | Area"
+            ),
+            "owner": naqsha_service.parse_naqsha_header_rows(
+                "Owner ^2 | Hissa ^2 | {mauza} / Khewat {khewat_no} ~5\n"
+                "Name | Relation | Parent | Qaum | Raqba"
+            ),
+        },
+    )
+    assert document["direction"] == "rtl"
+    assert naqsha_layout_service.normalize_naqsha_direction("unknown") == "ltr"
+    group = document["groups"][0]
+    assert group["land_header_rows"][0][2]["text"] == "Land details"
+    assert group["land_header_rows"][1][0] is None
+    assert group["owner_header_rows"][0][2]["text"] == (
+        "Header Mauza / Khewat 12"
+    )
+    assert group["land_header_warnings"] == []
+
+    unknown = naqsha_layout_service.build_naqsha_layout_document(
+        groups,
+        header_templates={
+            "land": naqsha_service.parse_naqsha_header_rows(
+                "{not_a_field}"
+            ),
+            "owner": [],
+        },
+    )
+    assert unknown["groups"][0]["land_header_rows"][0][0]["text"] == (
+        "{not_a_field}"
+    )
+    assert any(
+        "not_a_field" in warning
+        for warning in unknown["groups"][0]["land_header_warnings"]
+    )
+
+
+def test_pdf_renders_merged_headers_and_rtl_without_error():
+    groups = naqsha_service.build_naqsha_preview(
+        _land_sample(), _owner_sample(),
+    )
+    document = naqsha_layout_service.build_naqsha_layout_document(
+        groups,
+        location={"mauza": "PDF Header Mauza"},
+        layout="sheet",
+        direction="rtl",
+        header_templates={
+            "land": naqsha_service.parse_naqsha_header_rows(
+                "Khewat ^2 | Khatoni ^2 | Land details ~4\n"
+                "Square | Killa | Qism | Area"
+            ),
+            "owner": [],
+        },
+    )
+    payload = naqsha_layout_service.build_naqsha_pdf(document)
+    assert payload.startswith(b"%PDF")
+    assert payload.rstrip().endswith(b"%%EOF")

@@ -55,6 +55,24 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # -> v0.2.52 (Naqsha rounding rechecks immediately; per-column Raqba rounding
 # also drives totals/checkage so tiny checkage artifacts clear) -> v0.2.53
 # (global Naqsha preview defaults for totals/share units, share sources, unit
-# labels, clear behavior, and rounding).
+# labels, clear behavior, and rounding) -> v0.2.54 (selectable Naqsha detailed
+# tables and print-friendly sheet layouts for preview and saved khewats, with
+# exact source values/custom fields and generated PDF/Windows print output)
+# -> v0.2.55 (frozen one-per-khewat Naqsha Alif snapshots built only from saved
+# data, with on-screen viewing plus PDF/print and explicit refresh) -> v0.2.56
+# (Alif keeps saved corrected-share units, global LTR/RTL layout direction, and
+# reusable merged header rows for land/owner tables in preview, Alif, and PDF)
+# -> v0.2.57 (FBR Clients card expiry/lifetime display, configurable date
+# formats, CNIC with or without dashes, settings-driven email auto-generation,
+# and a password generator that always includes a capital letter and @) ->
+# v0.2.58 (Naqsha Excel exports for the live preview and saved-khewat search
+# results, plus read-only saved-khewat history and reuse-into-preview) ->
+# v0.2.59 (Valuation Calculate tab: numbered form sections, "Same as deed area"
+# for deed parties, and fractional party areas such as 1/2 or 1/4 of the deed)
+# -> v0.2.60 (responsive Calculate-tab layout: fields and party rows fill the
+# available width instead of leaving right-side gaps or wrapping buttons and
+# checkboxes under unrelated inputs).
+# -> v0.2.61 (same responsive layout treatment applied app-wide: Dashboard,
+# Area Calculator, FBR Clients, DC Rates, Naqsha, and Settings).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.53"
+APP_VERSION = "0.2.61"

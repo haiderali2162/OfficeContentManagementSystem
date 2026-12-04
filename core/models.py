@@ -48,6 +48,9 @@ class Client(Base):
         String(30), unique=True, index=True
     )
     cnic_expiry_date: Mapped[Optional[date]] = mapped_column(Date)
+    # v0.2.57: some CNICs are issued for life rather than an expiry date.
+    # The flag lets the form/import record "Lifetime" without inventing a date.
+    cnic_lifetime: Mapped[bool] = mapped_column(Boolean, default=False)
     date_of_birth: Mapped[Optional[date]] = mapped_column(Date)
     registration_date: Mapped[Optional[date]] = mapped_column(Date)
     status_updated_date: Mapped[Optional[date]] = mapped_column(Date)
@@ -972,6 +975,10 @@ class NaqshaRecord(Base):
     owner_rows: Mapped[list["NaqshaOwnerRow"]] = relationship(
         back_populates="record", cascade="all, delete-orphan", passive_deletes=True
     )
+    alif_document: Mapped[Optional["NaqshaAlifDocument"]] = relationship(
+        back_populates="record", uselist=False,
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
 
 
 class NaqshaLandRow(Base):
@@ -1054,3 +1061,84 @@ class NaqshaOwnerRow(Base):
     )
 
     record: Mapped["NaqshaRecord"] = relationship(back_populates="owner_rows")
+
+
+class NaqshaAlifDocument(Base):
+    """A saved Alif snapshot generated from one Naqsha khewat (NAQ-3).
+
+    The snapshot is deliberately separate from the imported land/owner rows:
+    editing or re-saving the khewat does not rewrite an existing Alif
+    document. The user can explicitly refresh it from the current khewat.
+    The snapshot stores only data already present on the saved khewat; no
+    official government fields, rates, or legal rules are added.
+    """
+
+    __tablename__ = "naqsha_alif_documents"
+    __table_args__ = (
+        UniqueConstraint("record_id", name="uq_naqsha_alif_record"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    record_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_records.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    # Location and khewat identifiers are copied into the snapshot row so a
+    # saved Alif document remains searchable/printable even when the parent
+    # khewat is displayed through a different query.
+    district: Mapped[str] = mapped_column(String(120), default="", server_default="", nullable=False)
+    tehsil: Mapped[str] = mapped_column(String(120), default="", server_default="", nullable=False)
+    qanoongoi: Mapped[str] = mapped_column(String(200), default="", server_default="", nullable=False)
+    mauza: Mapped[str] = mapped_column(String(200), nullable=False)
+    khewat_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    # Full rendered document snapshot (JSON). The source rows are never
+    # rewritten when this snapshot is created or refreshed.
+    snapshot_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now,
+        nullable=False,
+    )
+
+    record: Mapped["NaqshaRecord"] = relationship(back_populates="alif_document")
+
+
+class NaqshaRecordHistory(Base):
+    """One saved-state audit entry for a Naqsha khewat (NAQ-5).
+
+    History is additive and read-only: every explicit save records a snapshot
+    of the khewat after rows are merged, and deleting a khewat records the
+    final snapshot before removal. The snapshot copies the location/khewat
+    fields so it stays readable even though ``record_id`` is set to NULL when
+    the parent khewat is deleted.
+    """
+
+    __tablename__ = "naqsha_record_history"
+    __table_args__ = (
+        Index("ix_naqsha_history_record", "record_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    record_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("naqsha_records.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # "created", "updated", or "deleted".
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    district: Mapped[str] = mapped_column(String(120), default="", server_default="", nullable=False)
+    tehsil: Mapped[str] = mapped_column(String(120), default="", server_default="", nullable=False)
+    qanoongoi: Mapped[str] = mapped_column(String(200), default="", server_default="", nullable=False)
+    mauza: Mapped[str] = mapped_column(String(200), default="", server_default="", nullable=False)
+    khewat_no: Mapped[str] = mapped_column(String(100), default="", server_default="", nullable=False)
+    snapshot_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )

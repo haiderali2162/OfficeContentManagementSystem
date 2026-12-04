@@ -5,7 +5,9 @@ import flet as ft
 from services.dashboard_service import get_dashboard_stats
 
 
-def metric_card(title: str, value: str, description: str):
+def metric_card(title: str, value: str, description: str, col):
+    # The card fills its responsive grid cell; the grid decides the width so
+    # the dashboard uses the full window instead of leaving a gap on the right.
     return ft.Container(
         content=ft.Column(
             controls=[
@@ -24,11 +26,11 @@ def metric_card(title: str, value: str, description: str):
             ],
             spacing=8,
         ),
-        width=340,
         padding=20,
         bgcolor="#FFFFFF",
         border_radius=12,
         border=ft.Border.all(1, "#E2E8F0"),
+        col=col,
     )
 
 
@@ -66,42 +68,47 @@ def build_dashboard() -> ft.Control:
     area_calcs = stats.get("area_calculations", 0)
     naqsha = stats.get("naqsha_records", 0)
 
-    metrics = ft.Row(
+    metrics = ft.ResponsiveRow(
         controls=[
             metric_card(
                 "FBR Clients",
                 str(total_clients),
                 f"{active} active · {pending} pending · {inactive} inactive",
+                {"xs": 12, "sm": 6, "md": 4},
             ),
             metric_card(
                 "Valuation Records",
                 str(dc_rates + fbr_rates),
                 f"{dc_rates} DC · {fbr_rates} FBR schedule rows",
+                {"xs": 12, "sm": 6, "md": 4},
             ),
             metric_card(
                 "Saved Estimates",
                 str(estimates),
                 "Valuation & Taxes calculation history",
+                {"xs": 12, "sm": 6, "md": 4},
             ),
         ],
         spacing=16,
-        wrap=True,
+        run_spacing=16,
     )
-    secondary = ft.Row(
+    secondary = ft.ResponsiveRow(
         controls=[
             metric_card(
                 "Area Calculations",
                 str(area_calcs),
                 "Area Calculator history entries",
+                {"xs": 12, "sm": 6, "md": 6},
             ),
             metric_card(
                 "Naqsha Khewats",
                 str(naqsha),
                 "Saved land & owner records",
+                {"xs": 12, "sm": 6, "md": 6},
             ),
         ],
         spacing=16,
-        wrap=True,
+        run_spacing=16,
     )
 
     recent_estimates_controls: list[ft.Control] = []
@@ -127,7 +134,7 @@ def build_dashboard() -> ft.Control:
             size=12, color="#64748B",
         ))
 
-    activity = ft.Row(
+    activity = ft.ResponsiveRow(
         controls=[
             ft.Container(
                 ft.Column([
@@ -135,7 +142,7 @@ def build_dashboard() -> ft.Control:
                             weight=ft.FontWeight.BOLD),
                     *recent_estimates_controls,
                 ], spacing=6, scroll=ft.ScrollMode.AUTO, height=240),
-                width=520,
+                col={"xs": 12, "md": 6},
                 padding=16,
                 bgcolor="#FFFFFF",
                 border=ft.Border.all(1, "#E2E8F0"),
@@ -147,7 +154,7 @@ def build_dashboard() -> ft.Control:
                             weight=ft.FontWeight.BOLD),
                     *recent_clients_controls,
                 ], spacing=6, scroll=ft.ScrollMode.AUTO, height=240),
-                width=520,
+                col={"xs": 12, "md": 6},
                 padding=16,
                 bgcolor="#FFFFFF",
                 border=ft.Border.all(1, "#E2E8F0"),
@@ -155,7 +162,7 @@ def build_dashboard() -> ft.Control:
             ),
         ],
         spacing=16,
-        wrap=True,
+        run_spacing=16,
     )
 
     return ft.Column(

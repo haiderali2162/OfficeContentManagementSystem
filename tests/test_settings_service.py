@@ -700,3 +700,125 @@ def test_invalid_stored_atl_archive_settings_fall_back_and_reset(
     assert settings_service.reset_atl_psid_archive_settings() == (
         settings_service.DEFAULT_ATL_PSID_ARCHIVE_SETTINGS
     )
+
+
+# --------------------------------------------------------------------------
+# FBR Clients date/email format settings (v0.2.57).
+# --------------------------------------------------------------------------
+
+def test_client_format_settings_defaults(settings_database):
+    assert settings_service.get_client_format_settings() == (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS
+    )
+    assert (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS["date_format"]
+        == "%Y-%m-%d"
+    )
+    assert (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS["email_domain"]
+        == "gmail.com"
+    )
+
+
+def test_client_format_settings_round_trip_and_partial_merge(
+    settings_database
+):
+    saved = settings_service.set_client_format_settings({
+        "date_format": "%d-%m-%Y",
+        "email_template": "lom.{name}.{cnic_last4}",
+        "email_domain": "@yopmail.com",
+    })
+    assert saved == {
+        "date_format": "%d-%m-%Y",
+        "email_template": "lom.{name}.{cnic_last4}",
+        "email_domain": "yopmail.com",
+    }
+    assert settings_service.get_client_format_settings() == saved
+
+    # A partial update keeps the values it does not mention.
+    updated = settings_service.set_client_format_settings({
+        "email_domain": "outlook.com",
+    })
+    assert updated["date_format"] == "%d-%m-%Y"
+    assert updated["email_template"] == "lom.{name}.{cnic_last4}"
+    assert updated["email_domain"] == "outlook.com"
+
+
+def test_client_format_settings_reject_invalid_date_patterns(
+    settings_database
+):
+    with pytest.raises(settings_service.SettingsError, match="one day"):
+        settings_service.set_client_format_settings({"date_format": "%d-%Y"})
+    with pytest.raises(settings_service.SettingsError, match="supports only"):
+        settings_service.set_client_format_settings({
+            "date_format": "%d/%m/%Y %H",
+        })
+    with pytest.raises(
+        settings_service.SettingsError, match="cannot be empty"
+    ):
+        settings_service.set_client_format_settings({"date_format": "  "})
+    with pytest.raises(settings_service.SettingsError, match="Unsupported"):
+        settings_service.set_client_format_settings({"unknown": "x"})
+    assert settings_service.get_client_format_settings() == (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS
+    )
+
+
+def test_client_format_settings_reject_bad_email_template_and_domain(
+    settings_database
+):
+    with pytest.raises(settings_service.SettingsError, match="before @"):
+        settings_service.set_client_format_settings({
+            "email_template": "ali@gmail.com",
+        })
+    with pytest.raises(
+        settings_service.SettingsError, match="Unsupported email placeholder"
+    ):
+        settings_service.set_client_format_settings({
+            "email_template": "{name}.{unknown}",
+        })
+    with pytest.raises(
+        settings_service.SettingsError, match="unmatched braces"
+    ):
+        settings_service.set_client_format_settings({
+            "email_template": "{name",
+        })
+    with pytest.raises(settings_service.SettingsError, match="look like"):
+        settings_service.set_client_format_settings({
+            "email_domain": "not a domain",
+        })
+    assert settings_service.get_client_format_settings() == (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS
+    )
+
+
+def test_invalid_stored_client_format_fields_fall_back_individually(
+    settings_database
+):
+    settings_service.set_setting(
+        settings_service.CLIENT_FORMAT_KEY,
+        {
+            "date_format": "%d-%m-%Y",
+            "email_template": "{bad}",
+            "email_domain": "gmail.com",
+        },
+    )
+    loaded = settings_service.get_client_format_settings()
+    assert loaded["date_format"] == "%d-%m-%Y"
+    assert loaded["email_template"] == (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS["email_template"]
+    )
+    assert loaded["email_domain"] == "gmail.com"
+
+
+def test_reset_client_format_settings_restores_defaults(settings_database):
+    settings_service.set_client_format_settings({
+        "date_format": "%d/%m/%Y",
+        "email_domain": "yopmail.com",
+    })
+    assert settings_service.reset_client_format_settings() == (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS
+    )
+    assert settings_service.get_client_format_settings() == (
+        settings_service.DEFAULT_CLIENT_FORMAT_SETTINGS
+    )

@@ -339,6 +339,43 @@ def test_legacy_estimates_get_identity_columns_and_snapshot_backfill(tmp_path):
         engine.dispose()
 
 
+def test_legacy_clients_get_cnic_lifetime_column_additively(tmp_path):
+    """A legacy clients table gains the lifetime flag without data loss."""
+    from core.database import migrate_client_columns
+
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'legacy_clients.sqlite3').as_posix()}"
+    )
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE clients ("
+                "id INTEGER PRIMARY KEY, name VARCHAR(200) NOT NULL, "
+                "cnic VARCHAR(20), cnic_expiry_date DATE)"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO clients (id, name, cnic, cnic_expiry_date) "
+                "VALUES (1, 'Legacy', '35201-1234567-1', '2030-01-01')"
+            )
+
+        migrate_client_columns(engine)
+        # Startup runs this every launch; a second pass must be a safe no-op.
+        migrate_client_columns(engine)
+
+        columns = {
+            item["name"] for item in inspect(engine).get_columns("clients")
+        }
+        assert "cnic_lifetime" in columns
+        with engine.connect() as connection:
+            row = connection.exec_driver_sql(
+                "SELECT name, cnic, cnic_expiry_date, cnic_lifetime "
+                "FROM clients WHERE id=1"
+            ).first()
+            assert row == ("Legacy", "35201-1234567-1", "2030-01-01", 0)
+    finally:
+        engine.dispose()
+
+
 def test_khewat_rhz_migration_preserves_rows_and_allows_new_year_versions(tmp_path):
     database_path = tmp_path / "legacy_khewats.sqlite3"
     engine = create_engine(f"sqlite:///{database_path.as_posix()}")

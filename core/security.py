@@ -63,7 +63,12 @@ def decrypt_secret(value: bytes | None) -> str | None:
 
 
 def generate_secure_password(length: int = 20) -> str:
-    """Return a cryptographically random password with mixed character sets."""
+    """Return a random password containing a capital letter and an ``@``.
+
+    v0.2.57: the generator guarantees both requirements on every call instead
+    of relying on a mixed alphabet, while still including lower-case letters,
+    digits, and other symbols in the remaining positions.
+    """
     import secrets
     import string
 
@@ -74,6 +79,7 @@ def generate_secure_password(length: int = 20) -> str:
         string.ascii_lowercase,
         string.ascii_uppercase,
         string.digits,
+        "@",
         "!@#$%^&*()-_=+",
     ]
     characters = [secrets.choice(group) for group in groups]
