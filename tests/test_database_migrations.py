@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from core.database import (
     migrate_khewat_schema,
     migrate_naqsha_custom_columns,
+    migrate_naqsha_jeem_owner_columns,
     migrate_naqsha_rounding_columns,
     migrate_naqsha_share_metadata_columns,
     migrate_tax_rule_columns,
@@ -460,5 +461,50 @@ def test_khewat_rhz_migration_preserves_rows_and_allows_new_year_versions(tmp_pa
         assert len(list(tmp_path.glob("legacy_khewats.pre_khewat_rhz_*.sqlite3"))) == 1
         with engine.connect() as connection:
             assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+    finally:
+        engine.dispose()
+
+
+def test_legacy_jeem_owner_rows_get_override_column_additively(tmp_path):
+    """Old Jeem owner rows gain the override flag without changing values."""
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'legacy_jeem_owner.sqlite3').as_posix()}"
+    )
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                CREATE TABLE naqsha_jeem_wanda_owners (
+                    id INTEGER PRIMARY KEY,
+                    wanda_id INTEGER NOT NULL,
+                    owner_row_id INTEGER NOT NULL,
+                    owner_name VARCHAR(200) NOT NULL DEFAULT '',
+                    ownership_text VARCHAR(60) NOT NULL DEFAULT '',
+                    ownership_marla NUMERIC(14, 4),
+                    share_text VARCHAR(60) NOT NULL DEFAULT '',
+                    sort_order INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+            connection.exec_driver_sql(
+                "INSERT INTO naqsha_jeem_wanda_owners "
+                "(id, wanda_id, owner_row_id, owner_name, ownership_text, "
+                "ownership_marla, share_text, sort_order) "
+                "VALUES (5, 1, 9, 'Ali', '2-0-0', 40, '1/1', 1)"
+            )
+
+        migrate_naqsha_jeem_owner_columns(engine)
+        # Startup runs this every launch; a second pass must be a safe no-op.
+        migrate_naqsha_jeem_owner_columns(engine)
+
+        columns = {
+            item["name"]
+            for item in inspect(engine).get_columns("naqsha_jeem_wanda_owners")
+        }
+        assert "allow_exceed_ownership" in columns
+        with engine.connect() as connection:
+            row = connection.exec_driver_sql(
+                "SELECT owner_name, ownership_text, ownership_marla, "
+                "allow_exceed_ownership FROM naqsha_jeem_wanda_owners WHERE id=5"
+            ).first()
+            assert row == ("Ali", "2-0-0", 40, 0)
     finally:
         engine.dispose()

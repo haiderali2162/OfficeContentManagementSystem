@@ -1392,6 +1392,11 @@ class NaqshaJeemWandaOwner(Base):
     share_text: Mapped[str] = mapped_column(
         String(60), default="", server_default="", nullable=False
     )
+    # v0.2.65: the user may deliberately allow this owner row to exceed the
+    # owner's remaining Alif ownership for this Wanda. Defaults to no override.
+    allow_exceed_ownership: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
     sort_order: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )

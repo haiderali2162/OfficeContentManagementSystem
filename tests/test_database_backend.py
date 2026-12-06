@@ -466,6 +466,10 @@ def test_initialize_database_runs_migrations_on_sqlite_dialects(monkeypatch):
         lambda: calls.append("naqsha_rounding"),
     )
     monkeypatch.setattr(
+        core_database, "migrate_naqsha_jeem_owner_columns",
+        lambda: calls.append("naqsha_jeem_owner"),
+    )
+    monkeypatch.setattr(
         core_database, "migrate_khewat_schema", lambda: calls.append("khewat")
     )
 
@@ -473,7 +477,7 @@ def test_initialize_database_runs_migrations_on_sqlite_dialects(monkeypatch):
 
     assert calls == [
         "create_all", "client", "valuation", "tax_rules", "naqsha_custom",
-        "naqsha_share", "naqsha_rounding", "khewat",
+        "naqsha_share", "naqsha_rounding", "naqsha_jeem_owner", "khewat",
     ]
 
 

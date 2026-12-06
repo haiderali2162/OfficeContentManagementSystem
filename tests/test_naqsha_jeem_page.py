@@ -522,3 +522,113 @@ def test_jeem_delete_plan_resets_after_confirmation(monkeypatch):
     assert _text_containing(parent, "Jeem plan deleted")
     assert _field_by_key(parent, "jeem_wanda_no_0").value == "1"
     assert _field_by_key(parent, "jeem_wanda_no_1").value == "2"
+
+
+def test_jeem_owner_list_is_searchable_and_marks_fully_used(monkeypatch):
+    state = _state()
+    state["plan"] = {
+        "note": "",
+        "wandas": [
+            {
+                "wanda_no": "1", "name": "",
+                "owners": [{
+                    "owner_row_id": 1,
+                    "ownership_text": "4-0-0",
+                    "allow_exceed_ownership": False,
+                }],
+                "land_parts": [{
+                    "land_row_id": 1, "part_label": "1/1",
+                    "area_text": "4-0-0",
+                }],
+            },
+            {
+                "wanda_no": "2", "name": "",
+                "owners": [{
+                    "owner_row_id": 2,
+                    "ownership_text": "4-0-0",
+                    "allow_exceed_ownership": False,
+                }],
+                "land_parts": [{
+                    "land_row_id": 1, "part_label": "1/2",
+                    "area_text": "4-0-0",
+                }],
+            },
+        ],
+    }
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    owner_select = _dropdown_by_key(dialog, "jeem_owner_select_1_0")
+    assert owner_select.enable_filter is True
+    ali = next(option for option in owner_select.options if option.key == "1")
+    ahmed = next(option for option in owner_select.options if option.key == "2")
+    # Ali used all his Alif area in Wanda 1, so Wanda 2 must not select him.
+    assert ali.disabled is True
+    assert ali.content is not None
+    assert "fully used" in ali.text
+    assert ahmed.disabled is False
+
+
+def test_jeem_override_checkbox_is_saved(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    owner_select = _dropdown_by_key(dialog, "jeem_owner_select_0_0")
+    owner_select.value = "1"
+    owner_select.on_select(SimpleNamespace(control=owner_select))
+
+    override = _checkbox_by_label(
+        page.dialogs[-1], "Allow exceeding remaining here"
+    )
+    assert override.value is False
+    override.value = True
+    override.on_change(SimpleNamespace(control=override))
+
+    asyncio.run(_button(page.dialogs[-1], "Save plan").on_click(object()))
+    assert state["save_calls"][0]["wandas"][0]["owners"][0][
+        "allow_exceed_ownership"
+    ] is True
+
+
+def test_jeem_live_wanda_totals_update(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    owner_select = _dropdown_by_key(dialog, "jeem_owner_select_0_0")
+    owner_select.value = "1"
+    owner_select.on_select(SimpleNamespace(control=owner_select))
+    land_select = _dropdown_by_key(
+        page.dialogs[-1], "jeem_land_select_0_0"
+    )
+    land_select.value = "1"
+    land_select.on_select(SimpleNamespace(control=land_select))
+    land_area = _field_by_key(
+        page.dialogs[-1], "jeem_land_area_0_0"
+    )
+    land_area.value = "4-0-0"
+    land_area.on_change(SimpleNamespace(control=land_area))
+
+    live = _find(
+        page.dialogs[-1],
+        lambda item: isinstance(item, ft.Text)
+        and getattr(item, "key", None) == "jeem_wanda_live_0",
+    )
+    assert live is not None
+    assert "4-0-0" in live.value
+    assert "OK" in live.value
+
+
+def test_jeem_area_format_selector_persists(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    selector = _dropdown_by_label(dialog, "Area display unit")
+    assert selector.value == "kmf"
+    selector.value = "square_feet"
+    selector.on_select(SimpleNamespace(control=selector))
+    assert state["settings"]["area_format"] == "square_feet"
+
+    owner_select = _dropdown_by_key(
+        page.dialogs[-1], "jeem_owner_select_0_0"
+    )
+    ali = next(option for option in owner_select.options if option.key == "1")
+    assert "21760" in ali.text

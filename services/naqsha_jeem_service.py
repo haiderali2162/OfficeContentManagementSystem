@@ -10,8 +10,10 @@ snapshot. It validates, but never guesses, the following:
 
 * each Wanda's owner ownership total must equal its land-area total;
 * all Wandas together must equal the khewat totals;
-* an owner's ownership across all Wandas cannot exceed the owner's original
-  Alif ownership when ``enforce_ownership_limit`` is on (default);
+* an owner's remaining ownership for each Wanda is the original Alif ownership
+  minus the amount already assigned in earlier Wandas. Per-row over-limit use
+  is blocked when ``enforce_ownership_limit`` is on, unless that owner row
+  carries the user's explicit override;
 * split parts must equal the original land row area.
 
 No official government form content, rate, or legal rule is added.
@@ -27,6 +29,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from core.area_engine import AreaSettings, LandArea
 from core.database import SessionLocal
 from core.models import (
     NaqshaJeemPlan,
@@ -41,9 +44,22 @@ from services.settings_service import get_setting, set_setting
 
 JEEM_SETTINGS_KEY = "naqsha.jeem.settings"
 JEEM_DOCUMENT_TYPE = "jeem"
-JEEM_SNAPSHOT_VERSION = 1
+JEEM_SNAPSHOT_VERSION = 2
 JEEM_TITLE = "Naqsha Jeem"
 MINIMUM_WANDAS = 2
+
+# v0.2.65: the screen can show remaining areas and live totals in the same
+# units as the rest of the Naqsha pages. ``kmf`` is the familiar Patwari
+# Kanal-Marla-Feet notation; the other keys mirror ``naqsha_service.AREA_UNITS``.
+JEEM_AREA_FORMATS = ("kmf", "marla", "square_feet", "kanal", "sarsahi")
+JEEM_AREA_FORMAT_LABELS = {
+    "kmf": "Kanal-Marla-Feet (K-M-F)",
+    "marla": "Marla",
+    "square_feet": "Square feet",
+    "kanal": "Kanal",
+    "sarsahi": "Sarsahi",
+}
+_AREA_SETTINGS = AreaSettings()
 
 JEEM_HEADING_DEFAULTS: dict[str, dict[str, str]] = {
     "wanda_no": {"en": "Wanda no.", "ur": "وندہ نمبر"},
@@ -77,6 +93,9 @@ DEFAULT_JEEM_SETTINGS = {
     "enforce_ownership_limit": True,
     "heading_language": "urdu",
     "headings": JEEM_HEADING_DEFAULTS,
+    # v0.2.65: display unit for remaining areas and live totals on screen.
+    # Saved PDF/Excel totals keep their existing decimal-marla wording.
+    "area_format": "kmf",
 }
 HEADING_LANGUAGES = ("urdu", "english", "both")
 
@@ -132,6 +151,11 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
     language = str(source.get("heading_language") or defaults["heading_language"])
     if language not in HEADING_LANGUAGES:
         language = defaults["heading_language"]
+    area_format = str(
+        source.get("area_format") or defaults["area_format"]
+    ).strip().lower()
+    if area_format not in JEEM_AREA_FORMATS:
+        area_format = defaults["area_format"]
     return {
         "allow_multi_wanda_owners": _as_bool(
             source.get("allow_multi_wanda_owners"),
@@ -143,6 +167,7 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
         ),
         "heading_language": language,
         "headings": _normalize_headings(source.get("headings")),
+        "area_format": area_format,
     }
 
 
@@ -230,6 +255,88 @@ def _parse_area(raw: Any, label: str) -> Decimal | None:
         raise NaqshaJeemError(f"{label}: {exc}") from exc
 
 
+def _lenient_area(raw: Any) -> Decimal | None:
+    """Parse an optional draft area, treating blank/invalid text as absent."""
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        return naqsha_service.parse_area_marla(raw)
+    except naqsha_service.NaqshaError:
+        return None
+
+
+def format_jeem_area(
+    value_marla: Decimal | None,
+    settings: dict[str, Any] | None = None,
+    *,
+    with_unit: bool = False,
+) -> str:
+    """Render an exact marla value in the Jeem screen's selected display unit."""
+    if value_marla is None:
+        return "—"
+    settings = settings or get_jeem_settings()
+    area_format = (
+        settings.get("area_format")
+        or DEFAULT_JEEM_SETTINGS["area_format"]
+    )
+    if area_format == "kmf":
+        sign = "-" if value_marla < 0 else ""
+        area = LandArea(
+            abs(value_marla) * _AREA_SETTINGS.square_feet_per_marla
+        )
+        text = f"{sign}{area.format(_AREA_SETTINGS)}"
+        return f"{text} K-M-F" if with_unit else text
+    return naqsha_service.format_area_in_unit(
+        value_marla, area_format, with_unit=with_unit
+    )
+
+
+def remaining_by_wanda(
+    plan: dict[str, Any],
+    owner_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[int, Decimal | None]]:
+    """Return each owner's unused Alif ownership before every Wanda.
+
+    The value shown for a Wanda is the owner's original Alif area minus the
+    amount already assigned to that owner in *earlier* Wandas. It is clamped at
+    zero so a fully used owner is never shown with negative ownership. This is
+    a pure helper: it works on saved plan dictionaries and on unsaved UI drafts,
+    and raises nothing for blank or invalid draft text.
+    """
+    originals: dict[int, Decimal | None] = {}
+    for row in owner_rows or []:
+        try:
+            owner_id = int(row.get("id"))
+        except (TypeError, ValueError):
+            continue
+        originals[owner_id] = _to_decimal(row.get("area_marla"))
+    used: dict[int, Decimal] = {
+        owner_id: Decimal("0") for owner_id in originals
+    }
+    result: list[dict[int, Decimal | None]] = []
+    for wanda in plan.get("wandas", []) or []:
+        before: dict[int, Decimal | None] = {}
+        for owner_id, original in originals.items():
+            if original is None:
+                before[owner_id] = None
+                continue
+            remaining = original - used[owner_id]
+            before[owner_id] = remaining if remaining > 0 else Decimal("0")
+        result.append(before)
+        for owner in wanda.get("owners", []) or []:
+            try:
+                owner_id = int(owner.get("owner_row_id"))
+            except (TypeError, ValueError):
+                continue
+            if owner_id not in used:
+                continue
+            amount = _to_decimal(owner.get("ownership_marla"))
+            if amount is None:
+                amount = _lenient_area(owner.get("ownership_text"))
+            used[owner_id] += amount or Decimal("0")
+    return result
+
+
 def _issue(
     severity: str,
     code: str,
@@ -306,6 +413,9 @@ def _normalize_plan_input(raw: Any) -> dict[str, Any]:
                 "ownership_text": ownership_text,
                 "ownership_marla": _parse_area(
                     ownership_text, f"Wanda {wanda_no} ownership area"
+                ),
+                "allow_exceed_ownership": _as_bool(
+                    raw_owner.get("allow_exceed_ownership"), False
                 ),
             })
         parts: list[dict[str, Any]] = []
@@ -476,6 +586,7 @@ def save_jeem_plan(
                     owner_name=owner_row.get("owner_name") or "",
                     ownership_text=owner_input["ownership_text"],
                     ownership_marla=owner_input["ownership_marla"],
+                    allow_exceed_ownership=owner_input["allow_exceed_ownership"],
                     share_text=_ratio_text(
                         owner_input["ownership_marla"], land_total
                     ),
@@ -515,6 +626,7 @@ def _wanda_dict(row: NaqshaJeemWanda) -> dict[str, Any]:
                 "owner_name": owner.owner_name,
                 "ownership_text": owner.ownership_text,
                 "ownership_marla": owner.ownership_marla,
+                "allow_exceed_ownership": bool(owner.allow_exceed_ownership),
                 "share_text": owner.share_text,
                 "sort_order": owner.sort_order,
             }
@@ -597,9 +709,14 @@ def validate_jeem_plan(
     wanda_results: list[dict[str, Any]] = []
     grand_owner_total = Decimal("0")
     grand_land_total = Decimal("0")
+    remaining_maps = remaining_by_wanda(plan, record.get("owner_rows", []))
 
-    for wanda in plan.get("wandas", []):
+    for wanda_index, wanda in enumerate(plan.get("wandas", [])):
         wanda_no = wanda.get("wanda_no") or ""
+        remaining_before = (
+            remaining_maps[wanda_index]
+            if wanda_index < len(remaining_maps) else {}
+        )
         owner_total = _sum_values([
             _to_decimal(owner.get("ownership_marla"))
             for owner in wanda.get("owners", [])
@@ -612,9 +729,54 @@ def validate_jeem_plan(
         grand_land_total += land_total
         for owner in wanda.get("owners", []):
             amount = _to_decimal(owner.get("ownership_marla")) or Decimal("0")
-            owner_assigned[owner["owner_row_id"]] = (
-                owner_assigned.get(owner["owner_row_id"], Decimal("0")) + amount
+            owner_id = owner["owner_row_id"]
+            owner_assigned[owner_id] = (
+                owner_assigned.get(owner_id, Decimal("0")) + amount
             )
+            original = _to_decimal(
+                (owners.get(owner_id) or {}).get("area_marla")
+            )
+            if original is None:
+                continue
+            available = remaining_before.get(owner_id)
+            if available is None or amount <= available:
+                continue
+            name = (
+                (owners.get(owner_id) or {}).get("owner_name")
+                or f"Owner row {owner_id}"
+            )
+            allowed_here = _as_bool(
+                owner.get("allow_exceed_ownership"), False
+            )
+            if settings["enforce_ownership_limit"] and not allowed_here:
+                issues.append(_issue(
+                    "error", "owner_exceeds_ownership",
+                    f"Wanda {wanda_no}: {name} is assigned "
+                    f"{_decimal_text(amount)} but only "
+                    f"{_decimal_text(available)} of the original "
+                    f"{_decimal_text(original)} remains for this Wanda.",
+                    red=True, wanda_no=wanda_no, owner_row_id=owner_id,
+                ))
+            elif settings["enforce_ownership_limit"] and allowed_here:
+                issues.append(_issue(
+                    "warning", "owner_exceeds_ownership_override",
+                    f"Wanda {wanda_no}: {name} is assigned "
+                    f"{_decimal_text(amount)} but only "
+                    f"{_decimal_text(available)} of the original "
+                    f"{_decimal_text(original)} remains; this row is allowed "
+                    "to exceed the remaining area by the user's override.",
+                    red=True, wanda_no=wanda_no, owner_row_id=owner_id,
+                ))
+            else:
+                issues.append(_issue(
+                    "warning", "owner_exceeds_ownership_allowed",
+                    f"Wanda {wanda_no}: {name} is assigned "
+                    f"{_decimal_text(amount)} but only "
+                    f"{_decimal_text(available)} of the original "
+                    f"{_decimal_text(original)} remains; this is allowed by "
+                    "the current setting.",
+                    red=True, wanda_no=wanda_no, owner_row_id=owner_id,
+                ))
         for part in wanda.get("land_parts", []):
             amount = _to_decimal(part.get("area_marla")) or Decimal("0")
             land_assigned[part["land_row_id"]] = (
@@ -653,25 +815,7 @@ def validate_jeem_plan(
                 owner_row_id=owner_id,
             ))
             continue
-        if assigned > original:
-            if settings["enforce_ownership_limit"]:
-                issues.append(_issue(
-                    "error", "owner_exceeds_ownership",
-                    f"{name}: assigned ownership {_decimal_text(assigned)} "
-                    f"exceeds the original Alif ownership "
-                    f"{_decimal_text(original)}.",
-                    red=True, owner_row_id=owner_id,
-                ))
-            else:
-                issues.append(_issue(
-                    "warning", "owner_exceeds_ownership_allowed",
-                    f"{name}: assigned ownership {_decimal_text(assigned)} "
-                    f"exceeds the original Alif ownership "
-                    f"{_decimal_text(original)}; this is allowed by the "
-                    "current setting.",
-                    red=True, owner_row_id=owner_id,
-                ))
-        elif assigned < original:
+        if assigned < original:
             issues.append(_issue(
                 "warning", "owner_under_assigned",
                 f"{name}: assigned ownership {_decimal_text(assigned)} is "
@@ -845,6 +989,9 @@ def build_jeem_document(
                     "ownership_text": owner.get("ownership_text") or "",
                     "ownership_marla": _decimal_text(
                         _to_decimal(owner.get("ownership_marla"))
+                    ),
+                    "allow_exceed_ownership": _as_bool(
+                        owner.get("allow_exceed_ownership"), False
                     ),
                     "share_text": owner.get("share_text") or _ratio_text(
                         _to_decimal(owner.get("ownership_marla")), land_total

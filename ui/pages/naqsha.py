@@ -57,6 +57,7 @@ it is an application layout, not an official Alif form.
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -98,14 +99,18 @@ from services.naqsha_bay_output_service import (
     print_bay_pdf,
 )
 from services.naqsha_jeem_service import (
+    JEEM_AREA_FORMAT_LABELS,
+    JEEM_AREA_FORMATS,
     MINIMUM_WANDAS,
     NaqshaJeemError,
     create_or_refresh_jeem_snapshot,
     delete_jeem_plan,
+    format_jeem_area,
     get_jeem_plan,
     get_jeem_settings,
     get_jeem_snapshot,
     heading_for as jeem_heading_for,
+    remaining_by_wanda,
     save_jeem_plan,
     set_jeem_settings,
     validate_jeem_plan,
@@ -4037,8 +4042,14 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         snapshot_state: dict[str, Any] = {"value": None}
         draft_state: dict[str, Any] = {"value": None}
         dirty_state: dict[str, Any] = {"value": False}
+        remaining_state: dict[str, Any] = {"value": []}
         plan_column = ft.Column(spacing=8)
         validation_column = ft.Column(spacing=4)
+        wanda_live: dict[int, ft.Text] = {}
+        grand_live = ft.Text(
+            "", size=12, weight=ft.FontWeight.BOLD, color="#64748B",
+            selectable=True,
+        )
         note_field = ft.TextField(
             label="Plan note (optional)", multiline=True, min_lines=1,
             max_lines=3, text_size=12, key="jeem_note",
@@ -4082,7 +4093,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             return " · ".join(parts) or f"Land row {land.get('id')}"
 
         def _empty_owner() -> dict[str, Any]:
-            return {"owner_row_id": None, "ownership_text": ""}
+            return {
+                "owner_row_id": None,
+                "ownership_text": "",
+                "allow_exceed_ownership": False,
+            }
 
         def _empty_part() -> dict[str, Any]:
             return {"land_row_id": None, "part_label": "", "area_text": ""}
@@ -4113,6 +4128,9 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                                 "owner_row_id": owner.get("owner_row_id"),
                                 "ownership_text": str(
                                     owner.get("ownership_text") or ""
+                                ),
+                                "allow_exceed_ownership": bool(
+                                    owner.get("allow_exceed_ownership")
                                 ),
                             }
                             for owner in wanda.get("owners") or []
@@ -4145,6 +4163,9 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     owners.append({
                         "owner_row_id": owner_id,
                         "ownership_text": text,
+                        "allow_exceed_ownership": bool(
+                            owner.get("allow_exceed_ownership")
+                        ),
                     })
                 parts: list[dict[str, Any]] = []
                 for part in wanda.get("land_parts") or []:
@@ -4171,6 +4192,106 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
 
         def _mark_dirty() -> None:
             dirty_state["value"] = True
+
+        def _draft_area(raw: Any) -> Decimal | None:
+            text = str(raw or "").strip()
+            if not text:
+                return None
+            try:
+                return parse_area_marla(text)
+            except NaqshaError:
+                return None
+
+        def _draft_totals() -> dict[str, Any]:
+            wanda_totals: list[tuple[Decimal, Decimal]] = []
+            for wanda in (draft_state["value"] or {}).get("wandas", []):
+                owner_total = Decimal("0")
+                for owner in wanda.get("owners") or []:
+                    value = _draft_area(owner.get("ownership_text"))
+                    if value is not None:
+                        owner_total += value
+                land_total = Decimal("0")
+                for part in wanda.get("land_parts") or []:
+                    value = _draft_area(part.get("area_text"))
+                    if value is not None:
+                        land_total += value
+                wanda_totals.append((owner_total, land_total))
+            grand_owner = sum(
+                (owner for owner, _land in wanda_totals), Decimal("0")
+            )
+            grand_land = sum(
+                (land for _owner, land in wanda_totals), Decimal("0")
+            )
+            khewat_land = Decimal("0")
+            for row in record.get("land_rows") or []:
+                value = row.get("area_marla")
+                if value is not None:
+                    khewat_land += (
+                        value if isinstance(value, Decimal)
+                        else Decimal(str(value))
+                    )
+            return {
+                "wandas": wanda_totals,
+                "grand_owner": grand_owner,
+                "grand_land": grand_land,
+                "khewat_land": khewat_land,
+            }
+
+        def _refresh_live_totals() -> None:
+            if not draft_state["value"]:
+                return
+            settings = settings_state["value"]
+            totals = _draft_totals()
+            for index, (owner_total, land_total) in enumerate(
+                totals["wandas"]
+            ):
+                control = wanda_live.get(index)
+                if control is None:
+                    continue
+                difference = owner_total - land_total
+                if owner_total == 0 and land_total == 0:
+                    status, color = "empty", "#64748B"
+                elif difference == 0:
+                    status, color = "OK", "#166534"
+                else:
+                    status, color = "Mismatch", "#B91C1C"
+                control.value = (
+                    f"{jeem_heading_for('owner_total', settings)}: "
+                    f"{format_jeem_area(owner_total, settings)} · "
+                    f"{jeem_heading_for('land_total', settings)}: "
+                    f"{format_jeem_area(land_total, settings)} · "
+                    f"{jeem_heading_for('difference', settings)}: "
+                    f"{format_jeem_area(difference, settings)} · {status}"
+                )
+                control.color = color
+            grand_owner = totals["grand_owner"]
+            grand_land = totals["grand_land"]
+            khewat_land = totals["khewat_land"]
+            difference = grand_owner - grand_land
+            if grand_owner == 0 and grand_land == 0:
+                status, color = "not started", "#64748B"
+            elif (
+                grand_owner == grand_land
+                and grand_owner == khewat_land
+            ):
+                status, color = "equals khewat", "#166534"
+            else:
+                status, color = "does not equal khewat", "#B91C1C"
+            grand_live.value = (
+                f"{jeem_heading_for('grand_owner_total', settings)}: "
+                f"{format_jeem_area(grand_owner, settings)} · "
+                f"{jeem_heading_for('grand_land_total', settings)}: "
+                f"{format_jeem_area(grand_land, settings)} · "
+                f"{jeem_heading_for('khewat_total', settings)}: "
+                f"{format_jeem_area(khewat_land, settings)} · "
+                f"{jeem_heading_for('difference', settings)}: "
+                f"{format_jeem_area(difference, settings)} · {status}"
+            )
+            grand_live.color = color
+
+        def _rebuild(event=None) -> None:
+            _render()
+            page.update()
 
         # -- draft edit handlers -------------------------------------------
         def _set_note(value: str) -> None:
@@ -4211,6 +4332,18 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 "owners"
             ][owner_index]["ownership_text"] = value
             _mark_dirty()
+            _refresh_live_totals()
+            page.update()
+
+        def _set_owner_override(
+            wanda_index: int, owner_index: int, value: bool,
+        ) -> None:
+            draft_state["value"]["wandas"][wanda_index][
+                "owners"
+            ][owner_index]["allow_exceed_ownership"] = bool(value)
+            _mark_dirty()
+            _render()
+            page.update()
 
         def _set_part_id(
             wanda_index: int, part_index: int, value: str,
@@ -4238,6 +4371,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 "land_parts"
             ][part_index][field] = value
             _mark_dirty()
+            _refresh_live_totals()
+            page.update()
 
         def _add_wanda(_=None) -> None:
             wandas = draft_state["value"]["wandas"]
@@ -4303,16 +4438,53 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         ) -> ft.Control:
             settings = settings_state["value"]
             selected = owner.get("owner_row_id")
+            remaining_maps = remaining_state.get("value") or []
+            remaining_now = (
+                remaining_maps[wanda_index]
+                if wanda_index < len(remaining_maps) else {}
+            )
+            used_in_wanda = {
+                row.get("owner_row_id")
+                for row in wanda.get("owners") or []
+                if row.get("owner_row_id") not in (None, "")
+            }
+            options: list[ft.dropdown.Option] = []
+            for saved in record.get("owner_rows") or []:
+                saved_id = saved.get("id")
+                remaining = remaining_now.get(saved_id)
+                fully_used = remaining is not None and remaining <= 0
+                duplicate = saved_id in used_in_wanda and saved_id != selected
+                disabled = duplicate or (fully_used and saved_id != selected)
+                label = _owner_label(saved)
+                if remaining is not None:
+                    label = (
+                        f"{label} · remaining "
+                        f"{format_jeem_area(remaining, settings)}"
+                    )
+                if fully_used and saved_id != selected:
+                    label = f"{label} · fully used"
+                elif duplicate:
+                    label = f"{label} · already in this Wanda"
+                if fully_used and saved_id != selected:
+                    options.append(ft.dropdown.Option(
+                        key=str(saved_id), text=label, disabled=disabled,
+                        content=ft.Text(label, size=12, color="#B91C1C"),
+                    ))
+                elif duplicate:
+                    options.append(ft.dropdown.Option(
+                        key=str(saved_id), text=label, disabled=disabled,
+                        content=ft.Text(label, size=12, color="#94A3B8"),
+                    ))
+                else:
+                    options.append(ft.dropdown.Option(
+                        key=str(saved_id), text=label, disabled=disabled,
+                    ))
             dropdown = ft.Dropdown(
                 label="Saved owner",
-                width=300,
+                width=340,
                 value=str(selected) if selected else None,
-                options=[
-                    ft.dropdown.Option(
-                        str(saved["id"]), _owner_label(saved),
-                    )
-                    for saved in record.get("owner_rows") or []
-                ],
+                options=options,
+                enable_filter=True,
                 key=f"jeem_owner_select_{wanda_index}_{owner_index}",
                 on_select=(
                     lambda event, wi=wanda_index, oi=owner_index:
@@ -4331,20 +4503,78 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     lambda event, wi=wanda_index, oi=owner_index:
                     _set_owner_text(wi, oi, event.control.value)
                 ),
+                on_blur=_rebuild,
             )
-            return ft.Row([
-                dropdown,
-                area,
-                ft.TextButton(
-                    "Remove",
-                    key=f"jeem_owner_remove_{wanda_index}_{owner_index}",
-                    on_click=(
-                        lambda _, wi=wanda_index, oi=owner_index:
-                        _remove_owner(wi, oi)
-                    ),
+            override = ft.Checkbox(
+                label="Allow exceeding remaining here",
+                value=bool(owner.get("allow_exceed_ownership")),
+                key=f"jeem_owner_override_{wanda_index}_{owner_index}",
+                tooltip=(
+                    "Default OFF. Check only when this owner may receive more "
+                    "area in this Wanda than the Alif ownership still free."
                 ),
-            ], wrap=True, spacing=8,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER)
+                on_change=(
+                    lambda event, wi=wanda_index, oi=owner_index:
+                    _set_owner_override(wi, oi, bool(event.control.value))
+                ),
+            )
+            hint_value = ""
+            hint_color = "#64748B"
+            if selected in owner_by_id:
+                remaining = remaining_now.get(selected)
+                entered = _draft_area(owner.get("ownership_text"))
+                if remaining is not None and entered is not None:
+                    if entered > remaining:
+                        over_by = entered - remaining
+                        if bool(owner.get("allow_exceed_ownership")):
+                            hint_value = (
+                                f"Over this Wanda's remaining "
+                                f"{format_jeem_area(remaining, settings)} by "
+                                f"{format_jeem_area(over_by, settings)} "
+                                "(allowed by override)."
+                            )
+                            hint_color = "#B45309"
+                        else:
+                            hint_value = (
+                                f"Entered {format_jeem_area(entered, settings)} "
+                                "exceeds this Wanda's remaining "
+                                f"{format_jeem_area(remaining, settings)}. "
+                                "Reduce the area or check the override."
+                            )
+                            hint_color = "#B91C1C"
+                    else:
+                        hint_value = (
+                            "Remaining for this Wanda: "
+                            f"{format_jeem_area(remaining, settings)}"
+                        )
+                        hint_color = (
+                            "#166534" if remaining > 0 else "#64748B"
+                        )
+                elif remaining is not None:
+                    hint_value = (
+                        "Remaining for this Wanda: "
+                        f"{format_jeem_area(remaining, settings)}"
+                    )
+            hint = ft.Text(
+                hint_value, size=11, color=hint_color, selectable=True,
+            )
+            return ft.Column([
+                ft.Row([
+                    dropdown,
+                    area,
+                    override,
+                    ft.TextButton(
+                        "Remove",
+                        key=f"jeem_owner_remove_{wanda_index}_{owner_index}",
+                        on_click=(
+                            lambda _, wi=wanda_index, oi=owner_index:
+                            _remove_owner(wi, oi)
+                        ),
+                    ),
+                ], wrap=True, spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                hint,
+            ], spacing=2)
 
         def _part_editor(
             wanda: dict[str, Any], wanda_index: int,
@@ -4354,7 +4584,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             selected = part.get("land_row_id")
             dropdown = ft.Dropdown(
                 label="Saved land row",
-                width=300,
+                width=340,
                 value=str(selected) if selected else None,
                 options=[
                     ft.dropdown.Option(
@@ -4362,6 +4592,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     )
                     for saved in record.get("land_rows") or []
                 ],
+                enable_filter=True,
                 key=f"jeem_land_select_{wanda_index}_{part_index}",
                 on_select=(
                     lambda event, wi=wanda_index, pi=part_index:
@@ -4395,6 +4626,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     lambda event, wi=wanda_index, pi=part_index:
                     _set_part_text(wi, pi, "area_text", event.control.value)
                 ),
+                on_blur=_rebuild,
             )
             return ft.Row([
                 dropdown,
@@ -4489,12 +4721,18 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ),
             ))
 
+            live = ft.Text(
+                "", size=11, color="#64748B", selectable=True,
+                key=f"jeem_wanda_live_{wanda_index}",
+            )
+            wanda_live[wanda_index] = live
             return ft.Container(
                 ft.Column([
                     header,
                     *owner_controls,
                     ft.Divider(height=1),
                     *part_controls,
+                    live,
                 ], spacing=6),
                 padding=10,
                 bgcolor="#FFFFFF",
@@ -4502,16 +4740,25 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 border_radius=8,
             )
 
+        def _validation_area(
+            entry: dict[str, Any], key: str, settings: dict[str, Any],
+        ) -> str:
+            value = entry.get(f"{key}_marla")
+            if value is not None:
+                return format_jeem_area(value, settings)
+            return entry.get(f"{key}_text") or "—"
+
         def _validation_controls() -> list[ft.Control]:
+            settings = settings_state["value"]
+            controls: list[ft.Control] = [grand_live]
             validation = validation_state["value"]
             if not validation:
-                return [ft.Text(
-                    "Save the plan to run the Wanda, split, owner-limit, and "
-                    "grand-total checks.",
+                controls.append(ft.Text(
+                    "Live totals update as you type. Save the plan to run the "
+                    "Wanda, split, owner-limit, and grand-total checks.",
                     size=11, color="#64748B",
-                )]
-            settings = settings_state["value"]
-            controls: list[ft.Control] = []
+                ))
+                return controls
             if validation.get("ok"):
                 controls.append(ft.Text(
                     "All Jeem checks passed.", size=12,
@@ -4526,13 +4773,13 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             totals = validation.get("totals") or {}
             controls.append(ft.Text(
                 f"{jeem_heading_for('grand_owner_total', settings)}: "
-                f"{totals.get('grand_owner_total_text') or '—'} · "
+                f"{_validation_area(totals, 'grand_owner_total', settings)} · "
                 f"{jeem_heading_for('grand_land_total', settings)}: "
-                f"{totals.get('grand_land_total_text') or '—'} · "
+                f"{_validation_area(totals, 'grand_land_total', settings)} · "
                 f"{jeem_heading_for('khewat_total', settings)}: "
-                f"{totals.get('khewat_land_total_text') or '—'} · "
+                f"{_validation_area(totals, 'khewat_land_total', settings)} · "
                 f"{jeem_heading_for('difference', settings)}: "
-                f"{totals.get('difference_text') or '—'}",
+                f"{_validation_area(totals, 'difference', settings)}",
                 size=12, weight=ft.FontWeight.BOLD, color="#1E293B",
                 selectable=True,
             ))
@@ -4541,11 +4788,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 controls.append(ft.Text(
                     f"Wanda {wanda.get('wanda_no')}: "
                     f"{jeem_heading_for('owner_total', settings)} "
-                    f"{wanda.get('owner_total_text') or '—'} · "
+                    f"{_validation_area(wanda, 'owner_total', settings)} · "
                     f"{jeem_heading_for('land_total', settings)} "
-                    f"{wanda.get('land_total_text') or '—'} · "
+                    f"{_validation_area(wanda, 'land_total', settings)} · "
                     f"{jeem_heading_for('difference', settings)} "
-                    f"{wanda.get('difference_text') or '—'} · "
+                    f"{_validation_area(wanda, 'difference', settings)} · "
                     f"{wanda.get('status')}",
                     size=11,
                     color="#166534" if valid else "#B91C1C",
@@ -4598,6 +4845,16 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     ],
                     on_select=change_heading_language,
                 ),
+                ft.Dropdown(
+                    label="Area display unit",
+                    value=settings.get("area_format") or "kmf",
+                    width=230,
+                    options=[
+                        ft.dropdown.Option(key, JEEM_AREA_FORMAT_LABELS[key])
+                        for key in JEEM_AREA_FORMATS
+                    ],
+                    on_select=change_area_format,
+                ),
             ], wrap=True, spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
@@ -4636,6 +4893,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
         def _render() -> None:
+            remaining_state["value"] = remaining_by_wanda(
+                draft_state["value"] or {},
+                record.get("owner_rows") or [],
+            )
+            wanda_live.clear()
             plan_column.controls = [
                 _wanda_editor(wanda, index)
                 for index, wanda in enumerate(
@@ -4689,6 +4951,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 _snapshot_text(),
                 _action_row(),
             ]
+            _refresh_live_totals()
 
         # -- settings handlers ---------------------------------------------
         def _persist_settings(**changes) -> bool:
@@ -4728,6 +4991,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         def change_heading_language(event) -> None:
             _persist_settings(
                 heading_language=str(event.control.value or "urdu")
+            )
+
+        def change_area_format(event) -> None:
+            _persist_settings(
+                area_format=str(event.control.value or "kmf")
             )
 
         # -- saving and outputs --------------------------------------------

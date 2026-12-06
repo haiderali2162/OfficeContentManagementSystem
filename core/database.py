@@ -181,6 +181,7 @@ def initialize_database() -> None:
         migrate_naqsha_custom_columns()
         migrate_naqsha_share_metadata_columns()
         migrate_naqsha_rounding_columns()
+        migrate_naqsha_jeem_owner_columns()
         migrate_khewat_schema()
 
 
@@ -580,6 +581,33 @@ def migrate_naqsha_share_metadata_columns(database_engine=None) -> None:
                 "ALTER TABLE naqsha_owner_rows "
                 "ADD COLUMN \"share_calculation_json\" "
                 "TEXT NOT NULL DEFAULT '{}'"
+            ))
+
+
+def migrate_naqsha_jeem_owner_columns(database_engine=None) -> None:
+    """Add the per-Wanda over-limit override to older Jeem owner rows.
+
+    v0.2.65 lets the user deliberately allow one owner row to exceed the
+    remaining Alif ownership for a Wanda. SQLite ``create_all()`` cannot add
+    the column to an existing database, so startup inspects the Jeem owner
+    table and performs one additive ``ALTER TABLE``. Existing rows keep the
+    safe default (0 = not allowed); no saved plan is rewritten.
+    """
+    database_engine = database_engine or engine
+    with database_engine.begin() as connection:
+        inspector = inspect(connection)
+        tables = set(inspector.get_table_names())
+        if "naqsha_jeem_wanda_owners" not in tables:
+            return
+        present = {
+            column["name"]
+            for column in inspector.get_columns("naqsha_jeem_wanda_owners")
+        }
+        if "allow_exceed_ownership" not in present:
+            connection.execute(text(
+                "ALTER TABLE naqsha_jeem_wanda_owners "
+                "ADD COLUMN \"allow_exceed_ownership\" "
+                "BOOLEAN NOT NULL DEFAULT 0"
             ))
 
 

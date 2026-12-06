@@ -361,3 +361,111 @@ def test_jeem_plan_replace_and_delete(naqsha_database):
     assert jeem.delete_jeem_plan(record_id) is True
     assert jeem.get_jeem_plan(record_id) is None
     assert jeem.delete_jeem_plan(record_id) is False
+
+
+def test_jeem_remaining_area_progression_and_override(naqsha_database):
+    """Remaining area follows the Wanda order and the override is persisted."""
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, land_id, first_id, second_id = _create_record(session)
+
+    plan_data = {
+        "wandas": [
+            {
+                "wanda_no": "1",
+                "owners": [
+                    {"owner_row_id": first_id, "ownership_text": "2-0-0"},
+                ],
+                "land_parts": [
+                    {"land_row_id": land_id, "part_label": "1/1",
+                     "area_text": "2-0-0"},
+                ],
+            },
+            {
+                "wanda_no": "2",
+                "owners": [
+                    {"owner_row_id": first_id, "ownership_text": "2-0-0"},
+                ],
+                "land_parts": [
+                    {"land_row_id": land_id, "part_label": "1/2",
+                     "area_text": "2-0-0"},
+                ],
+            },
+            {
+                "wanda_no": "3",
+                "owners": [
+                    {
+                        "owner_row_id": first_id,
+                        "ownership_text": "1-0-0",
+                        "allow_exceed_ownership": True,
+                    },
+                ],
+                "land_parts": [
+                    {"land_row_id": land_id, "part_label": "1/3",
+                     "area_text": "1-0-0"},
+                ],
+            },
+            {
+                "wanda_no": "4",
+                "owners": [
+                    {"owner_row_id": second_id, "ownership_text": "3-0-0"},
+                ],
+                "land_parts": [
+                    {"land_row_id": land_id, "part_label": "1/4",
+                     "area_text": "3-0-0"},
+                ],
+            },
+        ],
+    }
+    plan = jeem.save_jeem_plan(record_id, plan_data)
+    codes = [issue["code"] for issue in plan["validation"]["issues"]]
+    assert "owner_exceeds_ownership_override" in codes
+    assert "owner_exceeds_ownership" not in codes
+    assert plan["validation"]["ok"] is True
+
+    owner_rows = [
+        {"id": first_id, "area_marla": Decimal("80")},
+        {"id": second_id, "area_marla": Decimal("80")},
+    ]
+    remaining = jeem.remaining_by_wanda(plan, owner_rows)
+    assert remaining[0][first_id] == Decimal("80")
+    assert remaining[1][first_id] == Decimal("40")
+    assert remaining[2][first_id] == Decimal("0")
+    assert remaining[3][first_id] == Decimal("0")
+    assert remaining[3][second_id] == Decimal("80")
+
+    stored = jeem.get_jeem_plan(record_id)
+    assert stored["wandas"][2]["owners"][0]["allow_exceed_ownership"] is True
+    assert stored["wandas"][0]["owners"][0]["allow_exceed_ownership"] is False
+
+    snapshot = jeem.create_or_refresh_jeem_snapshot(record_id)
+    owner = snapshot["document"]["wandas"][2]["owners"][0]
+    assert owner["allow_exceed_ownership"] is True
+
+
+def test_jeem_override_defaults_off(naqsha_database):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, land_id, first_id, second_id = _create_record(session)
+
+    jeem.save_jeem_plan(record_id, _valid_plan(land_id, first_id, second_id))
+    stored = jeem.get_jeem_plan(record_id)
+    assert stored["wandas"][0]["owners"][0]["allow_exceed_ownership"] is False
+    assert stored["wandas"][1]["owners"][0]["allow_exceed_ownership"] is False
+
+
+def test_jeem_area_display_format(naqsha_database):
+    defaults = jeem.get_jeem_settings()
+    assert defaults["area_format"] == "kmf"
+
+    updated = jeem.set_jeem_settings({"area_format": "square_feet"})
+    assert updated["area_format"] == "square_feet"
+    fallback = jeem.set_jeem_settings({"area_format": "not-a-unit"})
+    assert fallback["area_format"] == "kmf"
+
+    kmf = {"area_format": "kmf"}
+    marla = {"area_format": "marla"}
+    feet = {"area_format": "square_feet"}
+    assert jeem.format_jeem_area(Decimal("80"), kmf) == "4-0-0"
+    assert jeem.format_jeem_area(Decimal("80"), marla) == "80"
+    assert jeem.format_jeem_area(Decimal("80"), feet) == "21760"
+    assert jeem.format_jeem_area(Decimal("-80"), kmf) == "-4-0-0"
+    assert jeem.format_jeem_area(None, kmf) == "—"

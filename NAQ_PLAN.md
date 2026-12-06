@@ -409,6 +409,42 @@ content, and do not repurpose Alif snapshots as Bay/Jeem.
 - Stage 9D: Urdu heading integration into the Settings page (permanent editable
   English↔Urdu mapping) and full regression including manual GUI verification.
 
+## NAQ-9 - Jeem Stage 9D: remaining-area and live-totals improvements (v0.2.65)
+
+### Implemented in Stage 9D
+
+- Owner remaining area is now ordered by Wanda: the amount available for a
+  Wanda is the original Alif ownership minus what the owner already received in
+  earlier Wandas, clamped at zero. Fully used owners appear red with a `fully
+  used` note and are disabled in later Wanda dropdowns; the owner and land lists
+  support search.
+- The same owner cannot be selected twice in one Wanda from the screen; the
+  duplicate option is greyed/disabled and the service still rejects duplicates.
+- Each owner row shows the remaining area for that Wanda and an immediate
+  warning when the typed area exceeds it. A persisted **Allow exceeding
+  remaining here** checkbox (default off) records a deliberate per-row override.
+  Over-limit rows remain blocking errors when the global limit is on and the
+  row is unchecked; a checked row becomes a red warning and is included in the
+  frozen snapshot.
+- Added an **Area display unit** selector (K-M-F default, Marla, Square feet,
+  Kanal, Sarsahi) for on-screen remaining areas and live totals. Saved output
+  keeps decimal-marla totals.
+- Each Wanda shows a live ownership/land/difference/status line, and the checks
+  area shows a live all-Wanda vs khewat total before saving.
+- Added the additive `allow_exceed_ownership` column to
+  `naqsha_jeem_wanda_owners` and the `migrate_naqsha_jeem_owner_columns`
+  startup migration; existing plans default to off.
+- Tests: service remaining/override/format tests, page search/disable/override/
+  live-total/unit tests, and a legacy-schema migration test.
+- Verification: targeted Jeem/migration set `75 passed`; full `test_naqsha*.py`
+  set `163 passed`; full suite `726 passed, 4 pre-existing warnings`
+  (`tests/test_dc_rate_page.py` un-awaited-coroutine warnings only).
+
+### Still deferred
+
+- Manual GUI verification of dropdown search, red/disabled options, override
+  persistence, unit switching, and live totals in the running Flet app.
+
 ## Guardrails for every NAQ stage
 
 - Keep business logic in `services/` and `core/`, not in Flet event handlers.
