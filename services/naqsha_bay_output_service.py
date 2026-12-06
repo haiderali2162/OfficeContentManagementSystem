@@ -1,0 +1,539 @@
+"""Naqsha Bay PDF and Excel output (NAQ-9B).
+
+Bay is a Patwari-created working form, not an official government form. The
+builders in this module render the JSON-safe document produced by
+:func:`services.naqsha_bay_service.build_bay_document`. They never read or
+rewrite saved land/owner rows and add no rates, legal rules, or official field
+definitions.
+
+The document is frozen into ``naqsha_bay_snapshots`` before it is exported, so
+later possession edits do not silently change a saved PDF or workbook.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from io import BytesIO
+import re
+from typing import Any
+from xml.sax.saxutils import escape
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    LongTable,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    TableStyle,
+)
+
+from services.naqsha_layout_service import (
+    pdf_file_token,
+    pdf_unicode_font_name,
+    print_naqsha_pdf,
+    shape_pdf_text,
+)
+
+BAY_EXPORT_DISCLAIMER = (
+    "Application-generated Bay working form built only from saved Naqsha "
+    "data and manually entered possession. It is not an official government "
+    "form and adds no official rates, legal rules, or field definitions."
+)
+BAY_STATUS_LABELS = {
+    "kami": "Kami",
+    "beshi": "Beshi",
+    "barabar": "Barabar",
+    "missing": "Missing",
+}
+
+_TITLE_FONT = Font(bold=True, size=14, color="1F4E78")
+_LABEL_FONT = Font(bold=True, color="334155")
+_HEADER_FONT = Font(bold=True, color="FFFFFF")
+_HEADER_FILL = PatternFill(fill_type="solid", fgColor="1F4E78")
+_TOTAL_FILL = PatternFill(fill_type="solid", fgColor="E2E8F0")
+_WRAP = Alignment(vertical="top", wrap_text=True)
+_CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _status_text(value: Any) -> str:
+    key = _text(value).strip().casefold()
+    return BAY_STATUS_LABELS.get(key, _text(value))
+
+
+def _custom_column_label(
+    column: dict[str, Any], settings: dict[str, Any],
+) -> str:
+    """Pick the custom-column label for the saved heading language."""
+    label_en = _text(column.get("label_en")).strip()
+    label_ur = _text(column.get("label_ur")).strip()
+    language = _text(settings.get("heading_language")).strip().casefold()
+    if language == "english":
+        return label_en or label_ur or _text(column.get("column_key"))
+    if language == "both":
+        if label_ur and label_en and label_ur != label_en:
+            return f"{label_ur} / {label_en}"
+        return label_ur or label_en or _text(column.get("column_key"))
+    return label_ur or label_en or _text(column.get("column_key"))
+
+
+def _heading(headings: dict[str, Any], key: str, fallback: str) -> str:
+    return _text(headings.get(key)).strip() or fallback
+
+
+def _location_text(document: dict[str, Any]) -> str:
+    location = document.get("location") or {}
+    parts = []
+    khewat = _text(location.get("khewat_no")).strip()
+    khatoni = _text(location.get("khatoni_no")).strip()
+    if khewat:
+        parts.append(f"Khewat {khewat}")
+    if khatoni:
+        parts.append(f"Khatoni {khatoni}")
+    for key in ("district", "tehsil", "qanoongoi", "mauza", "province"):
+        value = _text(location.get(key)).strip()
+        if value:
+            parts.append(value)
+    return " · ".join(parts)
+
+
+def _display_datetime(value: Any) -> str:
+    text = _text(value).strip()
+    if not text:
+        return ""
+    try:
+        return datetime.fromisoformat(text).strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return text.replace("T", " ", 1)[:16]
+
+
+def bay_table(
+    document: dict[str, Any],
+) -> tuple[list[str], list[list[str]], list[str]]:
+    """Return the shared Bay header, body, and total rows for PDF/Excel."""
+    settings = document.get("settings") or {}
+    headings = document.get("headings") or {}
+    custom_columns = list(document.get("custom_columns") or [])
+    include_difference = bool(settings.get("show_negative_sign"))
+
+    headers = [
+        _heading(headings, "owner_name", "Owner name"),
+        _heading(headings, "relation", "Relation"),
+        _heading(headings, "parent_name", "Father / husband"),
+        _heading(headings, "caste", "Caste"),
+        _heading(headings, "share", "Ownership share"),
+        _heading(headings, "ownership_area", "Ownership area"),
+        _heading(headings, "possession_area", "Possession area"),
+        _heading(headings, "kami", "Kami (less)"),
+        _heading(headings, "beshi", "Beshi (excess)"),
+    ]
+    if include_difference:
+        headers.append(_heading(headings, "difference", "Difference"))
+    headers.append(_heading(headings, "status", "Status"))
+    headers.extend(
+        _custom_column_label(column, settings) for column in custom_columns
+    )
+
+    rows: list[list[str]] = []
+    for row in document.get("rows") or []:
+        values = [
+            _text(row.get("owner_name")),
+            _text(row.get("relation")),
+            _text(row.get("parent_name")),
+            _text(row.get("caste")),
+            _text(row.get("share_text")),
+            _text(row.get("ownership_text")),
+            _text(row.get("possession_text")),
+            _text(row.get("kami_text")),
+            _text(row.get("beshi_text")),
+        ]
+        if include_difference:
+            values.append(_text(row.get("difference_text")))
+        values.append(_status_text(row.get("status")))
+        custom_values = row.get("custom_values") or {}
+        values.extend(
+            _text(custom_values.get(column.get("column_key")))
+            for column in custom_columns
+        )
+        rows.append(values)
+
+    totals = document.get("totals") or {}
+    total_row = [
+        "TOTAL",
+        "",
+        "",
+        "",
+        "",
+        _text(totals.get("ownership_total_text")),
+        _text(totals.get("possession_total_text")),
+        _text(totals.get("kami_total_text")),
+        _text(totals.get("beshi_total_text")),
+    ]
+    if include_difference:
+        total_row.append(_text(
+            totals.get("checkage_difference_text")
+            or totals.get("checkage_difference_marla")
+        ))
+    checkage = _text(totals.get("checkage_status")) or "no data"
+    total_row.append(checkage)
+    total_row.extend("" for _column in custom_columns)
+    return headers, rows, total_row
+
+
+def _summary_text(document: dict[str, Any]) -> str:
+    totals = document.get("totals") or {}
+    return (
+        f"Ownership: {_text(totals.get('ownership_total_text')) or '—'} · "
+        f"Possession: {_text(totals.get('possession_total_text')) or '—'} · "
+        f"Kami: {_text(totals.get('kami_total_text')) or '—'} · "
+        f"Beshi: {_text(totals.get('beshi_total_text')) or '—'} · "
+        f"Checkage: {_text(totals.get('checkage_status')) or 'no data'}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# PDF
+# ---------------------------------------------------------------------------
+
+def _pdf_cell(value: Any, style: ParagraphStyle) -> Paragraph:
+    return Paragraph(escape(shape_pdf_text(value)), style)
+
+
+def build_bay_pdf(document: dict[str, Any]) -> bytes:
+    """Render one frozen Bay document as a print-ready PDF."""
+    output = BytesIO()
+    page_size = landscape(A4)
+    pdf = SimpleDocTemplate(
+        output,
+        pagesize=page_size,
+        rightMargin=10 * mm,
+        leftMargin=10 * mm,
+        topMargin=10 * mm,
+        bottomMargin=12 * mm,
+        title=_text(document.get("title")) or "Naqsha Bay",
+        author="Land Office Manager",
+    )
+    font_name = pdf_unicode_font_name()
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "BayTitle",
+        parent=styles["Title"],
+        fontName=font_name,
+        fontSize=15,
+        leading=18,
+        alignment=TA_CENTER,
+        textColor=colors.HexColor("#1F4E78"),
+        spaceAfter=3 * mm,
+    )
+    body = ParagraphStyle(
+        "BayBody",
+        parent=styles["BodyText"],
+        fontName=font_name,
+        fontSize=8,
+        leading=11,
+        wordWrap="LTR",
+        textColor=colors.HexColor("#334155"),
+    )
+    cell_style = ParagraphStyle(
+        "BayCell",
+        parent=body,
+        fontSize=6.1,
+        leading=7.6,
+    )
+    header_style = ParagraphStyle(
+        "BayHeader",
+        parent=cell_style,
+        textColor=colors.white,
+        fontSize=6.1,
+        leading=7.6,
+    )
+
+    story: list[Any] = [
+        Paragraph(
+            escape(shape_pdf_text(_text(document.get("title")) or "Naqsha Bay")),
+            title_style,
+        ),
+    ]
+    location_text = _location_text(document)
+    if location_text:
+        story.append(Paragraph(escape(shape_pdf_text(location_text)), body))
+    if document.get("generated_at"):
+        story.append(Paragraph(
+            "Generated: " + escape(
+                shape_pdf_text(_display_datetime(document.get("generated_at")))
+            ),
+            body,
+        ))
+    story.append(Paragraph(
+        escape(shape_pdf_text(_summary_text(document))), body,
+    ))
+    source_note = _text(document.get("source_note")).strip()
+    if not source_note:
+        source_note = _text(
+            (document.get("location") or {}).get("source_note")
+        ).strip()
+    if source_note:
+        story.append(Paragraph(
+            "Source: " + escape(shape_pdf_text(source_note)), body,
+        ))
+    story.append(Paragraph(
+        escape(shape_pdf_text(BAY_EXPORT_DISCLAIMER)), body,
+    ))
+    story.append(Spacer(1, 3 * mm))
+
+    headers, rows, total_row = bay_table(document)
+    if not rows:
+        story.append(Paragraph("No Bay owner rows are available.", body))
+    else:
+        column_count = max(1, len(headers))
+        width = page_size[0] - 20 * mm
+        column_width = width / column_count
+        data = [
+            [_pdf_cell(header, header_style) for header in headers],
+        ]
+        data.extend(
+            [_pdf_cell(value, cell_style) for value in row] for row in rows
+        )
+        data.append([_pdf_cell(value, cell_style) for value in total_row])
+        table = LongTable(
+            data,
+            colWidths=[column_width] * column_count,
+            repeatRows=1,
+        )
+        style = [
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, -1), font_name),
+            ("FONTSIZE", (0, 0), (-1, -1), 6.1),
+            ("LEADING", (0, 0), (-1, -1), 7.6),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#E2E8F0")),
+        ]
+        if len(data) > 2:
+            style.append((
+                "ROWBACKGROUNDS", (0, 1), (-1, -2),
+                [colors.white, colors.HexColor("#F8FAFC")],
+            ))
+        table.setStyle(TableStyle(style))
+        story.append(table)
+
+    warnings = list(document.get("warnings") or [])
+    if warnings:
+        story.append(Spacer(1, 3 * mm))
+        story.append(Paragraph("Warnings", body))
+        for warning in warnings:
+            story.append(Paragraph(
+                "• " + escape(shape_pdf_text(warning)), body,
+            ))
+
+    def footer(canvas, _pdf):
+        canvas.saveState()
+        canvas.setFont(font_name, 7)
+        canvas.setFillColor(colors.HexColor("#64748B"))
+        canvas.drawString(
+            10 * mm, 6 * mm,
+            "Land Office Manager · Naqsha Bay",
+        )
+        canvas.drawRightString(
+            page_size[0] - 10 * mm, 6 * mm, f"Page {_pdf.page}",
+        )
+        canvas.restoreState()
+
+    pdf.build(story, onFirstPage=footer, onLaterPages=footer)
+    return output.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Excel
+# ---------------------------------------------------------------------------
+
+def _worksheet_title(workbook: Workbook, name: str):
+    sheet = workbook.create_sheet(name)
+    sheet.sheet_view.showGridLines = False
+    return sheet
+
+
+def _write_meta(
+    sheet, rows: list[tuple[str, str]], *, columns: int,
+    start_row: int = 1,
+) -> int:
+    row_number = start_row
+    for label, value in rows:
+        label_cell = sheet.cell(row=row_number, column=1, value=label)
+        label_cell.font = _LABEL_FONT
+        value_cell = sheet.cell(row=row_number, column=2, value=value)
+        value_cell.alignment = _WRAP
+        if columns > 1:
+            sheet.merge_cells(
+                start_row=row_number,
+                start_column=2,
+                end_row=row_number,
+                end_column=max(2, columns),
+            )
+        row_number += 1
+    return row_number
+
+
+def _write_table(
+    sheet,
+    start_row: int,
+    headers: list[str],
+    rows: list[list[str]],
+    total_row: list[str] | None = None,
+) -> int:
+    for column, header in enumerate(headers, start=1):
+        cell = sheet.cell(row=start_row, column=column, value=header)
+        cell.font = _HEADER_FONT
+        cell.fill = _HEADER_FILL
+        cell.alignment = _CENTER
+        sheet.column_dimensions[get_column_letter(column)].width = max(
+            11, min(34, len(_text(header)) + 3),
+        )
+    for offset, row in enumerate(rows, start=1):
+        for column, value in enumerate(row, start=1):
+            cell = sheet.cell(
+                row=start_row + offset, column=column, value=value,
+            )
+            cell.alignment = _WRAP
+    last_row = start_row + len(rows)
+    if total_row is not None:
+        last_row += 1
+        for column, value in enumerate(total_row, start=1):
+            cell = sheet.cell(row=last_row, column=column, value=value)
+            cell.font = _LABEL_FONT
+            cell.fill = _TOTAL_FILL
+            cell.alignment = _WRAP
+    sheet.freeze_panes = f"A{start_row + 1}"
+    if headers:
+        sheet.auto_filter.ref = (
+            f"A{start_row}:{get_column_letter(len(headers))}{last_row}"
+        )
+    sheet.row_dimensions[start_row].height = 30
+    return last_row + 2
+
+
+def build_bay_excel(document: dict[str, Any]) -> bytes:
+    """Build a formatted Bay workbook from one frozen Bay document."""
+    generated = _display_datetime(document.get("generated_at"))
+    headers, rows, total_row = bay_table(document)
+    column_count = max(1, len(headers))
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Bay"
+    sheet.sheet_view.showGridLines = False
+    sheet["A1"] = _text(document.get("title")) or "Naqsha Bay"
+    sheet["A1"].font = _TITLE_FONT
+    if column_count > 1:
+        sheet.merge_cells(
+            start_row=1, start_column=1, end_row=1, end_column=column_count,
+        )
+    sheet["A2"] = (
+        "Application-generated Bay working form built from saved Naqsha "
+        "data and manually entered possession."
+    )
+    sheet["A2"].font = Font(italic=True, color="64748B")
+    if column_count > 1:
+        sheet.merge_cells(
+            start_row=2, start_column=1, end_row=2, end_column=column_count,
+        )
+
+    next_row = _write_meta(sheet, [
+        ("Generated", generated),
+        ("Location", _location_text(document)),
+        ("Summary", _summary_text(document)),
+        ("Source", _text(
+            document.get("source_note")
+            or (document.get("location") or {}).get("source_note")
+        )),
+        ("Disclaimer", BAY_EXPORT_DISCLAIMER),
+    ], columns=column_count, start_row=4)
+    _write_table(sheet, next_row, headers, rows, total_row)
+
+    warnings = list(document.get("warnings") or [])
+    if warnings:
+        warning_sheet = _worksheet_title(workbook, "Warnings")
+        _write_table(
+            warning_sheet, 1, ["No.", "Warning"],
+            [[str(index), _text(warning)] for index, warning in
+             enumerate(warnings, start=1)],
+        )
+
+    notes = _worksheet_title(workbook, "Notes")
+    _write_meta(notes, [
+        ("Generated", generated),
+        ("Title", _text(document.get("title")) or "Naqsha Bay"),
+        ("Disclaimer", BAY_EXPORT_DISCLAIMER),
+        ("Area format", (
+            "Ownership, possession, Kami, Beshi, and difference use the saved "
+            "Bay area format: Kanal-Marla-Feet or exact decimal Marla."
+        )),
+        ("Kami / Beshi", (
+            "Kami and Beshi are always positive magnitudes. The signed "
+            "difference column appears only when the Bay setting enables it."
+        )),
+        ("Checkage", (
+            "Checkage compares the effective ownership and possession totals "
+            "after any custom columns marked for checkage. A mismatch is a "
+            "warning, not a legal conclusion."
+        )),
+        ("Snapshot", (
+            "This workbook came from a frozen Bay snapshot. Refresh the "
+            "snapshot in the Naqsha Bay screen after changing possession."
+        )),
+    ], columns=2)
+
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Filenames and printing
+# ---------------------------------------------------------------------------
+
+def _filename_token(document: dict[str, Any], key: str, fallback: str) -> str:
+    location = document.get("location") or {}
+    return pdf_file_token(location.get(key), fallback)
+
+
+def bay_pdf_filename(
+    document: dict[str, Any], *, now: datetime | None = None,
+) -> str:
+    """Build a location-based Bay PDF name without client identity data."""
+    stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
+    mauza = _filename_token(document, "mauza", "mauza")
+    khewat = _filename_token(document, "khewat_no", "khewat")
+    return f"bay_{mauza}_{khewat}_{stamp}.pdf"
+
+
+def bay_excel_filename(
+    document: dict[str, Any], *, now: datetime | None = None,
+) -> str:
+    """Build a location-based Bay Excel name without client identity data."""
+    stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
+    mauza = _filename_token(document, "mauza", "mauza")
+    khewat = _filename_token(document, "khewat_no", "khewat")
+    return f"bay_{mauza}_{khewat}_{stamp}.xlsx"
+
+
+def print_bay_pdf(payload: bytes, job_name: str = "naqsha_bay") -> str:
+    """Send a Bay PDF to the Windows default printer."""
+    return print_naqsha_pdf(payload, job_name=job_name)

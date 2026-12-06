@@ -1,0 +1,248 @@
+"""Naqsha Jeem PDF/Excel output tests (NAQ-9C)."""
+
+from datetime import datetime
+from decimal import Decimal
+from io import BytesIO
+
+import pytest
+from openpyxl import load_workbook
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+
+from core.database import Base
+from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord
+from services import (
+    naqsha_jeem_output_service as output,
+    naqsha_jeem_service as jeem,
+    naqsha_service,
+    settings_service,
+)
+
+
+@pytest.fixture
+def naqsha_database(tmp_path, monkeypatch):
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'jeem_output.sqlite3').as_posix()}"
+    )
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _record):
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine)
+    isolated = sessionmaker(
+        bind=engine, autoflush=False, expire_on_commit=False
+    )
+    for module in (naqsha_service, jeem, settings_service):
+        monkeypatch.setattr(module, "SessionLocal", isolated)
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+def _create_record(session):
+    record = NaqshaRecord(
+        province="Punjab",
+        district="Lahore",
+        tehsil="Model Town",
+        qanoongoi="Qanoongoi 1",
+        mauza="Test Mauza",
+        khewat_no="12",
+        khatoni_no="101",
+        source_note="Synthetic test source",
+    )
+    session.add(record)
+    session.flush()
+    land = NaqshaLandRow(
+        record_id=record.id,
+        khewat_no="12",
+        khatoni_no="101",
+        square_no="5",
+        killa_no="1",
+        land_type="Nehri",
+        area_text="8-0-0",
+        area_marla=Decimal("160"),
+    )
+    first = NaqshaOwnerRow(
+        record_id=record.id,
+        owner_name="Ali",
+        relation="s/o",
+        parent_name="Muhammad",
+        caste="Rajput",
+        share_text="1/2",
+        area_text="4-0-0",
+        area_marla=Decimal("80"),
+        share_text_corrected="1/2",
+    )
+    second = NaqshaOwnerRow(
+        record_id=record.id,
+        owner_name="Ahmed",
+        relation="s/o",
+        parent_name="Bilal",
+        caste="Jat",
+        share_text="1/2",
+        area_text="4-0-0",
+        area_marla=Decimal("80"),
+        share_text_corrected="1/2",
+    )
+    session.add_all([land, first, second])
+    session.flush()
+    ids = (record.id, land.id, first.id, second.id)
+    session.commit()
+    return ids
+
+
+def _valid_plan(land_id, first_id, second_id):
+    return {
+        "note": "first plan",
+        "wandas": [
+            {
+                "wanda_no": "1",
+                "name": "Wanda one",
+                "owners": [
+                    {"owner_row_id": first_id, "ownership_text": "4-0-0"},
+                ],
+                "land_parts": [
+                    {
+                        "land_row_id": land_id,
+                        "part_label": "1/1",
+                        "area_text": "4-0-0",
+                    },
+                ],
+            },
+            {
+                "wanda_no": "2",
+                "name": "Wanda two",
+                "owners": [
+                    {"owner_row_id": second_id, "ownership_text": "4-0-0"},
+                ],
+                "land_parts": [
+                    {
+                        "land_row_id": land_id,
+                        "part_label": "1/2",
+                        "area_text": "4-0-0",
+                    },
+                ],
+            },
+        ],
+    }
+
+
+def _document(naqsha_database, *, settings=None, mismatch=False):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, land_id, first_id, second_id = _create_record(session)
+
+    if settings is not None:
+        jeem.set_jeem_settings(settings)
+    plan_data = _valid_plan(land_id, first_id, second_id)
+    if mismatch:
+        plan_data["wandas"][1]["owners"][0]["ownership_text"] = "3-0-0"
+    plan = jeem.save_jeem_plan(record_id, plan_data)
+    record = naqsha_service.get_naqsha_record(record_id)
+    return jeem.build_jeem_document(record, plan)
+
+
+def test_jeem_tables_and_filenames_use_selected_headings(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={"heading_language": "english"},
+    )
+    first_wanda = document["wandas"][0]
+    headers, rows, total_row = output.jeem_owner_table(
+        document, first_wanda,
+    )
+    assert headers == ["Owner name", "Share", "Ownership area"]
+    assert rows == [["Ali", "1/1", "4-0-0"]]
+    assert total_row[0] == "Wanda ownership total"
+    assert total_row[-1] == "80"
+
+    land_headers, land_rows, land_total = output.jeem_land_table(
+        document, first_wanda,
+    )
+    assert land_headers == [
+        "Square no.", "Killa no.", "Part", "Land type", "Land area",
+    ]
+    assert land_rows == [["5", "1", "1/1", "Nehri", "4-0-0"]]
+    assert land_total[-1] == "80"
+
+    summary_headers, summary_rows = output.jeem_wanda_summary_table(
+        document,
+    )
+    assert summary_headers[0] == "Wanda no."
+    assert summary_rows[0][0] == "1"
+    assert summary_rows[0][-1] == "Valid"
+
+    now = datetime(2026, 12, 6, 10, 0, 0)
+    assert output.jeem_pdf_filename(
+        document, now=now
+    ) == "jeem_Test_Mauza_12_20261206_100000.pdf"
+    assert output.jeem_excel_filename(
+        document, now=now
+    ) == "jeem_Test_Mauza_12_20261206_100000.xlsx"
+
+
+def test_jeem_pdf_is_generated(naqsha_database):
+    document = _document(naqsha_database)
+    payload = output.build_jeem_pdf(document)
+    assert payload.startswith(b"%PDF")
+    assert len(payload) > 1000
+
+
+def test_jeem_excel_contains_wandas_and_issues(naqsha_database):
+    document = _document(
+        naqsha_database, mismatch=True,
+        settings={"heading_language": "english"},
+    )
+    payload = output.build_jeem_excel(document)
+    workbook = load_workbook(BytesIO(payload))
+
+    assert workbook.sheetnames == ["Jeem", "Issues", "Notes"]
+    sheet = workbook["Jeem"]
+    values = [
+        cell.value
+        for row in sheet.iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert "Ali" in values
+    assert "Ahmed" in values
+    assert any(
+        isinstance(value, str) and "Wanda no. 1" in value for value in values
+    )
+    assert any(
+        isinstance(value, str) and "1/2" in value for value in values
+    )
+
+    issue_values = [
+        cell.value
+        for row in workbook["Issues"].iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert any(
+        isinstance(value, str) and "do not match" in value
+        for value in issue_values
+    )
+
+
+def test_jeem_excel_omits_issue_sheet_when_clean(naqsha_database):
+    document = _document(naqsha_database)
+    payload = output.build_jeem_excel(document)
+    workbook = load_workbook(BytesIO(payload))
+    assert workbook.sheetnames == ["Jeem", "Notes"]
+    assert document["checkage_ok"] is True
+
+
+def test_print_jeem_pdf_forwards_to_shared_printer(monkeypatch):
+    captured = []
+
+    def fake_print(payload, job_name="naqsha"):
+        captured.append((payload, job_name))
+        return "jeem.pdf"
+
+    monkeypatch.setattr(output, "print_naqsha_pdf", fake_print)
+    assert output.print_jeem_pdf(b"%PDF-jeem") == "jeem.pdf"
+    assert captured == [(b"%PDF-jeem", "naqsha_jeem")]

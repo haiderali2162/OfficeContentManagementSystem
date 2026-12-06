@@ -979,6 +979,25 @@ class NaqshaRecord(Base):
         back_populates="record", uselist=False,
         cascade="all, delete-orphan", passive_deletes=True,
     )
+    # v0.2.62 (NAQ-6/9A): Bay possessions/snapshot and Jeem plan/snapshot are
+    # separate from the Alif rows so an explicit Bay/Jeem refresh never
+    # rewrites the land/owner data or an existing Alif snapshot.
+    bay_possessions: Mapped[list["NaqshaBayPossession"]] = relationship(
+        back_populates="record", cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    bay_snapshot: Mapped[Optional["NaqshaBaySnapshot"]] = relationship(
+        back_populates="record", uselist=False,
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
+    jeem_plan: Mapped[Optional["NaqshaJeemPlan"]] = relationship(
+        back_populates="record", uselist=False,
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
+    jeem_snapshot: Mapped[Optional["NaqshaJeemSnapshot"]] = relationship(
+        back_populates="record", uselist=False,
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
 
 
 class NaqshaLandRow(Base):
@@ -1106,6 +1125,374 @@ class NaqshaAlifDocument(Base):
     )
 
     record: Mapped["NaqshaRecord"] = relationship(back_populates="alif_document")
+
+
+class NaqshaBayPossession(Base):
+    """Manual possession entered for one saved Naqsha owner row (NAQ-9A).
+
+    Bay compares each owner's ownership area with the area the owner is
+    actually in possession of. Possession is *not* inferred from land rows; a
+    Patwari enters it explicitly. The normalized marla value is stored beside
+    the raw text so later calculations never re-parse a rounded display value.
+    ``custom_values_json`` holds manually entered values for global Bay custom
+    columns whose source is ``manual``.
+    """
+
+    __tablename__ = "naqsha_bay_possessions"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_row_id", name="uq_naqsha_bay_possession_owner",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    record_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_records.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    owner_row_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_owner_rows.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    possession_text: Mapped[str] = mapped_column(
+        String(60), default="", server_default="", nullable=False
+    )
+    possession_marla: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(14, 4)
+    )
+    custom_values_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now,
+        nullable=False,
+    )
+
+    record: Mapped["NaqshaRecord"] = relationship(
+        back_populates="bay_possessions"
+    )
+    owner_row: Mapped["NaqshaOwnerRow"] = relationship()
+
+
+class NaqshaBayCustomColumn(Base):
+    """A user-defined Bay column (global configuration, NAQ-9A).
+
+    The source decides how a cell is filled: an owner field/custom field, the
+    manual possession value, ownership, difference, kami/beshi, or a safe
+    arithmetic formula. ``include_in_checkage`` and ``checkage_side`` let the
+    office decide whether the column contributes to the ownership or
+    possession side of the Bay checkage comparison.
+    """
+
+    __tablename__ = "naqsha_bay_custom_columns"
+    __table_args__ = (
+        UniqueConstraint(
+            "column_key", name="uq_naqsha_bay_custom_column_key",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    column_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    label_en: Mapped[str] = mapped_column(String(120), nullable=False)
+    label_ur: Mapped[str] = mapped_column(
+        String(200), default="", server_default="", nullable=False
+    )
+    source: Mapped[str] = mapped_column(
+        String(30), default="formula", server_default="formula",
+        nullable=False,
+    )
+    source_field: Mapped[str] = mapped_column(
+        String(120), default="", server_default="", nullable=False
+    )
+    formula: Mapped[str] = mapped_column(
+        String(300), default="", server_default="", nullable=False
+    )
+    include_in_checkage: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    checkage_side: Mapped[str] = mapped_column(
+        String(20), default="possession", server_default="possession",
+        nullable=False,
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now,
+        nullable=False,
+    )
+
+
+class NaqshaBaySnapshot(Base):
+    """A frozen Bay document built from one saved khewat (NAQ-9A).
+
+    Mirrors :class:`NaqshaAlifDocument`: editing the khewat or its possession
+    values does not rewrite an existing Bay snapshot until the user explicitly
+    refreshes it.
+    """
+
+    __tablename__ = "naqsha_bay_snapshots"
+    __table_args__ = (
+        UniqueConstraint("record_id", name="uq_naqsha_bay_record"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    record_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_records.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    district: Mapped[str] = mapped_column(
+        String(120), default="", server_default="", nullable=False
+    )
+    tehsil: Mapped[str] = mapped_column(
+        String(120), default="", server_default="", nullable=False
+    )
+    qanoongoi: Mapped[str] = mapped_column(
+        String(200), default="", server_default="", nullable=False
+    )
+    mauza: Mapped[str] = mapped_column(String(200), nullable=False)
+    khewat_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    snapshot_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now,
+        nullable=False,
+    )
+
+    record: Mapped["NaqshaRecord"] = relationship(
+        back_populates="bay_snapshot"
+    )
+
+
+class NaqshaJeemPlan(Base):
+    """The editable partition plan for one saved khewat (NAQ-9A).
+
+    A plan owns two or more Wandas. It is a working draft; the frozen output
+    is stored separately in :class:`NaqshaJeemSnapshot`.
+    """
+
+    __tablename__ = "naqsha_jeem_plans"
+    __table_args__ = (
+        UniqueConstraint("record_id", name="uq_naqsha_jeem_plan_record"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    record_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_records.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    note: Mapped[str] = mapped_column(
+        Text, default="", server_default="", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now,
+        nullable=False,
+    )
+
+    record: Mapped["NaqshaRecord"] = relationship(
+        back_populates="jeem_plan"
+    )
+    wandas: Mapped[list["NaqshaJeemWanda"]] = relationship(
+        back_populates="plan", cascade="all, delete-orphan",
+        passive_deletes=True, order_by="NaqshaJeemWanda.sort_order",
+    )
+
+
+class NaqshaJeemWanda(Base):
+    """One Wanda/partition inside a Jeem plan (NAQ-9A)."""
+
+    __tablename__ = "naqsha_jeem_wandas"
+    __table_args__ = (
+        UniqueConstraint(
+            "plan_id", "wanda_no", name="uq_naqsha_jeem_wanda_no",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    plan_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_jeem_plans.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    wanda_no: Mapped[str] = mapped_column(String(50), nullable=False)
+    name: Mapped[str] = mapped_column(
+        String(200), default="", server_default="", nullable=False
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now,
+        nullable=False,
+    )
+
+    plan: Mapped["NaqshaJeemPlan"] = relationship(back_populates="wandas")
+    owners: Mapped[list["NaqshaJeemWandaOwner"]] = relationship(
+        back_populates="wanda", cascade="all, delete-orphan",
+        passive_deletes=True, order_by="NaqshaJeemWandaOwner.sort_order",
+    )
+    land_parts: Mapped[list["NaqshaJeemWandaLandPart"]] = relationship(
+        back_populates="wanda", cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="NaqshaJeemWandaLandPart.sort_order",
+    )
+
+
+class NaqshaJeemWandaOwner(Base):
+    """An owner's ownership share inside one Wanda (NAQ-9A)."""
+
+    __tablename__ = "naqsha_jeem_wanda_owners"
+    __table_args__ = (
+        UniqueConstraint(
+            "wanda_id", "owner_row_id",
+            name="uq_naqsha_jeem_wanda_owner",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    wanda_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_jeem_wandas.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    owner_row_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_owner_rows.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    owner_name: Mapped[str] = mapped_column(
+        String(200), default="", server_default="", nullable=False
+    )
+    ownership_text: Mapped[str] = mapped_column(
+        String(60), default="", server_default="", nullable=False
+    )
+    ownership_marla: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(14, 4)
+    )
+    share_text: Mapped[str] = mapped_column(
+        String(60), default="", server_default="", nullable=False
+    )
+    sort_order: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+
+    wanda: Mapped["NaqshaJeemWanda"] = relationship(back_populates="owners")
+    owner_row: Mapped["NaqshaOwnerRow"] = relationship()
+
+
+class NaqshaJeemWandaLandPart(Base):
+    """A land parcel (possibly a split part) assigned to one Wanda (NAQ-9A).
+
+    ``part_label`` holds the Patwari's new part number such as ``1/2``. When it
+    is blank the source Killa number is used unchanged. The snapshotted
+    square/killa/type keep the plan readable even if the parent land row is
+    later corrected.
+    """
+
+    __tablename__ = "naqsha_jeem_wanda_land_parts"
+    __table_args__ = (
+        UniqueConstraint(
+            "wanda_id", "land_row_id", "part_label",
+            name="uq_naqsha_jeem_wanda_land_part",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    wanda_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_jeem_wandas.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    land_row_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_land_rows.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    square_no: Mapped[str] = mapped_column(
+        String(100), default="", server_default="", nullable=False
+    )
+    killa_no: Mapped[str] = mapped_column(
+        String(100), default="", server_default="", nullable=False
+    )
+    land_type: Mapped[str] = mapped_column(
+        String(200), default="", server_default="", nullable=False
+    )
+    part_label: Mapped[str] = mapped_column(
+        String(50), default="", server_default="", nullable=False
+    )
+    area_text: Mapped[str] = mapped_column(
+        String(60), default="", server_default="", nullable=False
+    )
+    area_marla: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 4))
+    sort_order: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+
+    wanda: Mapped["NaqshaJeemWanda"] = relationship(
+        back_populates="land_parts"
+    )
+    land_row: Mapped["NaqshaLandRow"] = relationship()
+
+
+class NaqshaJeemSnapshot(Base):
+    """A frozen Jeem document built from one saved Khewat plan (NAQ-9A)."""
+
+    __tablename__ = "naqsha_jeem_snapshots"
+    __table_args__ = (
+        UniqueConstraint("record_id", name="uq_naqsha_jeem_record"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    record_id: Mapped[int] = mapped_column(
+        ForeignKey("naqsha_records.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    district: Mapped[str] = mapped_column(
+        String(120), default="", server_default="", nullable=False
+    )
+    tehsil: Mapped[str] = mapped_column(
+        String(120), default="", server_default="", nullable=False
+    )
+    qanoongoi: Mapped[str] = mapped_column(
+        String(200), default="", server_default="", nullable=False
+    )
+    mauza: Mapped[str] = mapped_column(String(200), nullable=False)
+    khewat_no: Mapped[str] = mapped_column(String(100), nullable=False)
+    snapshot_json: Mapped[str] = mapped_column(
+        Text, default="{}", server_default="{}", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now,
+        nullable=False,
+    )
+
+    record: Mapped["NaqshaRecord"] = relationship(
+        back_populates="jeem_snapshot"
+    )
 
 
 class NaqshaRecordHistory(Base):

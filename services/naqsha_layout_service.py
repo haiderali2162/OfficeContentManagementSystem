@@ -647,6 +647,24 @@ def _file_token(value: Any, fallback: str = "naqsha") -> str:
     return text[:60] or fallback
 
 
+# Public rendering primitives shared with the Bay/Jeem output builders. They
+# keep the same Unicode font, Urdu shaping, and safe filename rules as the
+# existing Naqsha PDF exports.
+def pdf_unicode_font_name() -> str:
+    """Return the shared Unicode PDF font used by Naqsha output."""
+    return _pdf_font_name()
+
+
+def shape_pdf_text(value: Any) -> str:
+    """Shape Urdu/Arabic text for reportlab using the shared helper."""
+    return _shape_pdf_text(value)
+
+
+def pdf_file_token(value: Any, fallback: str = "naqsha") -> str:
+    """Return a safe filename token using the shared Naqsha rules."""
+    return _file_token(value, fallback)
+
+
 def naqsha_pdf_filename(
     document: dict[str, Any], *, now: datetime | None = None,
     prefix: str = "naqsha",

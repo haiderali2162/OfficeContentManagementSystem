@@ -1,5 +1,6 @@
-resolve the following issues of naqsha alif / bay / jeem:
-	1. after uploading files and mapping them correctly, i clicked on the "build preview & checkage" button it showed me the owners mapping is missing so i fixed it and clicked again on the button but it did not updated the table to fix this issue.
-	2. it looks like the both tables are on the same sheet. i want you to add a gap between both tables so that it get's easier to distinguish. also their headings in the bold.
-	3. also the land table rendered correctly but the owners table did not render due to the above issue. it should render with the error.
-	4. also make a system witch should correctly point to the issue and how to resolve the issue.
+improvements needs to be made in naqsha jeem form:
+	1. in the "saved owner" list, if an owner's complete area has been selected in a wanda, it should be marked red and his remaining area in the list and should not be selectable.
+	2. if an owner selected or appear in the same wanda twice, it should not be allowed to be selected in the same wanda twice.
+	3. in the list, owners remaining area should also be showed.
+	4. as owners are being selected, it should also show the sum/aggregate of their area of all the owners in the wanda in wanda totals/status. same goes for the land area.
+	5. each wanda should have its own total and all the wanda's total should be equal to the khewat total.

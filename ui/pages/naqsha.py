@@ -69,6 +69,54 @@ from services.naqsha_alif_service import (
     get_alif_document,
     print_alif_pdf,
 )
+from services.naqsha_bay_service import (
+    BAY_CHECKAGE_SIDES,
+    BAY_COLUMN_SOURCES,
+    BAY_FORMULA_FIELDS,
+    BAY_OWNER_FIELD_KEYS,
+    NaqshaBayError,
+    add_bay_custom_column,
+    area_entry_text,
+    build_bay_rows,
+    create_or_refresh_bay_snapshot,
+    delete_bay_custom_column,
+    get_bay_settings,
+    get_bay_snapshot,
+    heading_for,
+    list_bay_custom_columns,
+    list_bay_possessions,
+    possession_equals_ownership,
+    save_bay_possessions,
+    set_bay_settings,
+    update_bay_custom_column,
+)
+from services.naqsha_bay_output_service import (
+    bay_excel_filename,
+    bay_pdf_filename,
+    build_bay_excel,
+    build_bay_pdf,
+    print_bay_pdf,
+)
+from services.naqsha_jeem_service import (
+    MINIMUM_WANDAS,
+    NaqshaJeemError,
+    create_or_refresh_jeem_snapshot,
+    delete_jeem_plan,
+    get_jeem_plan,
+    get_jeem_settings,
+    get_jeem_snapshot,
+    heading_for as jeem_heading_for,
+    save_jeem_plan,
+    set_jeem_settings,
+    validate_jeem_plan,
+)
+from services.naqsha_jeem_output_service import (
+    build_jeem_excel,
+    build_jeem_pdf,
+    jeem_excel_filename,
+    jeem_pdf_filename,
+    print_jeem_pdf,
+)
 from services.naqsha_export_service import (
     build_naqsha_preview_excel,
     build_naqsha_records_excel,
@@ -124,6 +172,7 @@ from services.naqsha_service import (
     mapping_to_column_fields,
     normalize_rounding_options,
     number_preview_issues,
+    parse_area_marla,
     parse_pasted_table,
     save_naqsha_records,
     save_rounding_options,
@@ -311,6 +360,68 @@ def _row_status(
     if not any(str(row.get(field) or "").strip() for field in fields):
         return reference + "Blank row — check mapping"
     return "OK"
+
+
+_BAY_SOURCE_LABELS = {
+    "owner_field": "Owner field",
+    "owner_custom": "Owner custom field",
+    "possession": "Possession",
+    "ownership": "Ownership",
+    "difference": "Difference",
+    "kami": "Kami",
+    "beshi": "Beshi",
+    "formula": "Formula",
+    "manual": "Manual entry",
+}
+_BAY_OWNER_FIELD_LABELS = {
+    "owner_name": "Owner name",
+    "relation": "Relation",
+    "parent_name": "Father / husband",
+    "caste": "Caste",
+    "share_text": "Share (source)",
+    "share_text_corrected": "Corrected share",
+    "area_text": "Area (source)",
+    "area_marla": "Area (marla)",
+    "khewat_no": "Khewat no.",
+}
+_BAY_STATUS_LABELS = {
+    "kami": "Kami",
+    "beshi": "Beshi",
+    "barabar": "Barabar",
+    "missing": "Missing",
+}
+_BAY_STATUS_COLORS = {
+    "kami": "#B45309",
+    "beshi": "#166534",
+    "barabar": "#1E293B",
+    "missing": "#B91C1C",
+}
+
+
+def _bay_custom_label(
+    column: dict[str, Any], settings: dict[str, Any],
+) -> str:
+    """Return a Bay custom-column label in the saved heading language."""
+    label_en = str(column.get("label_en") or "").strip()
+    label_ur = str(column.get("label_ur") or "").strip()
+    language = str(settings.get("heading_language") or "").casefold()
+    if language == "english":
+        return label_en or label_ur or str(column.get("column_key") or "")
+    if language == "both":
+        if label_ur and label_en and label_ur != label_en:
+            return f"{label_ur} / {label_en}"
+        return label_ur or label_en or str(column.get("column_key") or "")
+    return label_ur or label_en or str(column.get("column_key") or "")
+
+
+def _bay_status_label(value: Any) -> str:
+    key = str(value or "").strip().casefold()
+    return _BAY_STATUS_LABELS.get(key, str(value or ""))
+
+
+def _bay_status_color(value: Any) -> str:
+    key = str(value or "").strip().casefold()
+    return _BAY_STATUS_COLORS.get(key, "#1E293B")
 
 
 def build_naqsha_page(page: ft.Page) -> ft.Control:
@@ -2570,6 +2681,14 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         on_click=lambda _, r=record: alif_record(r),
                     ),
                     ft.TextButton(
+                        "Bay",
+                        on_click=lambda _, r=record: bay_record(r),
+                    ),
+                    ft.TextButton(
+                        "Jeem",
+                        on_click=lambda _, r=record: jeem_record(r),
+                    ),
+                    ft.TextButton(
                         "Reuse",
                         on_click=lambda _, r=record: reuse_record(r),
                     ),
@@ -2953,6 +3072,1906 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ft.TextButton("Save Alif PDF…", on_click=save_alif_pdf),
                 ft.TextButton("Print Alif", on_click=print_alif_document),
             ],
+        ))
+
+    def bay_record(record: dict[str, Any]):
+        """Enter possession and build the Bay working form for one khewat."""
+        dialog_body = ft.Column(spacing=8)
+        dialog_status = ft.Text("", size=11, color="#475569", selectable=True)
+        settings_state: dict[str, Any] = {"value": get_bay_settings()}
+        columns_state: dict[str, Any] = {"value": list_bay_custom_columns()}
+        possessions_state: dict[str, Any] = {
+            "value": list_bay_possessions(record["id"]),
+        }
+        snapshot_state: dict[str, Any] = {"value": None}
+        drafts: dict[int, dict[str, Any]] = {}
+        owner_by_id = {
+            owner["id"]: owner for owner in record.get("owner_rows") or []
+        }
+
+        def _drafts_from_saved() -> None:
+            drafts.clear()
+            for owner in record.get("owner_rows") or []:
+                saved = possessions_state["value"].get(owner["id"]) or {}
+                same_as_ownership = possession_equals_ownership(saved, owner)
+                drafts[owner["id"]] = {
+                    "possession_text": (
+                        area_entry_text(owner.get("area_marla"))
+                        if same_as_ownership
+                        else str(saved.get("possession_text") or "")
+                    ),
+                    "same_as_ownership": same_as_ownership,
+                    "custom_values": {
+                        str(key): str(value)
+                        for key, value in (
+                            saved.get("custom_values") or {}
+                        ).items()
+                    },
+                }
+
+        def _draft_possessions() -> tuple[
+            dict[int, dict[str, Any]], list[str]
+        ]:
+            entries: dict[int, dict[str, Any]] = {}
+            errors: list[str] = []
+            for owner in record.get("owner_rows") or []:
+                draft = drafts.get(owner["id"]) or {}
+                if draft.get("same_as_ownership"):
+                    text = area_entry_text(owner.get("area_marla"))
+                else:
+                    text = str(draft.get("possession_text") or "").strip()
+                area = None
+                if text:
+                    try:
+                        area = parse_area_marla(text)
+                    except NaqshaError as exc:
+                        errors.append(
+                            f"{owner.get('owner_name') or 'Owner'}: {exc}"
+                        )
+                entries[owner["id"]] = {
+                    "possession_text": text,
+                    "possession_marla": area,
+                    "custom_values": dict(
+                        draft.get("custom_values") or {}
+                    ),
+                }
+            return entries, errors
+
+        def _set_possession(owner_row_id: int, value: str) -> None:
+            drafts.setdefault(owner_row_id, {})["possession_text"] = value
+
+        def _toggle_same_possession(
+            owner_row_id: int, checked: bool,
+        ) -> None:
+            draft = drafts.setdefault(owner_row_id, {})
+            draft["same_as_ownership"] = checked
+            if checked:
+                owner = owner_by_id.get(owner_row_id) or {}
+                draft["possession_text"] = area_entry_text(
+                    owner.get("area_marla")
+                )
+            render_ui()
+            page.update()
+
+        def _set_custom(
+            owner_row_id: int, column_key: str, value: str,
+        ) -> None:
+            draft = drafts.setdefault(owner_row_id, {})
+            custom_values = draft.setdefault("custom_values", {})
+            custom_values[column_key] = value
+
+        def _cell(control: ft.Control, width: int) -> ft.Container:
+            return ft.Container(
+                control, width=width, padding=ft.Padding(6, 4, 6, 4),
+            )
+
+        def _text_cell(
+            value: Any, width: int, *, color: str = "#1E293B",
+            weight=None, size: int = 11,
+        ) -> ft.Container:
+            return _cell(ft.Text(
+                str(value or "—"), size=size, color=color, weight=weight,
+                max_lines=3, overflow=ft.TextOverflow.ELLIPSIS,
+            ), width)
+
+        def _owner_cell(row: dict[str, Any]) -> ft.Container:
+            lines: list[ft.Control] = [ft.Text(
+                str(row.get("owner_name") or "—"), size=11,
+                weight=ft.FontWeight.BOLD, color="#1E293B",
+                max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+            )]
+            detail = " ".join(
+                part for part in (
+                    str(row.get("relation") or "").strip(),
+                    str(row.get("parent_name") or "").strip(),
+                ) if part
+            )
+            if detail:
+                lines.append(ft.Text(
+                    detail, size=10, color="#64748B", max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                ))
+            if row.get("caste"):
+                lines.append(ft.Text(
+                    str(row.get("caste")), size=10, color="#64748B",
+                    max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+                ))
+            return _cell(ft.Column(lines, spacing=0, tight=True), 190)
+
+        def _possession_cell(
+            owner: dict[str, Any], row: dict[str, Any],
+        ) -> ft.Container:
+            owner_id = owner["id"]
+            draft = drafts.get(owner_id) or {}
+            same_as_ownership = bool(draft.get("same_as_ownership"))
+            ownership_available = owner.get("area_marla") is not None
+            field = ft.TextField(
+                value=draft.get("possession_text") or "",
+                hint_text="e.g. 2-0-0",
+                text_size=11,
+                dense=True,
+                width=118,
+                read_only=same_as_ownership,
+                content_padding=ft.Padding(6, 4, 6, 4),
+                key=f"bay_possession_{owner_id}",
+                on_change=(
+                    lambda event, oid=owner_id:
+                    _set_possession(oid, event.control.value)
+                ),
+            )
+            checkbox = ft.Checkbox(
+                label="= Ownership",
+                value=same_as_ownership,
+                disabled=not ownership_available,
+                on_change=(
+                    lambda event, oid=owner_id:
+                    _toggle_same_possession(
+                        oid, bool(event.control.value)
+                    )
+                ),
+            )
+            return _cell(
+                ft.Column([field, checkbox], spacing=0, tight=True), 150,
+            )
+
+        def _manual_cell(
+            owner: dict[str, Any], column: dict[str, Any],
+        ) -> ft.Container:
+            owner_id = owner["id"]
+            column_key = str(column.get("column_key") or "")
+            return _cell(ft.TextField(
+                value=drafts.get(owner_id, {}).get(
+                    "custom_values", {}
+                ).get(column_key, ""),
+                text_size=11,
+                dense=True,
+                width=118,
+                content_padding=ft.Padding(6, 4, 6, 4),
+                key=f"bay_custom_{owner_id}_{column_key}",
+                on_change=(
+                    lambda event, oid=owner_id, key=column_key:
+                    _set_custom(oid, key, event.control.value)
+                ),
+            ), 130)
+
+        def _header_cell(label: str, width: int) -> ft.Container:
+            return _cell(ft.Text(
+                label, size=11, weight=ft.FontWeight.BOLD,
+                color="#1E293B", max_lines=2,
+                overflow=ft.TextOverflow.ELLIPSIS,
+            ), width)
+
+        def render_ui() -> None:
+            try:
+                entries, parse_errors = _draft_possessions()
+                result = build_bay_rows(
+                    record,
+                    possessions=entries,
+                    custom_columns=columns_state["value"],
+                    settings=settings_state["value"],
+                )
+            except Exception as exc:
+                dialog_body.controls = [ft.Text(
+                    f"Could not build the Bay rows: {exc}", size=12,
+                    color="#B91C1C", selectable=True,
+                )]
+                return
+
+            settings = settings_state["value"]
+            columns = columns_state["value"]
+            show_difference = bool(settings.get("show_negative_sign"))
+            specs: list[tuple[str, str, int]] = [
+                ("owner", heading_for("owner_name", settings), 190),
+                ("share", heading_for("share", settings), 90),
+                ("ownership", heading_for("ownership_area", settings), 110),
+                ("possession", heading_for("possession_area", settings), 150),
+                ("kami", heading_for("kami", settings), 90),
+                ("beshi", heading_for("beshi", settings), 90),
+            ]
+            if show_difference:
+                specs.append((
+                    "difference", heading_for("difference", settings), 100,
+                ))
+            specs.append(("status", heading_for("status", settings), 90))
+            for column in columns:
+                specs.append((
+                    f"custom:{column.get('column_key')}",
+                    _bay_custom_label(column, settings),
+                    130,
+                ))
+            widths = {key: width for key, _label, width in specs}
+
+            rows_controls: list[ft.Control] = [ft.Container(
+                ft.Row(
+                    [
+                        _header_cell(label, width)
+                        for _key, label, width in specs
+                    ],
+                    spacing=0,
+                ),
+                bgcolor="#E2E8F0",
+                border_radius=6,
+            )]
+            for index, row in enumerate(result.get("rows") or []):
+                owner = owner_by_id.get(row.get("owner_row_id")) or {}
+                cells = [
+                    _owner_cell(row),
+                    _text_cell(row.get("share_text"), widths["share"]),
+                    _text_cell(
+                        row.get("ownership_text"), widths["ownership"],
+                    ),
+                    _possession_cell(owner, row),
+                    _text_cell(
+                        row.get("kami_text"), widths["kami"],
+                        color="#B45309",
+                    ),
+                    _text_cell(
+                        row.get("beshi_text"), widths["beshi"],
+                        color="#166534",
+                    ),
+                ]
+                if show_difference:
+                    difference = row.get("difference_text")
+                    try:
+                        negative = str(difference or "").startswith("-")
+                    except Exception:
+                        negative = False
+                    cells.append(_text_cell(
+                        difference, widths["difference"],
+                        color="#B91C1C" if negative else "#166534",
+                    ))
+                status = row.get("status")
+                cells.append(_text_cell(
+                    _bay_status_label(status), widths["status"],
+                    color=_bay_status_color(status),
+                    weight=ft.FontWeight.BOLD,
+                ))
+                for column in columns:
+                    if column.get("source") == "manual":
+                        cells.append(_manual_cell(owner, column))
+                    else:
+                        values = row.get("custom_values") or {}
+                        cells.append(_text_cell(
+                            values.get(column.get("column_key")),
+                            widths[f"custom:{column.get('column_key')}"],
+                        ))
+                rows_controls.append(ft.Container(
+                    ft.Row(cells, spacing=0),
+                    bgcolor="#FFFFFF" if index % 2 == 0 else "#F8FAFC",
+                    border_radius=4,
+                ))
+
+            totals = result.get("totals") or {}
+            total_cells = [
+                _cell(ft.Text(
+                    "TOTAL", size=11, weight=ft.FontWeight.BOLD,
+                    color="#1E293B",
+                ), widths["owner"]),
+                _text_cell("", widths["share"]),
+                _text_cell(
+                    totals.get("ownership_total_text"),
+                    widths["ownership"], weight=ft.FontWeight.BOLD,
+                ),
+                _text_cell(
+                    totals.get("possession_total_text"),
+                    widths["possession"], weight=ft.FontWeight.BOLD,
+                ),
+                _text_cell(
+                    totals.get("kami_total_text"), widths["kami"],
+                    color="#B45309", weight=ft.FontWeight.BOLD,
+                ),
+                _text_cell(
+                    totals.get("beshi_total_text"), widths["beshi"],
+                    color="#166534", weight=ft.FontWeight.BOLD,
+                ),
+            ]
+            if show_difference:
+                total_cells.append(_text_cell(
+                    totals.get("checkage_difference_text")
+                    or totals.get("checkage_difference_marla"),
+                    widths["difference"], weight=ft.FontWeight.BOLD,
+                ))
+            total_cells.append(_text_cell(
+                totals.get("checkage_status"), widths["status"],
+                weight=ft.FontWeight.BOLD,
+            ))
+            total_cells.extend(
+                _text_cell("", widths[f"custom:{column.get('column_key')}"])
+                for column in columns
+            )
+            rows_controls.append(ft.Container(
+                ft.Row(total_cells, spacing=0), bgcolor="#E2E8F0",
+                border_radius=6,
+            ))
+
+            messages = [*parse_errors, *(result.get("warnings") or [])]
+            warning_controls: list[ft.Control] = []
+            if messages:
+                warning_controls.append(ft.Text(
+                    "Warnings", size=12, weight=ft.FontWeight.BOLD,
+                    color="#B91C1C",
+                ))
+                warning_controls.extend(
+                    ft.Text(
+                        f"• {message}", size=11, color="#B91C1C",
+                        selectable=True,
+                    )
+                    for message in messages[:30]
+                )
+                if len(messages) > 30:
+                    warning_controls.append(ft.Text(
+                        f"… and {len(messages) - 30} more warning(s).",
+                        size=11, color="#B91C1C",
+                    ))
+
+            snapshot = snapshot_state["value"]
+            if snapshot:
+                stamp = (
+                    snapshot.get("updated_at")
+                    or snapshot.get("created_at") or "—"
+                )
+                snapshot_text = ft.Text(
+                    f"Frozen Bay snapshot saved: {stamp}", size=11,
+                    color="#475569", selectable=True,
+                )
+            else:
+                snapshot_text = ft.Text(
+                    "No frozen Bay snapshot exists for this khewat yet. "
+                    "Create one before exporting a PDF or Excel workbook.",
+                    size=11, color="#64748B",
+                )
+
+            checkage_color = {
+                "valid": "#166534", "mismatch": "#B91C1C",
+            }.get(str(totals.get("checkage_status")), "#B45309")
+            summary = ft.Text(
+                f"{heading_for('total_ownership', settings)}: "
+                f"{totals.get('ownership_total_text') or '—'} · "
+                f"{heading_for('total_possession', settings)}: "
+                f"{totals.get('possession_total_text') or '—'} · "
+                f"{heading_for('total_kami', settings)}: "
+                f"{totals.get('kami_total_text') or '—'} · "
+                f"{heading_for('total_beshi', settings)}: "
+                f"{totals.get('beshi_total_text') or '—'} · "
+                f"{heading_for('checkage', settings)}: "
+                f"{totals.get('checkage_status') or 'no data'}",
+                size=12, weight=ft.FontWeight.BOLD, color=checkage_color,
+                selectable=True,
+            )
+
+            heading_language = settings.get("heading_language") or "urdu"
+            settings_row = ft.Row([
+                ft.Checkbox(
+                    label="Show signed difference",
+                    value=bool(settings.get("show_negative_sign")),
+                    on_change=toggle_difference,
+                ),
+                ft.Dropdown(
+                    label="Area format",
+                    value=settings.get("area_format") or "kmf",
+                    width=180,
+                    options=[
+                        ft.dropdown.Option("kmf", "Kanal-Marla-Feet"),
+                        ft.dropdown.Option("marla", "Marla"),
+                    ],
+                    on_select=change_area_format,
+                ),
+                ft.Dropdown(
+                    label="Bay heading language",
+                    value=heading_language,
+                    width=190,
+                    options=[
+                        ft.dropdown.Option("urdu", "Urdu"),
+                        ft.dropdown.Option("english", "English"),
+                        ft.dropdown.Option("both", "Urdu / English"),
+                    ],
+                    on_select=change_heading_language,
+                ),
+                ft.OutlinedButton(
+                    "Manage Bay columns…",
+                    on_click=lambda _: open_columns_dialog(),
+                ),
+            ], wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+            action_row = ft.Row([
+                ft.OutlinedButton(
+                    "Recalculate preview", on_click=recalculate,
+                ),
+                ft.FilledButton(
+                    "Save possession", on_click=save_possessions,
+                ),
+                ft.OutlinedButton(
+                    "Create / refresh snapshot", on_click=create_snapshot,
+                ),
+                ft.OutlinedButton(
+                    "Save Bay PDF…", on_click=save_bay_pdf,
+                ),
+                ft.OutlinedButton(
+                    "Save Bay Excel…", on_click=save_bay_excel,
+                ),
+                ft.OutlinedButton("Print Bay", on_click=print_bay),
+            ], wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+            location_text = " · ".join(
+                part for part in (
+                    str(record.get("district") or ""),
+                    str(record.get("tehsil") or ""),
+                    str(record.get("qanoongoi") or ""),
+                    str(record.get("mauza") or ""),
+                    f"Khewat {record.get('khewat_no') or '—'}",
+                    f"Khatoni {record.get('khatoni_no')}"
+                    if record.get("khatoni_no") else "",
+                ) if part
+            )
+            dialog_body.controls = [
+                ft.Text(
+                    location_text, size=12, weight=ft.FontWeight.BOLD,
+                    color="#334155",
+                ),
+                ft.Text(
+                    "Bay is a Patwari working form. Possession is entered "
+                    "manually for each saved owner; Kami and Beshi are shown "
+                    "as positive values. This screen does not add official "
+                    "rates or legal rules.",
+                    size=11, color="#64748B",
+                ),
+                settings_row,
+                action_row,
+                summary,
+                ft.Row([ft.Column(rows_controls, spacing=1)],
+                       scroll=ft.ScrollMode.AUTO),
+                *warning_controls,
+                snapshot_text,
+            ]
+
+        def _persist_settings(**changes) -> bool:
+            try:
+                updated = set_bay_settings({
+                    **settings_state["value"], **changes,
+                })
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not save the Bay setting: {exc}"
+                )
+                page.update()
+                return False
+            settings_state["value"] = updated
+            render_ui()
+            page.update()
+            return True
+
+        def toggle_difference(event) -> None:
+            _persist_settings(
+                show_negative_sign=bool(event.control.value)
+            )
+
+        def change_heading_language(event) -> None:
+            _persist_settings(
+                heading_language=str(event.control.value or "urdu")
+            )
+
+        def change_area_format(event) -> None:
+            _persist_settings(
+                area_format=str(event.control.value or "kmf")
+            )
+
+        def recalculate(_=None) -> None:
+            render_ui()
+            dialog_status.value = (
+                "Preview recalculated from the entered possession values. "
+                "Save possession to store them."
+            )
+            page.update()
+
+        async def save_possessions(_=None) -> None:
+            entries = {
+                owner_id: {
+                    "possession_text": (
+                        area_entry_text(
+                            (owner_by_id.get(owner_id) or {}).get(
+                                "area_marla"
+                            )
+                        )
+                        if draft.get("same_as_ownership")
+                        else draft.get("possession_text") or ""
+                    ),
+                    "custom_values": dict(
+                        draft.get("custom_values") or {}
+                    ),
+                }
+                for owner_id, draft in drafts.items()
+            }
+            try:
+                saved = await asyncio.to_thread(
+                    save_bay_possessions, record["id"], entries,
+                )
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not save Bay possession: {exc}"
+                )
+                page.update()
+                return
+            possessions_state["value"] = saved
+            _drafts_from_saved()
+            render_ui()
+            dialog_status.value = (
+                "Bay possession saved for this khewat. Refresh the frozen "
+                "snapshot before exporting if you changed a value."
+            )
+            page.update()
+
+        async def create_snapshot(_=None) -> None:
+            existed = snapshot_state["value"] is not None
+            try:
+                snapshot = await asyncio.to_thread(
+                    create_or_refresh_bay_snapshot, record["id"],
+                )
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not create the Bay snapshot: {exc}"
+                )
+                page.update()
+                return
+            snapshot_state["value"] = snapshot
+            render_ui()
+            dialog_status.value = (
+                "Bay snapshot refreshed from the current saved khewat and "
+                "possession values."
+                if existed else
+                "Bay snapshot created from the current saved khewat and "
+                "possession values."
+            )
+            page.update()
+
+        async def save_bay_pdf(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = (
+                    "Create the Bay snapshot first, then save its PDF."
+                )
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+            try:
+                payload = await asyncio.to_thread(
+                    build_bay_pdf, document,
+                )
+                destination = await _save_pdf_payload(
+                    payload, bay_pdf_filename(document),
+                )
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not create the Bay PDF: {exc}"
+                )
+                page.update()
+                return
+            dialog_status.value = (
+                f"Bay PDF saved to {destination}."
+                if destination else "Bay PDF save cancelled."
+            )
+            page.update()
+
+        async def save_bay_excel(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = (
+                    "Create the Bay snapshot first, then save its Excel "
+                    "workbook."
+                )
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+            try:
+                payload = await asyncio.to_thread(
+                    build_bay_excel, document,
+                )
+                destination = await _save_export_payload(
+                    payload, bay_excel_filename(document), kind="Excel",
+                )
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not create the Bay Excel workbook: {exc}"
+                )
+                page.update()
+                return
+            dialog_status.value = (
+                f"Bay Excel saved to {destination}."
+                if destination else "Bay Excel save cancelled."
+            )
+            page.update()
+
+        async def print_bay(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = (
+                    "Create the Bay snapshot first, then print it."
+                )
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+            try:
+                payload = await asyncio.to_thread(
+                    build_bay_pdf, document,
+                )
+                await asyncio.to_thread(
+                    print_bay_pdf, payload, "naqsha_bay",
+                )
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not print the Bay PDF: {exc}"
+                )
+                page.update()
+                return
+            dialog_status.value = (
+                "Bay PDF sent to the Windows default printer."
+            )
+            page.update()
+
+        def open_columns_dialog(_=None) -> None:
+            state: dict[str, Any] = {"editing_id": None}
+            label_en = ft.TextField(label="English label", width=220)
+            label_ur = ft.TextField(label="Urdu label", width=220)
+            source = ft.Dropdown(
+                label="Column source", width=220, value="manual",
+                options=[
+                    ft.dropdown.Option(
+                        key, _BAY_SOURCE_LABELS.get(key, key),
+                    )
+                    for key in BAY_COLUMN_SOURCES
+                ],
+            )
+            source_field = ft.Dropdown(label="Owner field", width=220)
+            formula = ft.TextField(
+                label="Formula", width=440,
+                hint_text="e.g. {ownership_marla} - {possession_marla}",
+            )
+            include_checkage = ft.Checkbox(
+                label="Include in checkage", value=False,
+            )
+            checkage_side = ft.Dropdown(
+                label="Checkage side", width=190, value="possession",
+                options=[
+                    ft.dropdown.Option(side, side.title())
+                    for side in BAY_CHECKAGE_SIDES
+                ],
+            )
+            list_column = ft.Column(spacing=6)
+            column_status = ft.Text(
+                "", size=11, color="#475569", selectable=True,
+            )
+
+            def refresh_source_fields() -> None:
+                src = str(source.value or "manual")
+                if src in {"owner_field", "owner_custom"}:
+                    if src == "owner_field":
+                        source_field.label = "Owner field"
+                        options = [
+                            ft.dropdown.Option(
+                                key,
+                                _BAY_OWNER_FIELD_LABELS.get(key, key),
+                            )
+                            for key in BAY_OWNER_FIELD_KEYS
+                        ]
+                    else:
+                        source_field.label = "Owner custom field"
+                        options = [
+                            ft.dropdown.Option(
+                                str(field.get("key")),
+                                str(field.get("label") or field.get("key")),
+                            )
+                            for field in get_custom_fields("owner")
+                            if field.get("key")
+                        ]
+                    source_field.options = options
+                    valid = {option.key for option in options}
+                    if source_field.value not in valid:
+                        source_field.value = next(iter(valid), None)
+                    source_field.visible = True
+                    formula.visible = False
+                elif src == "formula":
+                    source_field.visible = False
+                    formula.visible = True
+                else:
+                    source_field.visible = False
+                    formula.visible = False
+
+            def render_columns() -> None:
+                controls: list[ft.Control] = []
+                for column in columns_state["value"]:
+                    detail = [
+                        _BAY_SOURCE_LABELS.get(
+                            str(column.get("source")), str(column.get("source")),
+                        )
+                    ]
+                    if column.get("source_field"):
+                        detail.append(str(column["source_field"]))
+                    if column.get("formula"):
+                        detail.append(str(column["formula"]))
+                    if column.get("include_in_checkage"):
+                        detail.append(
+                            "checkage: "
+                            + str(column.get("checkage_side") or "possession")
+                        )
+                    title = str(column.get("label_en") or "")
+                    if column.get("label_ur"):
+                        title = f"{title} / {column['label_ur']}"
+                    controls.append(ft.Container(
+                        ft.Row([
+                            ft.Column([
+                                ft.Text(
+                                    title, size=12,
+                                    weight=ft.FontWeight.BOLD,
+                                    color="#1E293B",
+                                ),
+                                ft.Text(
+                                    " · ".join(detail), size=10,
+                                    color="#64748B",
+                                ),
+                            ], spacing=1, expand=True),
+                            ft.TextButton(
+                                "Edit",
+                                on_click=(
+                                    lambda _, c=column: edit_column(c)
+                                ),
+                            ),
+                            ft.TextButton(
+                                "Delete",
+                                on_click=(
+                                    lambda _, c=column: ask_delete_column(c)
+                                ),
+                            ),
+                        ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        padding=8,
+                        border=ft.Border.all(1, "#E2E8F0"),
+                        border_radius=6,
+                    ))
+                if not controls:
+                    controls = [ft.Text(
+                        "No custom Bay columns have been defined.",
+                        size=11, color="#64748B",
+                    )]
+                list_column.controls = controls
+
+            def clear_form(_=None) -> None:
+                state["editing_id"] = None
+                label_en.value = ""
+                label_ur.value = ""
+                source.value = "manual"
+                source_field.value = None
+                formula.value = ""
+                include_checkage.value = False
+                checkage_side.value = "possession"
+                column_status.value = ""
+                refresh_source_fields()
+                page.update()
+
+            def edit_column(column: dict[str, Any]) -> None:
+                state["editing_id"] = column.get("id")
+                label_en.value = str(column.get("label_en") or "")
+                label_ur.value = str(column.get("label_ur") or "")
+                source.value = str(column.get("source") or "manual")
+                refresh_source_fields()
+                if column.get("source_field"):
+                    source_field.value = str(column["source_field"])
+                formula.value = str(column.get("formula") or "")
+                include_checkage.value = bool(
+                    column.get("include_in_checkage")
+                )
+                checkage_side.value = str(
+                    column.get("checkage_side") or "possession"
+                )
+                column_status.value = (
+                    f"Editing {column.get('label_en') or 'Bay column'}."
+                )
+                page.update()
+
+            def refresh_parent() -> None:
+                columns_state["value"] = list_bay_custom_columns()
+                render_columns()
+                render_ui()
+                page.update()
+
+            def save_column(_=None) -> None:
+                values = {
+                    "label_en": label_en.value or "",
+                    "label_ur": label_ur.value or "",
+                    "source": source.value or "manual",
+                    "source_field": source_field.value or "",
+                    "formula": formula.value or "",
+                    "include_in_checkage": bool(include_checkage.value),
+                    "checkage_side": checkage_side.value or "possession",
+                }
+                try:
+                    if state["editing_id"]:
+                        update_bay_custom_column(
+                            int(state["editing_id"]), values,
+                        )
+                    else:
+                        add_bay_custom_column(values)
+                except Exception as exc:
+                    column_status.value = (
+                        f"Could not save the Bay column: {exc}"
+                    )
+                    page.update()
+                    return
+                refresh_parent()
+                clear_form()
+                column_status.value = "Bay column saved."
+                page.update()
+
+            def ask_delete_column(column: dict[str, Any]) -> None:
+                def do_delete(_=None) -> None:
+                    try:
+                        delete_bay_custom_column(int(column["id"]))
+                    except Exception as exc:
+                        page.pop_dialog()
+                        column_status.value = (
+                            f"Could not delete the Bay column: {exc}"
+                        )
+                        page.update()
+                        return
+                    page.pop_dialog()
+                    refresh_parent()
+                    column_status.value = "Bay column deleted."
+                    page.update()
+
+                page.show_dialog(ft.AlertDialog(
+                    modal=True,
+                    title=ft.Text("Delete Bay column?"),
+                    content=ft.Text(
+                        f"Delete '{column.get('label_en') or 'this column'}' "
+                        "from every saved khewat? Stored manual values for "
+                        "this column remain in the database but are no longer "
+                        "displayed.",
+                        size=12,
+                    ),
+                    actions=[
+                        ft.TextButton(
+                            "Cancel",
+                            on_click=lambda _: page.pop_dialog(),
+                        ),
+                        ft.TextButton("Delete", on_click=do_delete),
+                    ],
+                ))
+
+            source.on_select = (
+                lambda _: (refresh_source_fields(), page.update())
+            )
+            refresh_source_fields()
+            render_columns()
+            page.show_dialog(ft.AlertDialog(
+                modal=True,
+                title=ft.Text("Bay custom columns"),
+                content=ft.Column([
+                    ft.Text(
+                        "Custom columns are global for every saved khewat. "
+                        "Use a manual column when the value must be typed "
+                        "per owner; use a formula for derived values. "
+                        "Available formula fields: "
+                        + ", ".join(BAY_FORMULA_FIELDS),
+                        size=11, color="#64748B",
+                    ),
+                    list_column,
+                    ft.Divider(),
+                    ft.Text(
+                        "Add or edit a column", size=12,
+                        weight=ft.FontWeight.BOLD,
+                    ),
+                    ft.Row([label_en, label_ur], wrap=True, spacing=8),
+                    ft.Row([source], wrap=True, spacing=8),
+                    source_field,
+                    formula,
+                    ft.Row(
+                        [include_checkage, checkage_side],
+                        wrap=True, spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    ft.Row([
+                        ft.FilledButton("Save column", on_click=save_column),
+                        ft.TextButton("Clear form", on_click=clear_form),
+                    ], wrap=True, spacing=8),
+                    column_status,
+                ], spacing=8, scroll=ft.ScrollMode.AUTO),
+                actions=[ft.TextButton(
+                    "Close", on_click=lambda _: page.pop_dialog(),
+                )],
+            ))
+
+        _drafts_from_saved()
+
+        def load_snapshot() -> None:
+            try:
+                snapshot_state["value"] = get_bay_snapshot(record["id"])
+            except Exception as exc:
+                snapshot_state["value"] = None
+                dialog_status.value = (
+                    f"Could not load the Bay snapshot: {exc}"
+                )
+
+        load_snapshot()
+        render_ui()
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text(
+                f"Naqsha Bay — Khewat {record['khewat_no']} · "
+                f"{record['mauza']}",
+            ),
+            content=ft.Column([
+                dialog_body,
+                dialog_status,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO),
+            actions=[ft.TextButton(
+                "Close", on_click=lambda _: page.pop_dialog(),
+            )],
+        ))
+
+    def jeem_record(record: dict[str, Any]):
+        """Build a manual Wanda partition plan and its frozen outputs."""
+        dialog_body = ft.Column(spacing=12)
+        dialog_status = ft.Text("", size=11, color="#475569", selectable=True)
+        settings_state: dict[str, Any] = {"value": get_jeem_settings()}
+        plan_state: dict[str, Any] = {"value": None}
+        validation_state: dict[str, Any] = {"value": None}
+        snapshot_state: dict[str, Any] = {"value": None}
+        draft_state: dict[str, Any] = {"value": None}
+        dirty_state: dict[str, Any] = {"value": False}
+        plan_column = ft.Column(spacing=8)
+        validation_column = ft.Column(spacing=4)
+        note_field = ft.TextField(
+            label="Plan note (optional)", multiline=True, min_lines=1,
+            max_lines=3, text_size=12, key="jeem_note",
+        )
+        owner_by_id = {
+            owner["id"]: owner for owner in record.get("owner_rows") or []
+        }
+        land_by_id = {
+            land["id"]: land for land in record.get("land_rows") or []
+        }
+
+        def _owner_label(owner: dict[str, Any]) -> str:
+            name = (
+                owner.get("owner_name") or owner.get("owner_name_raw")
+                or f"Owner row {owner.get('id')}"
+            )
+            detail = " ".join(
+                part for part in (
+                    str(owner.get("relation") or "").strip(),
+                    str(owner.get("parent_name") or "").strip(),
+                ) if part
+            )
+            area = str(owner.get("area_text") or "").strip()
+            parts = [str(name)]
+            if detail:
+                parts.append(detail)
+            if area:
+                parts.append(area)
+            return " · ".join(parts)
+
+        def _land_label(land: dict[str, Any]) -> str:
+            parts = []
+            if land.get("square_no"):
+                parts.append(f"Square {land['square_no']}")
+            if land.get("killa_no"):
+                parts.append(f"Killa {land['killa_no']}")
+            if land.get("land_type"):
+                parts.append(str(land["land_type"]))
+            if land.get("area_text"):
+                parts.append(str(land["area_text"]))
+            return " · ".join(parts) or f"Land row {land.get('id')}"
+
+        def _empty_owner() -> dict[str, Any]:
+            return {"owner_row_id": None, "ownership_text": ""}
+
+        def _empty_part() -> dict[str, Any]:
+            return {"land_row_id": None, "part_label": "", "area_text": ""}
+
+        def _default_draft() -> dict[str, Any]:
+            return {
+                "note": "",
+                "wandas": [
+                    {
+                        "wanda_no": str(index + 1),
+                        "name": "",
+                        "owners": [_empty_owner()],
+                        "land_parts": [_empty_part()],
+                    }
+                    for index in range(MINIMUM_WANDAS)
+                ],
+            }
+
+        def _draft_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "note": str(plan.get("note") or ""),
+                "wandas": [
+                    {
+                        "wanda_no": str(wanda.get("wanda_no") or ""),
+                        "name": str(wanda.get("name") or ""),
+                        "owners": [
+                            {
+                                "owner_row_id": owner.get("owner_row_id"),
+                                "ownership_text": str(
+                                    owner.get("ownership_text") or ""
+                                ),
+                            }
+                            for owner in wanda.get("owners") or []
+                        ],
+                        "land_parts": [
+                            {
+                                "land_row_id": part.get("land_row_id"),
+                                "part_label": str(
+                                    part.get("part_label") or ""
+                                ),
+                                "area_text": str(part.get("area_text") or ""),
+                            }
+                            for part in wanda.get("land_parts") or []
+                        ],
+                    }
+                    for wanda in plan.get("wandas") or []
+                ],
+            }
+
+        def _draft_to_plan_data() -> dict[str, Any]:
+            """Drop untouched blank rows so a new Wanda can start empty."""
+            wandas: list[dict[str, Any]] = []
+            for wanda in draft_state["value"]["wandas"]:
+                owners: list[dict[str, Any]] = []
+                for owner in wanda.get("owners") or []:
+                    owner_id = owner.get("owner_row_id")
+                    text = str(owner.get("ownership_text") or "").strip()
+                    if owner_id in (None, "") and not text:
+                        continue
+                    owners.append({
+                        "owner_row_id": owner_id,
+                        "ownership_text": text,
+                    })
+                parts: list[dict[str, Any]] = []
+                for part in wanda.get("land_parts") or []:
+                    land_id = part.get("land_row_id")
+                    label = str(part.get("part_label") or "").strip()
+                    area = str(part.get("area_text") or "").strip()
+                    if land_id in (None, "") and not label and not area:
+                        continue
+                    parts.append({
+                        "land_row_id": land_id,
+                        "part_label": label,
+                        "area_text": area,
+                    })
+                wandas.append({
+                    "wanda_no": str(wanda.get("wanda_no") or "").strip(),
+                    "name": str(wanda.get("name") or "").strip(),
+                    "owners": owners,
+                    "land_parts": parts,
+                })
+            return {
+                "note": str(draft_state["value"].get("note") or "").strip(),
+                "wandas": wandas,
+            }
+
+        def _mark_dirty() -> None:
+            dirty_state["value"] = True
+
+        # -- draft edit handlers -------------------------------------------
+        def _set_note(value: str) -> None:
+            draft_state["value"]["note"] = value
+            _mark_dirty()
+
+        def _set_wanda_text(
+            wanda_index: int, field: str, value: str,
+        ) -> None:
+            draft_state["value"]["wandas"][wanda_index][field] = value
+            _mark_dirty()
+
+        def _set_owner_id(
+            wanda_index: int, owner_index: int, value: str,
+        ) -> None:
+            owner = draft_state["value"]["wandas"][wanda_index][
+                "owners"
+            ][owner_index]
+            try:
+                owner_id = int(value) if value else None
+            except (TypeError, ValueError):
+                owner_id = None
+            owner["owner_row_id"] = owner_id
+            if owner_id is not None:
+                saved = owner_by_id.get(owner_id) or {}
+                if not str(owner.get("ownership_text") or "").strip():
+                    owner["ownership_text"] = str(
+                        saved.get("area_text") or ""
+                    )
+            _mark_dirty()
+            _render()
+            page.update()
+
+        def _set_owner_text(
+            wanda_index: int, owner_index: int, value: str,
+        ) -> None:
+            draft_state["value"]["wandas"][wanda_index][
+                "owners"
+            ][owner_index]["ownership_text"] = value
+            _mark_dirty()
+
+        def _set_part_id(
+            wanda_index: int, part_index: int, value: str,
+        ) -> None:
+            part = draft_state["value"]["wandas"][wanda_index][
+                "land_parts"
+            ][part_index]
+            try:
+                land_id = int(value) if value else None
+            except (TypeError, ValueError):
+                land_id = None
+            part["land_row_id"] = land_id
+            if land_id is not None:
+                saved = land_by_id.get(land_id) or {}
+                if not str(part.get("area_text") or "").strip():
+                    part["area_text"] = str(saved.get("area_text") or "")
+            _mark_dirty()
+            _render()
+            page.update()
+
+        def _set_part_text(
+            wanda_index: int, part_index: int, field: str, value: str,
+        ) -> None:
+            draft_state["value"]["wandas"][wanda_index][
+                "land_parts"
+            ][part_index][field] = value
+            _mark_dirty()
+
+        def _add_wanda(_=None) -> None:
+            wandas = draft_state["value"]["wandas"]
+            wandas.append({
+                "wanda_no": str(len(wandas) + 1),
+                "name": "",
+                "owners": [_empty_owner()],
+                "land_parts": [_empty_part()],
+            })
+            _mark_dirty()
+            _render()
+            page.update()
+
+        def _remove_wanda(wanda_index: int) -> None:
+            wandas = draft_state["value"]["wandas"]
+            if len(wandas) <= MINIMUM_WANDAS:
+                dialog_status.value = (
+                    f"A Jeem plan needs at least {MINIMUM_WANDAS} wandas."
+                )
+                page.update()
+                return
+            del wandas[wanda_index]
+            _mark_dirty()
+            _render()
+            page.update()
+
+        def _add_owner(wanda_index: int) -> None:
+            draft_state["value"]["wandas"][wanda_index]["owners"].append(
+                _empty_owner()
+            )
+            _mark_dirty()
+            _render()
+            page.update()
+
+        def _remove_owner(wanda_index: int, owner_index: int) -> None:
+            draft_state["value"]["wandas"][wanda_index]["owners"].pop(
+                owner_index
+            )
+            _mark_dirty()
+            _render()
+            page.update()
+
+        def _add_part(wanda_index: int) -> None:
+            draft_state["value"]["wandas"][wanda_index]["land_parts"].append(
+                _empty_part()
+            )
+            _mark_dirty()
+            _render()
+            page.update()
+
+        def _remove_part(wanda_index: int, part_index: int) -> None:
+            draft_state["value"]["wandas"][wanda_index]["land_parts"].pop(
+                part_index
+            )
+            _mark_dirty()
+            _render()
+            page.update()
+
+        # -- editor rendering ----------------------------------------------
+        def _owner_editor(
+            wanda: dict[str, Any], wanda_index: int,
+            owner: dict[str, Any], owner_index: int,
+        ) -> ft.Control:
+            settings = settings_state["value"]
+            selected = owner.get("owner_row_id")
+            dropdown = ft.Dropdown(
+                label="Saved owner",
+                width=300,
+                value=str(selected) if selected else None,
+                options=[
+                    ft.dropdown.Option(
+                        str(saved["id"]), _owner_label(saved),
+                    )
+                    for saved in record.get("owner_rows") or []
+                ],
+                key=f"jeem_owner_select_{wanda_index}_{owner_index}",
+                on_select=(
+                    lambda event, wi=wanda_index, oi=owner_index:
+                    _set_owner_id(wi, oi, event.control.value)
+                ),
+            )
+            area = ft.TextField(
+                label=jeem_heading_for("ownership_area", settings),
+                width=150,
+                value=str(owner.get("ownership_text") or ""),
+                hint_text="e.g. 4-0-0",
+                text_size=12,
+                dense=True,
+                key=f"jeem_owner_area_{wanda_index}_{owner_index}",
+                on_change=(
+                    lambda event, wi=wanda_index, oi=owner_index:
+                    _set_owner_text(wi, oi, event.control.value)
+                ),
+            )
+            return ft.Row([
+                dropdown,
+                area,
+                ft.TextButton(
+                    "Remove",
+                    key=f"jeem_owner_remove_{wanda_index}_{owner_index}",
+                    on_click=(
+                        lambda _, wi=wanda_index, oi=owner_index:
+                        _remove_owner(wi, oi)
+                    ),
+                ),
+            ], wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        def _part_editor(
+            wanda: dict[str, Any], wanda_index: int,
+            part: dict[str, Any], part_index: int,
+        ) -> ft.Control:
+            settings = settings_state["value"]
+            selected = part.get("land_row_id")
+            dropdown = ft.Dropdown(
+                label="Saved land row",
+                width=300,
+                value=str(selected) if selected else None,
+                options=[
+                    ft.dropdown.Option(
+                        str(saved["id"]), _land_label(saved),
+                    )
+                    for saved in record.get("land_rows") or []
+                ],
+                key=f"jeem_land_select_{wanda_index}_{part_index}",
+                on_select=(
+                    lambda event, wi=wanda_index, pi=part_index:
+                    _set_part_id(wi, pi, event.control.value)
+                ),
+            )
+            label = ft.TextField(
+                label=jeem_heading_for("part_label", settings),
+                width=120,
+                value=str(part.get("part_label") or ""),
+                hint_text="e.g. 1/1",
+                text_size=12,
+                dense=True,
+                key=f"jeem_part_label_{wanda_index}_{part_index}",
+                on_change=(
+                    lambda event, wi=wanda_index, pi=part_index:
+                    _set_part_text(
+                        wi, pi, "part_label", event.control.value
+                    )
+                ),
+            )
+            area = ft.TextField(
+                label=jeem_heading_for("land_area", settings),
+                width=140,
+                value=str(part.get("area_text") or ""),
+                hint_text="e.g. 4-0-0",
+                text_size=12,
+                dense=True,
+                key=f"jeem_land_area_{wanda_index}_{part_index}",
+                on_change=(
+                    lambda event, wi=wanda_index, pi=part_index:
+                    _set_part_text(wi, pi, "area_text", event.control.value)
+                ),
+            )
+            return ft.Row([
+                dropdown,
+                label,
+                area,
+                ft.TextButton(
+                    "Remove",
+                    key=f"jeem_part_remove_{wanda_index}_{part_index}",
+                    on_click=(
+                        lambda _, wi=wanda_index, pi=part_index:
+                        _remove_part(wi, pi)
+                    ),
+                ),
+            ], wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        def _wanda_editor(
+            wanda: dict[str, Any], wanda_index: int,
+        ) -> ft.Control:
+            settings = settings_state["value"]
+            header = ft.Row([
+                ft.TextField(
+                    label=jeem_heading_for("wanda_no", settings),
+                    width=130,
+                    value=str(wanda.get("wanda_no") or ""),
+                    text_size=12,
+                    dense=True,
+                    key=f"jeem_wanda_no_{wanda_index}",
+                    on_change=(
+                        lambda event, wi=wanda_index:
+                        _set_wanda_text(
+                            wi, "wanda_no", event.control.value
+                        )
+                    ),
+                ),
+                ft.TextField(
+                    label=jeem_heading_for("wanda_name", settings),
+                    width=260,
+                    value=str(wanda.get("name") or ""),
+                    text_size=12,
+                    dense=True,
+                    key=f"jeem_wanda_name_{wanda_index}",
+                    on_change=(
+                        lambda event, wi=wanda_index:
+                        _set_wanda_text(
+                            wi, "name", event.control.value
+                        )
+                    ),
+                ),
+                ft.TextButton(
+                    "Remove Wanda",
+                    on_click=(
+                        lambda _, wi=wanda_index: _remove_wanda(wi)
+                    ),
+                ),
+            ], wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+            owner_controls: list[ft.Control] = [
+                ft.Text(
+                    "Owners in this Wanda", size=12,
+                    weight=ft.FontWeight.BOLD, color="#334155",
+                ),
+            ]
+            owner_controls.extend(
+                _owner_editor(wanda, wanda_index, owner, owner_index)
+                for owner_index, owner in enumerate(
+                    wanda.get("owners") or []
+                )
+            )
+            owner_controls.append(ft.TextButton(
+                "Add owner", on_click=(
+                    lambda _, wi=wanda_index: _add_owner(wi)
+                ),
+            ))
+
+            part_controls: list[ft.Control] = [
+                ft.Text(
+                    "Land parts in this Wanda", size=12,
+                    weight=ft.FontWeight.BOLD, color="#334155",
+                ),
+            ]
+            part_controls.extend(
+                _part_editor(wanda, wanda_index, part, part_index)
+                for part_index, part in enumerate(
+                    wanda.get("land_parts") or []
+                )
+            )
+            part_controls.append(ft.TextButton(
+                "Add land part", on_click=(
+                    lambda _, wi=wanda_index: _add_part(wi)
+                ),
+            ))
+
+            return ft.Container(
+                ft.Column([
+                    header,
+                    *owner_controls,
+                    ft.Divider(height=1),
+                    *part_controls,
+                ], spacing=6),
+                padding=10,
+                bgcolor="#FFFFFF",
+                border=ft.Border.all(1, "#E2E8F0"),
+                border_radius=8,
+            )
+
+        def _validation_controls() -> list[ft.Control]:
+            validation = validation_state["value"]
+            if not validation:
+                return [ft.Text(
+                    "Save the plan to run the Wanda, split, owner-limit, and "
+                    "grand-total checks.",
+                    size=11, color="#64748B",
+                )]
+            settings = settings_state["value"]
+            controls: list[ft.Control] = []
+            if validation.get("ok"):
+                controls.append(ft.Text(
+                    "All Jeem checks passed.", size=12,
+                    weight=ft.FontWeight.BOLD, color="#166534",
+                ))
+            else:
+                controls.append(ft.Text(
+                    "Blocking problems remain. Fix them and save the plan "
+                    "before creating the snapshot.",
+                    size=12, weight=ft.FontWeight.BOLD, color="#B91C1C",
+                ))
+            totals = validation.get("totals") or {}
+            controls.append(ft.Text(
+                f"{jeem_heading_for('grand_owner_total', settings)}: "
+                f"{totals.get('grand_owner_total_text') or '—'} · "
+                f"{jeem_heading_for('grand_land_total', settings)}: "
+                f"{totals.get('grand_land_total_text') or '—'} · "
+                f"{jeem_heading_for('khewat_total', settings)}: "
+                f"{totals.get('khewat_land_total_text') or '—'} · "
+                f"{jeem_heading_for('difference', settings)}: "
+                f"{totals.get('difference_text') or '—'}",
+                size=12, weight=ft.FontWeight.BOLD, color="#1E293B",
+                selectable=True,
+            ))
+            for wanda in validation.get("wandas") or []:
+                valid = wanda.get("status") == "valid"
+                controls.append(ft.Text(
+                    f"Wanda {wanda.get('wanda_no')}: "
+                    f"{jeem_heading_for('owner_total', settings)} "
+                    f"{wanda.get('owner_total_text') or '—'} · "
+                    f"{jeem_heading_for('land_total', settings)} "
+                    f"{wanda.get('land_total_text') or '—'} · "
+                    f"{jeem_heading_for('difference', settings)} "
+                    f"{wanda.get('difference_text') or '—'} · "
+                    f"{wanda.get('status')}",
+                    size=11,
+                    color="#166534" if valid else "#B91C1C",
+                    selectable=True,
+                ))
+            issues = list(validation.get("issues") or [])
+            if issues:
+                controls.append(ft.Text(
+                    "Checkage issues", size=12,
+                    weight=ft.FontWeight.BOLD, color="#B91C1C",
+                ))
+                for issue in issues[:60]:
+                    severity = str(issue.get("severity") or "")
+                    if severity == "error" or issue.get("red"):
+                        color = "#B91C1C"
+                    else:
+                        color = "#B45309"
+                    controls.append(ft.Text(
+                        f"• {issue.get('message') or ''}", size=11,
+                        color=color, selectable=True,
+                    ))
+                if len(issues) > 60:
+                    controls.append(ft.Text(
+                        f"… and {len(issues) - 60} more issue(s).",
+                        size=11, color="#B91C1C",
+                    ))
+            return controls
+
+        def _settings_row() -> ft.Row:
+            settings = settings_state["value"]
+            return ft.Row([
+                ft.Checkbox(
+                    label="Allow one owner in multiple wandas",
+                    value=bool(settings.get("allow_multi_wanda_owners")),
+                    on_change=toggle_multi_wanda,
+                ),
+                ft.Checkbox(
+                    label="Limit owners to original Alif ownership",
+                    value=bool(settings.get("enforce_ownership_limit")),
+                    on_change=toggle_ownership_limit,
+                ),
+                ft.Dropdown(
+                    label="Jeem heading language",
+                    value=settings.get("heading_language") or "urdu",
+                    width=190,
+                    options=[
+                        ft.dropdown.Option("urdu", "Urdu"),
+                        ft.dropdown.Option("english", "English"),
+                        ft.dropdown.Option("both", "Urdu / English"),
+                    ],
+                    on_select=change_heading_language,
+                ),
+            ], wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        def _snapshot_text() -> ft.Text:
+            snapshot = snapshot_state["value"]
+            if snapshot:
+                stamp = (
+                    snapshot.get("updated_at")
+                    or snapshot.get("created_at") or "—"
+                )
+                return ft.Text(
+                    f"Frozen Jeem snapshot saved: {stamp}", size=11,
+                    color="#475569", selectable=True,
+                )
+            return ft.Text(
+                "No frozen Jeem snapshot exists for this khewat yet. "
+                "Create one before exporting a PDF or Excel workbook.",
+                size=11, color="#64748B",
+            )
+
+        def _action_row() -> ft.Row:
+            return ft.Row([
+                ft.FilledButton("Save plan", on_click=save_plan),
+                ft.OutlinedButton(
+                    "Create / refresh snapshot", on_click=create_snapshot,
+                ),
+                ft.OutlinedButton(
+                    "Save Jeem PDF…", on_click=save_jeem_pdf,
+                ),
+                ft.OutlinedButton(
+                    "Save Jeem Excel…", on_click=save_jeem_excel,
+                ),
+                ft.OutlinedButton("Print Jeem", on_click=print_jeem),
+                ft.TextButton("Delete plan…", on_click=confirm_delete_plan),
+            ], wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        def _render() -> None:
+            plan_column.controls = [
+                _wanda_editor(wanda, index)
+                for index, wanda in enumerate(
+                    draft_state["value"]["wandas"]
+                )
+            ]
+            validation_column.controls = _validation_controls()
+            note_field.value = str(draft_state["value"].get("note") or "")
+            location_text = " · ".join(
+                part for part in (
+                    str(record.get("district") or ""),
+                    str(record.get("tehsil") or ""),
+                    str(record.get("qanoongoi") or ""),
+                    str(record.get("mauza") or ""),
+                    f"Khewat {record.get('khewat_no') or '—'}",
+                    f"Khatoni {record.get('khatoni_no')}"
+                    if record.get("khatoni_no") else "",
+                ) if part
+            )
+            dialog_body.controls = [
+                ft.Text(
+                    location_text, size=12, weight=ft.FontWeight.BOLD,
+                    color="#334155",
+                ),
+                ft.Text(
+                    "Jeem is a manual Patwari partition plan built from the "
+                    "saved owners and land rows. It needs at least "
+                    f"{MINIMUM_WANDAS} Wandas. Split parts such as 1/1 and "
+                    "1/2 must add back to the original parcel, and all "
+                    "Wandas must equal the khewat total. No official rates "
+                    "or legal rules are added.",
+                    size=11, color="#64748B",
+                ),
+                _settings_row(),
+                note_field,
+                ft.Row([
+                    ft.Text(
+                        "Wanda plan", size=13,
+                        weight=ft.FontWeight.BOLD, color="#1E293B",
+                        expand=True,
+                    ),
+                    ft.TextButton("Add Wanda", on_click=_add_wanda),
+                ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                plan_column,
+                ft.Divider(),
+                ft.Text(
+                    "Checks and totals", size=13,
+                    weight=ft.FontWeight.BOLD, color="#1E293B",
+                ),
+                validation_column,
+                _snapshot_text(),
+                _action_row(),
+            ]
+
+        # -- settings handlers ---------------------------------------------
+        def _persist_settings(**changes) -> bool:
+            try:
+                updated = set_jeem_settings({
+                    **settings_state["value"], **changes,
+                })
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not save the Jeem setting: {exc}"
+                )
+                page.update()
+                return False
+            settings_state["value"] = updated
+            if plan_state["value"] is not None:
+                dirty_state["value"] = True
+                try:
+                    validation_state["value"] = validate_jeem_plan(
+                        record["id"]
+                    )
+                except Exception:
+                    validation_state["value"] = None
+            _render()
+            page.update()
+            return True
+
+        def toggle_multi_wanda(event) -> None:
+            _persist_settings(
+                allow_multi_wanda_owners=bool(event.control.value)
+            )
+
+        def toggle_ownership_limit(event) -> None:
+            _persist_settings(
+                enforce_ownership_limit=bool(event.control.value)
+            )
+
+        def change_heading_language(event) -> None:
+            _persist_settings(
+                heading_language=str(event.control.value or "urdu")
+            )
+
+        # -- saving and outputs --------------------------------------------
+        async def save_plan(_=None) -> None:
+            try:
+                saved = await asyncio.to_thread(
+                    save_jeem_plan, record["id"], _draft_to_plan_data(),
+                )
+            except NaqshaJeemError as exc:
+                dialog_status.value = (
+                    f"Could not save the Jeem plan: {exc}"
+                )
+                page.update()
+                return
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not save the Jeem plan: {exc}"
+                )
+                page.update()
+                return
+            validation = saved.get("validation") or {}
+            plan_state["value"] = saved
+            validation_state["value"] = validation
+            draft_state["value"] = _draft_from_plan(saved)
+            dirty_state["value"] = False
+            _render()
+            dialog_status.value = (
+                "Jeem plan saved. All checks passed; you can create or "
+                "refresh the snapshot."
+                if validation.get("ok") else
+                "Jeem plan saved as a draft. Review the blocking issues "
+                "before creating the snapshot."
+            )
+            page.update()
+
+        async def create_snapshot(_=None) -> None:
+            if dirty_state["value"]:
+                dialog_status.value = (
+                    "Save the Jeem plan first, then create the snapshot."
+                )
+                page.update()
+                return
+            existed = snapshot_state["value"] is not None
+            try:
+                snapshot = await asyncio.to_thread(
+                    create_or_refresh_jeem_snapshot, record["id"],
+                )
+            except NaqshaJeemError as exc:
+                dialog_status.value = (
+                    f"Could not create the Jeem snapshot: {exc}"
+                )
+                page.update()
+                return
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not create the Jeem snapshot: {exc}"
+                )
+                page.update()
+                return
+            snapshot_state["value"] = snapshot
+            load_snapshot(force=True)
+            _render()
+            dialog_status.value = (
+                "Jeem snapshot refreshed from the saved plan and settings."
+                if existed else
+                "Jeem snapshot created from the saved plan and settings."
+            )
+            page.update()
+
+        async def save_jeem_pdf(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = (
+                    "Create the Jeem snapshot first, then save its PDF."
+                )
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+            try:
+                payload = await asyncio.to_thread(
+                    build_jeem_pdf, document,
+                )
+                destination = await _save_pdf_payload(
+                    payload, jeem_pdf_filename(document),
+                )
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not create the Jeem PDF: {exc}"
+                )
+                page.update()
+                return
+            dialog_status.value = (
+                f"Jeem PDF saved to {destination}."
+                if destination else "Jeem PDF save cancelled."
+            )
+            page.update()
+
+        async def save_jeem_excel(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = (
+                    "Create the Jeem snapshot first, then save its Excel "
+                    "workbook."
+                )
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+            try:
+                payload = await asyncio.to_thread(
+                    build_jeem_excel, document,
+                )
+                destination = await _save_export_payload(
+                    payload, jeem_excel_filename(document), kind="Excel",
+                )
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not create the Jeem Excel workbook: {exc}"
+                )
+                page.update()
+                return
+            dialog_status.value = (
+                f"Jeem Excel saved to {destination}."
+                if destination else "Jeem Excel save cancelled."
+            )
+            page.update()
+
+        async def print_jeem(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = (
+                    "Create the Jeem snapshot first, then print it."
+                )
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+            try:
+                payload = await asyncio.to_thread(
+                    build_jeem_pdf, document,
+                )
+                await asyncio.to_thread(
+                    print_jeem_pdf, payload, "naqsha_jeem",
+                )
+            except Exception as exc:
+                dialog_status.value = (
+                    f"Could not print the Jeem PDF: {exc}"
+                )
+                page.update()
+                return
+            dialog_status.value = (
+                "Jeem PDF sent to the Windows default printer."
+            )
+            page.update()
+
+        def confirm_delete_plan(_=None) -> None:
+            def do_delete(_=None) -> None:
+                try:
+                    delete_jeem_plan(record["id"])
+                except Exception as exc:
+                    page.pop_dialog()
+                    dialog_status.value = (
+                        f"Could not delete the Jeem plan: {exc}"
+                    )
+                    page.update()
+                    return
+                page.pop_dialog()
+                plan_state["value"] = None
+                validation_state["value"] = None
+                draft_state["value"] = _default_draft()
+                dirty_state["value"] = False
+                _render()
+                dialog_status.value = (
+                    "Jeem plan deleted. Any frozen snapshot remains until "
+                    "it is replaced."
+                )
+                page.update()
+
+            page.show_dialog(ft.AlertDialog(
+                modal=True,
+                title=ft.Text("Delete Jeem plan?"),
+                content=ft.Text(
+                    "Delete the editable Jeem plan for this khewat? A frozen "
+                    "snapshot is kept until you replace it. Saved land and "
+                    "owner rows are not changed.",
+                    size=12,
+                ),
+                actions=[
+                    ft.TextButton(
+                        "Cancel", on_click=lambda _: page.pop_dialog(),
+                    ),
+                    ft.TextButton("Delete", on_click=do_delete),
+                ],
+            ))
+
+        # -- initial load ---------------------------------------------------
+        def load_plan() -> None:
+            try:
+                plan = get_jeem_plan(record["id"])
+            except Exception as exc:
+                plan = None
+                dialog_status.value = (
+                    f"Could not load the Jeem plan: {exc}"
+                )
+            plan_state["value"] = plan
+            draft_state["value"] = (
+                _draft_from_plan(plan) if plan else _default_draft()
+            )
+            if plan:
+                try:
+                    validation_state["value"] = validate_jeem_plan(
+                        record["id"]
+                    )
+                except Exception:
+                    validation_state["value"] = None
+
+        def load_snapshot(force: bool = False) -> None:
+            if snapshot_state["value"] is not None and not force:
+                return
+            try:
+                snapshot_state["value"] = get_jeem_snapshot(record["id"])
+            except Exception as exc:
+                snapshot_state["value"] = None
+                dialog_status.value = (
+                    f"Could not load the Jeem snapshot: {exc}"
+                )
+
+        note_field.on_change = (
+            lambda event: _set_note(event.control.value)
+        )
+        load_plan()
+        load_snapshot()
+        _render()
+        page.show_dialog(ft.AlertDialog(
+            modal=True,
+            title=ft.Text(
+                f"Naqsha Jeem — Khewat {record['khewat_no']} · "
+                f"{record['mauza']}",
+            ),
+            content=ft.Column([
+                dialog_body,
+                dialog_status,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO),
+            actions=[ft.TextButton(
+                "Close", on_click=lambda _: page.pop_dialog(),
+            )],
         ))
 
     def view_record(record: dict[str, Any]):

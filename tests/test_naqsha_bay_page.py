@@ -1,0 +1,505 @@
+"""Naqsha Bay screen tests (NAQ-9B)."""
+
+import asyncio
+from decimal import Decimal
+from types import SimpleNamespace
+
+import flet as ft
+
+from services import naqsha_service
+from services import naqsha_bay_service as bay
+from ui.pages import naqsha
+
+
+class FakePage:
+    def __init__(self):
+        self.services = []
+        self.dialogs = []
+        self.updated = 0
+
+    def update(self):
+        self.updated += 1
+
+    def show_dialog(self, dialog):
+        self.dialogs.append(dialog)
+
+    def pop_dialog(self):
+        if self.dialogs:
+            self.dialogs.pop()
+
+    def run_task(self, handler, *args):
+        return asyncio.run(handler(*args))
+
+
+class FakeClipboard:
+    async def set(self, value):
+        return None
+
+
+def _walk(control):
+    yield control
+    for child in getattr(control, "controls", []) or []:
+        yield from _walk(child)
+    for attribute in ("content", "title"):
+        child = getattr(control, attribute, None)
+        if isinstance(child, ft.Control):
+            yield from _walk(child)
+    for action in getattr(control, "actions", []) or []:
+        yield from _walk(action)
+
+
+def _find(root, predicate):
+    return next((control for control in _walk(root) if predicate(control)), None)
+
+
+def _label(control):
+    label = getattr(control, "text", None)
+    if label is None:
+        label = getattr(control, "content", None)
+    if isinstance(label, ft.Control):
+        return getattr(label, "value", None) or getattr(label, "text", None)
+    return label
+
+
+def _button(root, text):
+    control = _find(
+        root,
+        lambda item: _label(item) == text
+        and callable(getattr(item, "on_click", None)),
+    )
+    assert control is not None, f"Button '{text}' was not found"
+    return control
+
+
+def _text_containing(root, snippet):
+    control = _find(
+        root,
+        lambda item: isinstance(item, ft.Text)
+        and snippet in (getattr(item, "value", "") or ""),
+    )
+    assert control is not None, f"Text containing '{snippet}' was not found"
+    return control
+
+
+def _all_texts(root):
+    return [
+        str(getattr(item, "value", "") or "")
+        for item in _walk(root)
+        if isinstance(item, ft.Text)
+    ]
+
+
+def _field_by_key(root, key):
+    control = _find(
+        root,
+        lambda item: isinstance(item, ft.TextField)
+        and getattr(item, "key", None) == key,
+    )
+    assert control is not None, f"Text field '{key}' was not found"
+    return control
+
+
+def _field_by_label(root, label):
+    control = _find(
+        root,
+        lambda item: isinstance(item, ft.TextField)
+        and getattr(item, "label", None) == label,
+    )
+    assert control is not None, f"Text field '{label}' was not found"
+    return control
+
+
+def _dropdown_by_label(root, label):
+    control = _find(
+        root,
+        lambda item: isinstance(item, ft.Dropdown)
+        and getattr(item, "label", None) == label,
+    )
+    assert control is not None, f"Dropdown '{label}' was not found"
+    return control
+
+
+def _checkbox_by_label(root, label):
+    control = _find(
+        root,
+        lambda item: isinstance(item, ft.Checkbox)
+        and getattr(item, "label", None) == label,
+    )
+    assert control is not None, f"Checkbox '{label}' was not found"
+    return control
+
+
+def _record(owner_area: Decimal = Decimal("20")):
+    return {
+        "id": 1,
+        "province": "Punjab",
+        "district": "Lahore",
+        "tehsil": "Model Town",
+        "qanoongoi": "Q-1",
+        "mauza": "Test Mauza",
+        "khewat_no": "12",
+        "khatoni_no": "101",
+        "source_note": "Synthetic test source",
+        "rounding": {},
+        "land_rows": [{
+            "id": 1, "khewat_no": "12", "khatoni_no": "101",
+            "square_no": "5", "killa_no": "23", "land_type": "Nehri",
+            "area_text": "2-0-0", "area_marla": Decimal("40"),
+            "custom_values": {},
+        }],
+        "owner_rows": [{
+            "id": 1, "owner_name": "Ali", "relation": "s/o",
+            "parent_name": "Muhammad", "owner_name_raw": "Ali s/o Muhammad",
+            "caste": "Rajput", "share_text": "1/2", "area_text": "1-0-0",
+            "area_marla": owner_area, "share_text_corrected": "1/2",
+            "share_numerator": 1, "share_denominator": 2,
+            "share_calculation": {}, "custom_values": {},
+        }],
+    }
+
+
+def _build_page(monkeypatch, record, state):
+    async def choose_default(*_args, **_kwargs):
+        return "default"
+
+    def get_custom_fields(dataset):
+        return []
+
+    monkeypatch.setattr(ft, "FilePicker", type("FakePicker", (), {}))
+    monkeypatch.setattr(ft, "Clipboard", FakeClipboard)
+    monkeypatch.setattr(naqsha, "ask_location_choice", choose_default)
+    monkeypatch.setattr(naqsha, "get_default_file_location", lambda: "")
+    monkeypatch.setattr(
+        naqsha, "list_naqsha_context_suggestions", lambda: {},
+    )
+    monkeypatch.setattr(
+        naqsha, "list_naqsha_records", lambda **_kwargs: [record],
+    )
+    monkeypatch.setattr(naqsha, "get_custom_fields", get_custom_fields)
+    monkeypatch.setattr(
+        naqsha_service, "get_custom_fields", get_custom_fields,
+    )
+    monkeypatch.setattr(
+        naqsha, "add_custom_field", lambda dataset, label: {},
+    )
+    monkeypatch.setattr(
+        naqsha, "delete_custom_field", lambda dataset, key: True,
+    )
+    monkeypatch.setattr(
+        naqsha, "get_field_requirements",
+        lambda dataset, custom_fields=None: {},
+    )
+    monkeypatch.setattr(
+        naqsha, "set_field_requirement",
+        lambda dataset, field, required, custom_fields=None: {},
+    )
+    monkeypatch.setattr(
+        naqsha, "get_rounding_options",
+        lambda: naqsha.normalize_rounding_options(),
+    )
+    monkeypatch.setattr(
+        naqsha, "save_rounding_options",
+        lambda raw: naqsha.normalize_rounding_options(raw),
+    )
+    monkeypatch.setattr(
+        naqsha, "get_naqsha_preview_defaults",
+        lambda: naqsha_service.normalize_naqsha_preview_defaults(),
+    )
+    monkeypatch.setattr(
+        naqsha, "get_naqsha_header_templates", lambda: {},
+    )
+
+    monkeypatch.setattr(
+        naqsha, "get_bay_settings", lambda: dict(state["settings"]),
+    )
+
+    def set_settings(values):
+        state["settings"] = bay.normalize_bay_settings(values)
+        return dict(state["settings"])
+
+    monkeypatch.setattr(naqsha, "set_bay_settings", set_settings)
+    monkeypatch.setattr(
+        naqsha, "list_bay_custom_columns",
+        lambda: [dict(column) for column in state["columns"]],
+    )
+
+    def add_column(values):
+        column = {
+            "id": len(state["columns"]) + 1,
+            "column_key": str(values.get("label_en") or "column")
+            .casefold().replace(" ", "_"),
+            "label_en": str(values.get("label_en") or ""),
+            "label_ur": str(values.get("label_ur") or ""),
+            "source": str(values.get("source") or "manual"),
+            "source_field": str(values.get("source_field") or ""),
+            "formula": str(values.get("formula") or ""),
+            "include_in_checkage": bool(
+                values.get("include_in_checkage")
+            ),
+            "checkage_side": str(
+                values.get("checkage_side") or "possession"
+            ),
+            "sort_order": len(state["columns"]) + 1,
+        }
+        state["columns"].append(column)
+        return dict(column)
+
+    monkeypatch.setattr(naqsha, "add_bay_custom_column", add_column)
+
+    def update_column(column_id, values):
+        for column in state["columns"]:
+            if column["id"] == column_id:
+                column.update(values)
+                return dict(column)
+        raise AssertionError("column not found")
+
+    monkeypatch.setattr(
+        naqsha, "update_bay_custom_column", update_column,
+    )
+
+    def delete_column(column_id):
+        before = len(state["columns"])
+        state["columns"] = [
+            column for column in state["columns"]
+            if column["id"] != column_id
+        ]
+        return len(state["columns"]) != before
+
+    monkeypatch.setattr(
+        naqsha, "delete_bay_custom_column", delete_column,
+    )
+    monkeypatch.setattr(
+        naqsha, "list_bay_possessions",
+        lambda record_id: dict(state["possessions"]),
+    )
+
+    def save_possessions(record_id, entries):
+        saved = {}
+        for owner_id, entry in entries.items():
+            text = str(entry.get("possession_text") or "").strip()
+            saved[int(owner_id)] = {
+                "id": int(owner_id),
+                "record_id": record_id,
+                "owner_row_id": int(owner_id),
+                "possession_text": text,
+                "possession_marla": (
+                    naqsha.parse_area_marla(text) if text else None
+                ),
+                "custom_values": dict(
+                    entry.get("custom_values") or {}
+                ),
+                "updated_at": "",
+            }
+        state["possessions"] = saved
+        state["save_calls"].append(entries)
+        return dict(saved)
+
+    monkeypatch.setattr(naqsha, "save_bay_possessions", save_possessions)
+    monkeypatch.setattr(
+        naqsha, "get_bay_snapshot", lambda record_id: state["snapshot"],
+    )
+
+    def create_snapshot(record_id):
+        document = bay.build_bay_document(
+            record,
+            possessions=state["possessions"],
+            custom_columns=state["columns"],
+            settings=state["settings"],
+        )
+        state["snapshot"] = {
+            "id": 1,
+            "record_id": record_id,
+            "created_at": "2026-12-06T10:00:00+00:00",
+            "updated_at": "2026-12-06T10:00:00+00:00",
+            "document": document,
+        }
+        state["snapshot_calls"].append(record_id)
+        return state["snapshot"]
+
+    monkeypatch.setattr(
+        naqsha, "create_or_refresh_bay_snapshot", create_snapshot,
+    )
+
+    def write_out(folder, filename, payload):
+        state["writes"].append((folder, filename, payload))
+        return f"C:/out/{filename}"
+
+    monkeypatch.setattr(naqsha, "write_export_to_folder", write_out)
+    monkeypatch.setattr(
+        naqsha, "build_bay_pdf", lambda document: b"%PDF-bay",
+    )
+    monkeypatch.setattr(
+        naqsha, "build_bay_excel", lambda document: b"xlsx-bay",
+    )
+    monkeypatch.setattr(
+        naqsha, "bay_pdf_filename", lambda document: "bay_test.pdf",
+    )
+    monkeypatch.setattr(
+        naqsha, "bay_excel_filename", lambda document: "bay_test.xlsx",
+    )
+
+    def print_pdf(payload, job_name="naqsha_bay"):
+        state["prints"].append((payload, job_name))
+        return "bay.pdf"
+
+    monkeypatch.setattr(naqsha, "print_bay_pdf", print_pdf)
+
+    page = FakePage()
+    root = naqsha.build_naqsha_page(page)
+    return page, root
+
+
+def _state():
+    return {
+        "settings": bay.normalize_bay_settings({}),
+        "columns": [],
+        "possessions": {},
+        "snapshot": None,
+        "save_calls": [],
+        "snapshot_calls": [],
+        "writes": [],
+        "prints": [],
+    }
+
+
+def test_bay_button_opens_dialog_and_saves_possession(monkeypatch):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+    assert _text_containing(dialog, "Naqsha Bay — Khewat 12")
+    assert "Ali" in _all_texts(dialog)
+    assert _button(dialog, "Save possession") is not None
+
+    possession = _field_by_key(dialog, "bay_possession_1")
+    possession.value = "1-0-0"
+    possession.on_change(SimpleNamespace(control=possession))
+    asyncio.run(_button(dialog, "Save possession").on_click(object()))
+
+    assert state["save_calls"]
+    assert state["save_calls"][0][1]["possession_text"] == "1-0-0"
+    assert _text_containing(dialog, "Bay possession saved")
+    assert "Barabar" in _all_texts(dialog)
+
+
+def test_bay_outputs_require_a_snapshot_then_export(monkeypatch):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    asyncio.run(_button(dialog, "Save Bay PDF…").on_click(object()))
+    assert _text_containing(dialog, "Create the Bay snapshot first")
+    asyncio.run(_button(dialog, "Save Bay Excel…").on_click(object()))
+    assert _text_containing(dialog, "then save its Excel workbook")
+    asyncio.run(_button(dialog, "Print Bay").on_click(object()))
+    assert _text_containing(dialog, "then print it")
+
+    asyncio.run(
+        _button(dialog, "Create / refresh snapshot").on_click(object())
+    )
+    assert state["snapshot_calls"] == [1]
+    assert _text_containing(dialog, "Bay snapshot created")
+
+    asyncio.run(_button(dialog, "Save Bay PDF…").on_click(object()))
+    assert state["writes"][0][1] == "bay_test.pdf"
+    assert state["writes"][0][2] == b"%PDF-bay"
+    assert _text_containing(dialog, "Bay PDF saved to C:/out/bay_test.pdf")
+
+    asyncio.run(_button(dialog, "Save Bay Excel…").on_click(object()))
+    assert state["writes"][1][1] == "bay_test.xlsx"
+    assert state["writes"][1][2] == b"xlsx-bay"
+    assert _text_containing(dialog, "Bay Excel saved to C:/out/bay_test.xlsx")
+
+    asyncio.run(_button(dialog, "Print Bay").on_click(object()))
+    assert state["prints"] == [(b"%PDF-bay", "naqsha_bay")]
+    assert _text_containing(
+        dialog, "Bay PDF sent to the Windows default printer"
+    )
+
+
+def test_bay_difference_setting_and_custom_column_manager(monkeypatch):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    difference_heading = bay.heading_for("difference", state["settings"])
+    assert difference_heading not in _all_texts(dialog)
+
+    checkbox = _checkbox_by_label(dialog, "Show signed difference")
+    checkbox.value = True
+    checkbox.on_change(SimpleNamespace(control=checkbox))
+    assert state["settings"]["show_negative_sign"] is True
+    assert bay.heading_for(
+        "difference", state["settings"]
+    ) in _all_texts(page.dialogs[-1])
+
+    _button(page.dialogs[-1], "Manage Bay columns…").on_click(object())
+    columns_dialog = page.dialogs[-1]
+    _field_by_label(columns_dialog, "English label").value = "Extra"
+    _field_by_label(columns_dialog, "Urdu label").value = "اضافی"
+    source = _dropdown_by_label(columns_dialog, "Column source")
+    source.value = "manual"
+    source.on_select(object())
+    _button(columns_dialog, "Save column").on_click(object())
+
+    assert state["columns"]
+    assert state["columns"][0]["label_en"] == "Extra"
+    assert _text_containing(columns_dialog, "Bay column saved")
+    parent_texts = _all_texts(page.dialogs[0])
+    expected_label = naqsha._bay_custom_label(
+        state["columns"][0], state["settings"]
+    )
+    assert expected_label in parent_texts
+
+
+def test_bay_area_format_selector_switches_between_kmf_and_marla(monkeypatch):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    # Default display is Kanal-Marla-Feet: 20 marla is 1-0-0.
+    assert "1-0-0" in _all_texts(dialog)
+    area_format = _dropdown_by_label(dialog, "Area format")
+    area_format.value = "marla"
+    area_format.on_select(SimpleNamespace(control=area_format))
+
+    assert state["settings"]["area_format"] == "marla"
+    assert "20" in _all_texts(page.dialogs[-1])
+
+    area_format = _dropdown_by_label(page.dialogs[-1], "Area format")
+    area_format.value = "kmf"
+    area_format.on_select(SimpleNamespace(control=area_format))
+
+    assert state["settings"]["area_format"] == "kmf"
+    assert "1-0-0" in _all_texts(page.dialogs[-1])
+
+
+def test_bay_same_as_ownership_checkbox_fills_exact_area(monkeypatch):
+    state = _state()
+    page, root = _build_page(
+        monkeypatch, _record(owner_area=Decimal("25.4338")), state
+    )
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    checkbox = _checkbox_by_label(dialog, "= Ownership")
+    assert checkbox.value is False
+    checkbox.value = True
+    checkbox.on_change(SimpleNamespace(control=checkbox))
+
+    field = _field_by_key(page.dialogs[-1], "bay_possession_1")
+    # A fractional ownership area uses the exact marla form so the copied
+    # possession is not rounded through K-M-F.
+    assert field.value == "25.4338m"
+    assert field.read_only is True
+
+    asyncio.run(
+        _button(page.dialogs[-1], "Save possession").on_click(object())
+    )
+    assert state["save_calls"][0][1]["possession_text"] == "25.4338m"
+    assert state["possessions"][1]["possession_marla"] == Decimal("25.4338")
+    assert "Barabar" in _all_texts(page.dialogs[-1])

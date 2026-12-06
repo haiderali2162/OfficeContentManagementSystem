@@ -74,5 +74,14 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # checkboxes under unrelated inputs).
 # -> v0.2.61 (same responsive layout treatment applied app-wide: Dashboard,
 # Area Calculator, FBR Clients, DC Rates, Naqsha, and Settings).
+# -> v0.2.62 (Naqsha Bay/Jeem Stage 9A: additive possession, custom-column,
+# Wanda-plan, and frozen-snapshot schema plus service-layer calculations and
+# validation; no Bay/Jeem UI or output yet).
+# -> v0.2.63 (Naqsha Bay Stage 9B: saved-khewat Bay screen with manual
+# possession entry, signed-difference toggle, heading language, custom-column
+# manager, frozen snapshot, and Bay PDF/Excel/print output).
+# -> v0.2.64 (Naqsha Jeem Stage 9C: saved-khewat Jeem screen for manual Wanda
+# plans, owner/land-part split checks, owner-limit and multi-Wanda settings,
+# frozen snapshot, and Jeem PDF/Excel/print output).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.61"
+APP_VERSION = "0.2.64"

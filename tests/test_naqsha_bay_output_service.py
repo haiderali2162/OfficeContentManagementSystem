@@ -1,0 +1,232 @@
+"""Naqsha Bay PDF/Excel output tests (NAQ-9B)."""
+
+from datetime import datetime
+from decimal import Decimal
+from io import BytesIO
+
+import pytest
+from openpyxl import load_workbook
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+
+from core.database import Base
+from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord
+from services import (
+    naqsha_bay_service as bay,
+    naqsha_bay_output_service as output,
+    naqsha_service,
+    settings_service,
+)
+
+
+@pytest.fixture
+def naqsha_database(tmp_path, monkeypatch):
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 'bay_output.sqlite3').as_posix()}"
+    )
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _record):
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine)
+    isolated = sessionmaker(
+        bind=engine, autoflush=False, expire_on_commit=False
+    )
+    for module in (naqsha_service, bay, settings_service):
+        monkeypatch.setattr(module, "SessionLocal", isolated)
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+def _create_record(session):
+    record = NaqshaRecord(
+        province="Punjab",
+        district="Lahore",
+        tehsil="Model Town",
+        qanoongoi="Qanoongoi 1",
+        mauza="Test Mauza",
+        khewat_no="12",
+        khatoni_no="101",
+        source_note="Synthetic test source",
+    )
+    session.add(record)
+    session.flush()
+    session.add(NaqshaLandRow(
+        record_id=record.id,
+        khewat_no="12",
+        khatoni_no="101",
+        square_no="5",
+        killa_no="1",
+        land_type="Nehri",
+        area_text="8-0-0",
+        area_marla=Decimal("160"),
+    ))
+    first = NaqshaOwnerRow(
+        record_id=record.id,
+        owner_name="Ali",
+        relation="s/o",
+        parent_name="Muhammad",
+        caste="Rajput",
+        share_text="1/2",
+        area_text="4-0-0",
+        area_marla=Decimal("80"),
+        share_text_corrected="1/2",
+    )
+    second = NaqshaOwnerRow(
+        record_id=record.id,
+        owner_name="Ahmed",
+        relation="s/o",
+        parent_name="Bilal",
+        caste="Jat",
+        share_text="1/2",
+        area_text="4-0-0",
+        area_marla=Decimal("80"),
+        share_text_corrected="1/2",
+    )
+    session.add_all([first, second])
+    session.flush()
+    ids = (record.id, first.id, second.id)
+    session.commit()
+    return ids
+
+
+def _document(naqsha_database, *, settings=None, custom_columns=True):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, first_id, second_id = _create_record(session)
+
+    if settings is not None:
+        bay.set_bay_settings(settings)
+    if custom_columns:
+        manual = bay.add_bay_custom_column({
+            "label_en": "Extra possession",
+            "label_ur": "اضافی قبضہ",
+            "source": "manual",
+            "include_in_checkage": True,
+            "checkage_side": "possession",
+        })
+    else:
+        manual = None
+    bay.save_bay_possessions(record_id, {
+        first_id: {
+            "possession_text": "3-0-0",
+            "custom_values": (
+                {manual["column_key"]: "10"} if manual else {}
+            ),
+        },
+        second_id: {"possession_text": "5-0-0"},
+    })
+    return bay.build_bay_document(
+        naqsha_service.get_naqsha_record(record_id)
+    )
+
+
+def test_bay_table_and_filenames_use_selected_headings(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "show_negative_sign": True,
+            "heading_language": "english",
+            "area_format": "marla",
+        },
+    )
+    headers, rows, total_row = output.bay_table(document)
+
+    assert "Difference" in headers
+    assert "Extra possession" in headers
+    assert rows[0][0] == "Ali"
+    assert rows[0][headers.index("Kami (less)")] == "20"
+    assert rows[0][headers.index("Difference")] == "-20"
+    assert rows[0][headers.index("Extra possession")] == "10"
+    assert total_row[0] == "TOTAL"
+    assert len(rows[0]) == len(headers) == len(total_row)
+
+    now = datetime(2026, 12, 6, 10, 0, 0)
+    assert output.bay_pdf_filename(
+        document, now=now
+    ) == "bay_Test_Mauza_12_20261206_100000.pdf"
+    assert output.bay_excel_filename(
+        document, now=now
+    ) == "bay_Test_Mauza_12_20261206_100000.xlsx"
+
+
+def test_bay_kmf_area_format_in_table(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "show_negative_sign": True,
+            "heading_language": "english",
+            "area_format": "kmf",
+        },
+        custom_columns=False,
+    )
+    headers, rows, total_row = output.bay_table(document)
+
+    assert rows[0][headers.index("Ownership area")] == "4-0-0"
+    assert rows[0][headers.index("Possession area")] == "3-0-0"
+    assert rows[0][headers.index("Kami (less)")] == "1-0-0"
+    assert rows[0][headers.index("Difference")] == "-1-0-0"
+    assert total_row[headers.index("Ownership area")] == "8-0-0"
+    assert total_row[headers.index("Possession area")] == "8-0-0"
+    assert total_row[headers.index("Kami (less)")] == "1-0-0"
+    assert total_row[headers.index("Beshi (excess)")] == "1-0-0"
+    assert total_row[headers.index("Difference")] == "0-0-0"
+
+
+def test_bay_pdf_is_generated(naqsha_database):
+    document = _document(naqsha_database)
+    payload = output.build_bay_pdf(document)
+    assert payload.startswith(b"%PDF")
+    assert len(payload) > 1000
+
+
+def test_bay_excel_contains_rows_and_warnings(naqsha_database):
+    document = _document(naqsha_database)
+    document["warnings"] = ["Ali: possession is below ownership."]
+    payload = output.build_bay_excel(document)
+    workbook = load_workbook(BytesIO(payload))
+
+    assert workbook.sheetnames == ["Bay", "Warnings", "Notes"]
+    sheet = workbook["Bay"]
+    values = [
+        cell.value
+        for row in sheet.iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert "Ali" in values
+    assert "Ahmed" in values
+    assert any(
+        isinstance(value, str) and "Kami" in value for value in values
+    )
+    warning_values = [
+        cell.value
+        for row in workbook["Warnings"].iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert "Ali: possession is below ownership." in warning_values
+
+
+def test_bay_difference_column_is_optional(naqsha_database):
+    document = _document(naqsha_database, custom_columns=False)
+    headers, rows, _total = output.bay_table(document)
+    assert "Difference" not in headers
+    assert "فرق" not in headers
+    assert len(rows[0]) == len(headers)
+
+
+def test_print_bay_pdf_forwards_to_shared_printer(monkeypatch):
+    captured = []
+
+    def fake_print(payload, job_name="naqsha"):
+        captured.append((payload, job_name))
+        return "bay.pdf"
+
+    monkeypatch.setattr(output, "print_naqsha_pdf", fake_print)
+    assert output.print_bay_pdf(b"%PDF-bay") == "bay.pdf"
+    assert captured == [(b"%PDF-bay", "naqsha_bay")]

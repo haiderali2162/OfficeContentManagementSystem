@@ -1,9 +1,10 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
-**Last updated:** 2026-12-04
-**Current authorized stage:** NAQ-4 (Excel exports) and the NAQ-5 history/reuse
-work implemented (v0.2.58); Bay/Jeem deferred pending developer-confirmed
-fields/rules.
+**Last updated:** 2026-12-06
+**Current authorized stage:** Stage 9C (Jeem screen and PDF/Excel/print output)
+implemented at v0.2.64. Stage 9B (Bay screen/outputs) is at v0.2.63 and Stage 9A
+(schema/services) is at v0.2.62. Stage 9D (Urdu heading integration and final
+regression) is not started.
 **Rule:** Do not begin Bay/Jeem or any later stage until the developer
 explicitly approves it and supplies the required field/rule definitions.
 
@@ -277,9 +278,136 @@ FBR/DC basis selector. This does not start NAQ-2 templates or any later stage.
 
 ### Deferred — Bay and Jeem
 
-Bay and Jeem are **not implemented**. They require developer-confirmed required
-fields, layouts, and rules. Do not invent official field definitions, rates, or
-government form content, and do not repurpose Alif snapshots as Bay/Jeem.
+Bay and Jeem were deferred in NAQ-5. Stage 9A (below) adds the schema,
+settings, and service-layer calculations only; their UI and outputs remain
+deferred. Do not invent official field definitions, rates, or government form
+content, and do not repurpose Alif snapshots as Bay/Jeem.
+
+## NAQ-6 - Bay/Jeem Stage 9A: schema, settings, services (v0.2.62)
+
+### Authoritative decisions confirmed by the developer
+
+- Bay and Jeem are Patwari-created working forms, not official government
+  forms. The application does not label them official or unofficial.
+- Bay possession is entered manually per saved owner. The difference is
+  `possession - ownership`; Kami and Beshi are always positive magnitudes in
+  their own columns. A setting controls whether a signed negative difference
+  is also shown.
+- Bay allows user-defined global columns. Each column declares a source
+  (owner field, owner custom field, possession, ownership, difference, Kami,
+  Beshi, manual entry, or arithmetic formula) and whether/how it participates
+  in checkage.
+- Jeem is a manual partition plan referencing saved owners and land rows. It
+  needs at least two Wandas. An owner may appear in multiple Wandas only when
+  the setting allows it.
+- By default an owner cannot be assigned more ownership across Wandas than the
+  original Alif ownership. Turning the setting off permits it but keeps a red
+  warning.
+- Split Killa parts (for example `1/1` and `1/2`) must sum exactly to the
+  original parcel. All Wandas together must equal the khewat total. Mismatches
+  are highlighted/warned.
+- Headings are Urdu-primary with editable English/Urdu mappings stored in
+  `app_settings`. Permanent heading editing in the Settings page is part of the
+  later UI stage.
+- Bay/Jeem snapshots are frozen per khewat and refreshed only explicitly,
+  mirroring Alif.
+
+### Implemented in Stage 9A
+
+- Additive models: `NaqshaBayPossession`, `NaqshaBayCustomColumn`,
+  `NaqshaBaySnapshot`, `NaqshaJeemPlan`, `NaqshaJeemWanda`,
+  `NaqshaJeemWandaOwner`, `NaqshaJeemWandaLandPart`, `NaqshaJeemSnapshot`, plus
+  `NaqshaRecord` relationships. Existing tables/columns are untouched.
+- `services/naqsha_formula_service.py` validates/evaluates small arithmetic
+  formulas using `ast` with `{field}` placeholders; calls, attribute access,
+  strings, comparisons, and `eval` are rejected.
+- `services/naqsha_bay_service.py` covers settings and heading mapping, custom
+  column CRUD, manual possession, Kami/Beshi calculation, checkage totals, a
+  JSON-safe document builder, and frozen snapshot CRUD.
+- `services/naqsha_jeem_service.py` covers settings and heading mapping, plan
+  normalization/save/get/delete, structural validation, Wanda/owner/split and
+  grand-total validation, a JSON-safe document builder, and frozen snapshot
+  CRUD. Freezing is refused while blocking errors remain.
+- Tests: `tests/test_naqsha_bay_service.py` and
+  `tests/test_naqsha_jeem_service.py` use temporary SQLite databases.
+
+## NAQ-7 - Bay Stage 9B: screen and outputs (v0.2.63)
+
+### Implemented in Stage 9B
+
+- Saved-khewat list now has a per-record **Bay** button. The dialog reuses the
+  saved Alif owner/land rows, adds a manual possession field per owner, and
+  recalculates Kami/Beshi/Barabar, totals, and checkage without touching saved
+  rows.
+- Bay settings exposed on the screen: signed-difference column, heading
+  language (Urdu, English, Urdu/English), and area display format
+  (Kanal-Marla-Feet default, or exact decimal Marla). Settings persist through
+  the existing `app_settings` Bay settings key. The area format applies to
+  ownership, possession, Kami, Beshi, difference, and totals in the screen,
+  PDF, and Excel output.
+- Per-owner **= Ownership** checkbox in the possession column copies the exact
+  saved ownership area into possession. Clean values use Kanal-Marla-Feet
+  (`4-0-0`); fractional values use an exact marla form (`25.4338m`) so the
+  copied value round-trips without rounding through square feet.
+- Global Bay custom-column manager: add/edit/delete columns, choose source
+  (owner field, owner custom field, possession, ownership, difference, Kami,
+  Beshi, formula, manual), enter manual values per owner, and mark a column for
+  checkage on the ownership or possession side.
+- Frozen snapshot workflow mirrors Alif: **Create / refresh snapshot** freezes
+  the current saved possession and settings; **Save Bay PDF…**, **Save Bay
+  Excel…**, and **Print Bay** require that snapshot and do not silently follow
+  later edits.
+- `services/naqsha_bay_output_service.py` builds the shared Bay table, PDF,
+  Excel workbook (Bay/Warnings/Notes sheets), location-based filenames, and
+  Windows print path. `services/naqsha_layout_service.py` now exposes the shared
+  Unicode font, Urdu shaping, and filename-token helpers used by both Naqsha and
+  Bay output.
+- Tests: `tests/test_naqsha_bay_output_service.py` and
+  `tests/test_naqsha_bay_page.py`.
+
+### Still deferred
+
+- Stage 9C: Jeem UI and outputs. (Implemented in NAQ-8 below.)
+- Stage 9D: Urdu heading integration into the Settings page and full regression
+  including manual GUI verification.
+
+## NAQ-8 - Jeem Stage 9C: screen and outputs (v0.2.64)
+
+### Implemented in Stage 9C
+
+- Saved-khewat list now has a per-record **Jeem** button. The dialog starts with
+  the required two Wandas and lets the Patwari add or remove Wandas, add owners
+  to a Wanda, and add split land parts to a Wanda. Owners and land parts are
+  chosen from the saved Alif rows; selecting a row fills its saved area, which
+  may be overridden.
+- Split Killa parts (for example `1/1` and `1/2`) are entered manually against a
+  saved land row. Validation requires the split parts to add back to the original
+  parcel and all Wandas to equal the khewat total.
+- Jeem settings exposed on the screen: **Allow one owner in multiple wandas** and
+  **Limit owners to original Alif ownership** (both default on), plus the heading
+  language (Urdu, English, Urdu/English). Turning the ownership limit off permits
+  over-ownership but keeps the red warning in the validation list.
+- Saving the plan runs the Wanda ownership-vs-land, split-parcel, per-owner
+  limit, duplicate-Wanda, and khewat-total checks and lists every issue. A draft
+  may save with numerical warnings, but the frozen snapshot is refused while
+  blocking errors remain (the page shows the service error).
+- Frozen snapshot workflow mirrors Alif and Bay: **Create / refresh snapshot**
+  freezes the saved plan; **Save Jeem PDF…**, **Save Jeem Excel…**, and **Print
+  Jeem** require that snapshot and do not silently follow later edits.
+- `services/naqsha_jeem_output_service.py` builds per-Wanda owner and land-part
+  tables, a per-Wanda summary, PDF, Excel workbook (Jeem/Issues/Notes sheets;
+  Issues only when issues exist), location-based filenames, and the Windows print
+  path. Individual areas print exactly as typed; Wanda and grand totals print as
+  decimal marla.
+- Tests: `tests/test_naqsha_jeem_output_service.py` (`5 passed`) and
+  `tests/test_naqsha_jeem_page.py` (`5 passed`). Combined Jeem set: `19 passed`.
+  Naqsha regression: `166 passed`. Full suite: `718 passed, 4 pre-existing
+  warnings`.
+
+### Still deferred
+
+- Stage 9D: Urdu heading integration into the Settings page (permanent editable
+  English↔Urdu mapping) and full regression including manual GUI verification.
 
 ## Guardrails for every NAQ stage
 
