@@ -632,3 +632,286 @@ def test_jeem_area_format_selector_persists(monkeypatch):
     )
     ali = next(option for option in owner_select.options if option.key == "1")
     assert "21760" in ali.text
+
+
+# ---------------------------------------------------------------------------
+# v0.2.66: land remaining, selection refresh, inline calculator, auto Wanda
+# ---------------------------------------------------------------------------
+
+def _two_land_record():
+    record = _record()
+    record["land_rows"].append({
+        "id": 2, "khewat_no": "12", "khatoni_no": "101",
+        "square_no": "6", "killa_no": "24", "land_type": "Nehri",
+        "area_text": "8-0-0", "area_marla": Decimal("160"),
+        "custom_values": {},
+    })
+    return record
+
+
+def _control_by_key(root, key, kind=None):
+    control = _find(
+        root,
+        lambda item: getattr(item, "key", None) == key
+        and (kind is None or isinstance(item, kind)),
+    )
+    assert control is not None, f"Control '{key}' was not found"
+    return control
+
+
+def test_jeem_land_list_shows_remaining_and_marks_fully_used(monkeypatch):
+    state = _state()
+    state["plan"] = {
+        "note": "",
+        "wandas": [
+            {
+                "wanda_no": "1", "name": "",
+                "owners": [{
+                    "owner_row_id": 1, "ownership_text": "4-0-0",
+                    "allow_exceed_ownership": False,
+                }],
+                "land_parts": [{
+                    "land_row_id": 1, "part_label": "1/1",
+                    "area_text": "8-0-0",
+                }],
+            },
+            {
+                "wanda_no": "2", "name": "",
+                "owners": [{
+                    "owner_row_id": 2, "ownership_text": "4-0-0",
+                    "allow_exceed_ownership": False,
+                }],
+                "land_parts": [{
+                    "land_row_id": 2, "part_label": "24/1",
+                    "area_text": "8-0-0",
+                }],
+            },
+        ],
+    }
+    page, _root, dialog = _open_jeem(
+        monkeypatch, state, record=_two_land_record(),
+    )
+
+    first = _dropdown_by_key(dialog, "jeem_land_select_0_0")
+    assert first.enable_filter is True
+    land_two = next(option for option in first.options if option.key == "2")
+    assert land_two.disabled is False
+    assert "remaining 8-0-0" in land_two.text
+
+    second = _dropdown_by_key(dialog, "jeem_land_select_1_0")
+    land_one = next(option for option in second.options if option.key == "1")
+    assert land_one.disabled is True
+    assert land_one.content is not None
+    assert "fully used in this Wanda" in land_one.text
+    land_two_again = next(
+        option for option in second.options if option.key == "2"
+    )
+    assert land_two_again.disabled is False
+
+
+def test_jeem_land_list_marks_duplicate_in_same_wanda(monkeypatch):
+    state = _state()
+    state["plan"] = {
+        "note": "",
+        "wandas": [
+            {
+                "wanda_no": "1", "name": "",
+                "owners": [{
+                    "owner_row_id": 1, "ownership_text": "4-0-0",
+                    "allow_exceed_ownership": False,
+                }],
+                "land_parts": [
+                    {"land_row_id": 1, "part_label": "1/1",
+                     "area_text": "4-0-0"},
+                    {"land_row_id": 1, "part_label": "1/2",
+                     "area_text": "4-0-0"},
+                ],
+            },
+            {
+                "wanda_no": "2", "name": "",
+                "owners": [{
+                    "owner_row_id": 2, "ownership_text": "4-0-0",
+                    "allow_exceed_ownership": False,
+                }],
+                "land_parts": [],
+            },
+        ],
+    }
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    second_part = _dropdown_by_key(dialog, "jeem_land_select_0_1")
+    land_one = next(option for option in second_part.options if option.key == "1")
+    # The selected row stays selectable but is flagged as a duplicate.
+    assert land_one.disabled is False
+    assert land_one.content is not None
+    assert "already in this Wanda" in land_one.text
+    assert _text_containing(
+        page.dialogs[-1], "already used by another part in this Wanda"
+    )
+
+
+def test_jeem_changing_selection_refreshes_area(monkeypatch):
+    state = _state()
+    record = _record()
+    record["owner_rows"][1]["area_text"] = "2-0-0"
+    record["owner_rows"][1]["area_marla"] = Decimal("40")
+    record["land_rows"].append({
+        "id": 2, "khewat_no": "12", "khatoni_no": "101",
+        "square_no": "6", "killa_no": "24", "land_type": "Nehri",
+        "area_text": "4-0-0", "area_marla": Decimal("80"),
+        "custom_values": {},
+    })
+    page, _root, dialog = _open_jeem(monkeypatch, state, record=record)
+
+    owner_select = _dropdown_by_key(dialog, "jeem_owner_select_0_0")
+    owner_select.value = "1"
+    owner_select.on_select(SimpleNamespace(control=owner_select))
+    assert _field_by_key(
+        page.dialogs[-1], "jeem_owner_area_0_0"
+    ).value == "4-0-0"
+
+    owner_select = _dropdown_by_key(
+        page.dialogs[-1], "jeem_owner_select_0_0"
+    )
+    owner_select.value = "2"
+    owner_select.on_select(SimpleNamespace(control=owner_select))
+    assert _field_by_key(
+        page.dialogs[-1], "jeem_owner_area_0_0"
+    ).value == "2-0-0"
+
+    land_select = _dropdown_by_key(dialog, "jeem_land_select_0_0")
+    land_select.value = "1"
+    land_select.on_select(SimpleNamespace(control=land_select))
+    assert _field_by_key(
+        page.dialogs[-1], "jeem_land_area_0_0"
+    ).value == "8-0-0"
+
+    land_select = _dropdown_by_key(
+        page.dialogs[-1], "jeem_land_select_0_0"
+    )
+    land_select.value = "2"
+    land_select.on_select(SimpleNamespace(control=land_select))
+    area = _field_by_key(page.dialogs[-1], "jeem_land_area_0_0")
+    assert area.value == "4-0-0"
+    # The shorthand formats are advertised on both area boxes.
+    assert "1k10m" in area.hint_text
+    assert "1-10" in area.hint_text
+    owner_area = _field_by_key(page.dialogs[-1], "jeem_owner_area_0_0")
+    assert "1k10m" in owner_area.hint_text
+
+
+def test_jeem_land_inline_calculator_adds_and_subtracts(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    land_select = _dropdown_by_key(dialog, "jeem_land_select_0_0")
+    land_select.value = "1"
+    land_select.on_select(SimpleNamespace(control=land_select))
+
+    toggle = _control_by_key(
+        page.dialogs[-1], "jeem_land_calc_0_0", ft.Checkbox,
+    )
+    toggle.value = True
+    toggle.on_change(SimpleNamespace(control=toggle))
+
+    base = _control_by_key(
+        page.dialogs[-1], "jeem_land_calc_base_0_0", ft.TextField,
+    )
+    assert base.value == "8-0-0"
+
+    amount = _control_by_key(
+        page.dialogs[-1], "jeem_land_calc_amount_0_0", ft.TextField,
+    )
+    amount.value = "1k10m"
+    amount.on_change(SimpleNamespace(control=amount))
+    operation = _control_by_key(
+        page.dialogs[-1], "jeem_land_calc_op_0_0", ft.Dropdown,
+    )
+    operation.value = "subtract"
+    operation.on_select(SimpleNamespace(control=operation))
+    apply_button = _control_by_key(
+        page.dialogs[-1], "jeem_land_calc_apply_0_0", ft.TextButton,
+    )
+    apply_button.on_click(object())
+
+    assert _field_by_key(
+        page.dialogs[-1], "jeem_land_area_0_0"
+    ).value == "6-10-0"
+
+    amount = _control_by_key(
+        page.dialogs[-1], "jeem_land_calc_amount_0_0", ft.TextField,
+    )
+    amount.value = "10m"
+    amount.on_change(SimpleNamespace(control=amount))
+    operation = _control_by_key(
+        page.dialogs[-1], "jeem_land_calc_op_0_0", ft.Dropdown,
+    )
+    operation.value = "add"
+    operation.on_select(SimpleNamespace(control=operation))
+    apply_button = _control_by_key(
+        page.dialogs[-1], "jeem_land_calc_apply_0_0", ft.TextButton,
+    )
+    apply_button.on_click(object())
+
+    assert _field_by_key(
+        page.dialogs[-1], "jeem_land_area_0_0"
+    ).value == "7-0-0"
+
+
+def test_jeem_auto_generate_next_wanda_prefills_remaining(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    _button(dialog, "Auto-generate next Wanda").on_click(object())
+    current = page.dialogs[-1]
+
+    assert _field_by_key(current, "jeem_wanda_no_2").value == "3"
+    assert _field_by_key(current, "jeem_owner_area_2_0").value == "4-0-0"
+    assert _field_by_key(current, "jeem_owner_area_2_1").value == "4-0-0"
+    assert _dropdown_by_key(current, "jeem_owner_select_2_0").value == "1"
+    assert _dropdown_by_key(current, "jeem_owner_select_2_1").value == "2"
+    assert _field_by_key(current, "jeem_part_label_2_0").value == "23"
+    assert _field_by_key(current, "jeem_land_area_2_0").value == "8-0-0"
+    assert _dropdown_by_key(current, "jeem_land_select_2_0").value == "1"
+    assert _text_containing(current, "Added a Wanda from the remaining")
+
+
+def test_jeem_auto_generate_reports_when_nothing_remains(monkeypatch):
+    state = _state()
+    state["plan"] = {
+        "note": "",
+        "wandas": [
+            {
+                "wanda_no": "1", "name": "",
+                "owners": [{
+                    "owner_row_id": 1, "ownership_text": "4-0-0",
+                    "allow_exceed_ownership": False,
+                }],
+                "land_parts": [{
+                    "land_row_id": 1, "part_label": "1/1",
+                    "area_text": "4-0-0",
+                }],
+            },
+            {
+                "wanda_no": "2", "name": "",
+                "owners": [{
+                    "owner_row_id": 2, "ownership_text": "4-0-0",
+                    "allow_exceed_ownership": False,
+                }],
+                "land_parts": [{
+                    "land_row_id": 1, "part_label": "1/2",
+                    "area_text": "4-0-0",
+                }],
+            },
+        ],
+    }
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    _button(dialog, "Auto-generate next Wanda").on_click(object())
+    current = page.dialogs[-1]
+    assert _text_containing(current, "Nothing remains to add")
+    assert _find(
+        current,
+        lambda item: isinstance(item, ft.TextField)
+        and getattr(item, "key", None) == "jeem_wanda_no_2",
+    ) is None

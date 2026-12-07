@@ -469,3 +469,222 @@ def test_jeem_area_display_format(naqsha_database):
     assert jeem.format_jeem_area(Decimal("80"), feet) == "21760"
     assert jeem.format_jeem_area(Decimal("-80"), kmf) == "-4-0-0"
     assert jeem.format_jeem_area(None, kmf) == "—"
+
+
+# ---------------------------------------------------------------------------
+# v0.2.66: remaining land, split labels, inline calculator, auto-generate
+# ---------------------------------------------------------------------------
+
+def test_remaining_land_by_wanda_progression(naqsha_database):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, land_id, first_id, second_id = _create_record(session)
+
+    plan = _valid_plan(land_id, first_id, second_id)
+    plan["wandas"].append({
+        "wanda_no": "3",
+        "owners": [],
+        "land_parts": [{
+            "land_row_id": land_id, "part_label": "1/3",
+            "area_text": "4-0-0",
+        }],
+    })
+    land_rows = [
+        {"id": land_id, "area_marla": Decimal("160")},
+        {"id": 999, "area_marla": None},
+    ]
+    remaining = jeem.remaining_land_by_wanda(plan, land_rows)
+    assert remaining[0][land_id] == Decimal("160")
+    assert remaining[1][land_id] == Decimal("80")
+    assert remaining[2][land_id] == Decimal("0")
+    # A land row with no original area stays unknown rather than zero.
+    assert remaining[0][999] is None
+
+
+def test_remaining_land_by_wanda_clamps_overuse(naqsha_database):
+    plan = {"wandas": [{
+        "wanda_no": "1",
+        "owners": [],
+        "land_parts": [{
+            "land_row_id": 1, "part_label": "1/1",
+            "area_text": "12-0-0",
+        }],
+    }]}
+    remaining = jeem.remaining_land_by_wanda(
+        plan, [{"id": 1, "area_marla": Decimal("160")}]
+    )
+    assert remaining[0][1] == Decimal("160")
+
+
+def test_next_part_label_sequences():
+    assert jeem.next_part_label("1", []) == "1"
+    assert jeem.next_part_label("1", ["1/1"]) == "1/2"
+    assert jeem.next_part_label("1", ["1/1", "1/2"]) == "1/3"
+    assert jeem.next_part_label("1", ["1/2"]) == "1/3"
+    assert jeem.next_part_label("1", ["1/1/1"]) == "1/1/2"
+    assert jeem.next_part_label("1", ["1/1/1", "1/1/2"]) == "1/1/3"
+    assert jeem.next_part_label("1", ["1/1/1"], parent="1/1") == "1/1/2"
+    assert jeem.next_part_label("1", ["1/2/1"]) == "1/2/2"
+    assert jeem.next_part_label("23", ["23/1"]) == "23/2"
+    assert jeem.next_part_label("", ["1/1"]) == ""
+
+
+def test_calculate_area_change_add_subtract():
+    assert jeem.calculate_area_change("4-0-0", "add", "1k10m") == Decimal(
+        "110"
+    )
+    assert jeem.calculate_area_change("4-0-0", "subtract", "2-0-0") == (
+        Decimal("40")
+    )
+    # Shorthand forms accepted by the shared area parser.
+    assert jeem.calculate_area_change("1k10m", "subtract", "10m") == Decimal(
+        "20"
+    )
+    assert jeem.calculate_area_change("10f", "add", "10f") == Decimal(
+        Decimal("20") / Decimal("272")
+    )
+    with pytest.raises(jeem.NaqshaJeemError):
+        jeem.calculate_area_change("4-0-0", "subtract", "5-0-0")
+    with pytest.raises(jeem.NaqshaJeemError):
+        jeem.calculate_area_change("", "add", "1m")
+    with pytest.raises(jeem.NaqshaJeemError):
+        jeem.calculate_area_change("4-0-0", "multiply", "1m")
+
+
+def test_area_entry_text_roundtrips_through_parser():
+    for value in (Decimal("160"), Decimal("80"), Decimal("10"),
+                  Decimal("130"), Decimal("0.5")):
+        text = jeem.area_entry_text(value)
+        assert naqsha_service.parse_area_marla(text) == value
+
+
+def test_build_auto_wanda_uses_remaining_and_next_labels(naqsha_database):
+    owner_rows = [
+        {"id": 1, "area_marla": Decimal("80")},
+        {"id": 2, "area_marla": Decimal("80")},
+    ]
+    land_rows = [{"id": 1, "killa_no": "1", "area_marla": Decimal("160")}]
+    plan = {"wandas": [{
+        "wanda_no": "1",
+        "owners": [{"owner_row_id": 1, "ownership_text": "2-0-0"}],
+        "land_parts": [{
+            "land_row_id": 1, "part_label": "1/1", "area_text": "2-0-0",
+        }],
+    }]}
+
+    wanda = jeem.build_auto_wanda(plan, owner_rows, land_rows)
+    assert wanda["wanda_no"] == "2"
+    assert [owner["owner_row_id"] for owner in wanda["owners"]] == [1, 2]
+    assert wanda["owners"][0]["ownership_text"] == "2-0-0"
+    assert wanda["owners"][1]["ownership_text"] == "4-0-0"
+    assert wanda["land_parts"] == [{
+        "land_row_id": 1,
+        "part_label": "1/2",
+        "area_text": "6-0-0",
+    }]
+
+    # With nothing assigned, the whole parcel keeps its original Killa number.
+    fresh = jeem.build_auto_wanda(
+        {"wandas": []}, owner_rows, land_rows, wanda_no="7",
+    )
+    assert fresh["wanda_no"] == "7"
+    assert fresh["land_parts"][0]["part_label"] == "1"
+    assert fresh["land_parts"][0]["area_text"] == "8-0-0"
+
+
+def test_build_auto_wanda_skips_fully_used_rows(naqsha_database):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, land_id, first_id, second_id = _create_record(session)
+
+    plan = jeem.save_jeem_plan(
+        record_id, _valid_plan(land_id, first_id, second_id)
+    )
+    saved = jeem.get_jeem_plan(record_id)
+    wanda = jeem.build_auto_wanda(
+        saved, saved.get("owner_rows") or [
+            {"id": first_id, "area_marla": Decimal("80")},
+            {"id": second_id, "area_marla": Decimal("80")},
+        ], [
+            {"id": land_id, "killa_no": "1", "area_marla": Decimal("160")},
+        ],
+    )
+    assert wanda["owners"] == []
+    assert wanda["land_parts"] == []
+    assert plan["validation"]["ok"] is True
+
+
+def test_save_flags_fully_used_land_in_same_wanda(naqsha_database):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, land_id, first_id, second_id = _create_record(session)
+
+    plan_data = {"wandas": [
+        {
+            "wanda_no": "1",
+            "owners": [{"owner_row_id": first_id,
+                        "ownership_text": "8-0-0"}],
+            "land_parts": [
+                {"land_row_id": land_id, "part_label": "1/1",
+                 "area_text": "8-0-0"},
+                {"land_row_id": land_id, "part_label": "1/3",
+                 "area_text": "1m"},
+            ],
+        },
+        {
+            "wanda_no": "2",
+            "owners": [{"owner_row_id": second_id,
+                        "ownership_text": "0m"}],
+            "land_parts": [
+                {"land_row_id": land_id, "part_label": "1/2",
+                 "area_text": "0m"},
+            ],
+        },
+    ]}
+    plan = jeem.save_jeem_plan(record_id, plan_data)
+    codes = [issue["code"] for issue in plan["validation"]["issues"]]
+    assert "land_exceeds_remaining_in_wanda" in codes
+    assert plan["validation"]["ok"] is False
+
+
+def test_save_blocks_same_part_twice_in_one_wanda(naqsha_database):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, land_id, first_id, second_id = _create_record(session)
+
+    plan_data = _valid_plan(land_id, first_id, second_id)
+    plan_data["wandas"][0]["land_parts"].append({
+        "land_row_id": land_id, "part_label": "1/1", "area_text": "0m",
+    })
+    with pytest.raises(
+        jeem.NaqshaJeemError, match="appears twice in Wanda"
+    ):
+        jeem.save_jeem_plan(record_id, plan_data)
+
+
+def test_validate_jeem_plan_flags_duplicate_part_in_wanda(naqsha_database):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, land_id, first_id, second_id = _create_record(session)
+
+    plan = {"wandas": [
+        {
+            "wanda_no": "1",
+            "owners": [{"owner_row_id": first_id,
+                        "ownership_marla": Decimal("80")}],
+            "land_parts": [
+                {"land_row_id": land_id, "part_label": "1/1",
+                 "area_marla": Decimal("80")},
+                {"land_row_id": land_id, "part_label": "1/1",
+                 "area_marla": Decimal("80")},
+            ],
+        },
+        {
+            "wanda_no": "2",
+            "owners": [{"owner_row_id": second_id,
+                        "ownership_marla": Decimal("80")}],
+            "land_parts": [
+                {"land_row_id": land_id, "part_label": "1/2",
+                 "area_marla": Decimal("80")},
+            ],
+        },
+    ]}
+    result = jeem.validate_jeem_plan(record_id, plan=plan)
+    codes = [issue["code"] for issue in result["issues"]]
+    assert "land_part_duplicate_in_wanda" in codes
+    assert result["ok"] is False

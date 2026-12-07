@@ -1,6 +1,8 @@
 improvements needs to be made in naqsha jeem form:
-	1. in the "saved owner" list, if an owner's complete area has been selected in a wanda, it should be marked red and his remaining area in the list and should not be selectable.
-	2. if an owner selected or appear in the same wanda twice, it should not be allowed to be selected in the same wanda twice.
-	3. in the list, owners remaining area should also be showed.
-	4. as owners are being selected, it should also show the sum/aggregate of their area of all the owners in the wanda in wanda totals/status. same goes for the land area.
-	5. each wanda should have its own total and all the wanda's total should be equal to the khewat total.
+	1. first of all make sure if a land area is the same as the original then it should not be allowed again in the same wanda.
+	2. the same land area number or its part should not be allowed twice in the same wanda.
+	3. land area should also show the remaing are in the dropdown.
+	4. also make an option for ownership and land area to add/subtract area in it because it is sometimes needed. enable it via a checkbox for an individual entry. utilize the already build calculator.
+	5. upon chaning an entry, it does not update the area in the land area box, so make it update according to new entry.
+	6. it should also allow area entry according to our format like 1k10m, 10f, 1k10f etc and also 1-10 for kanal-marla and 1 only for kanal etc kind of behaviour which we already have so utilize it also.
+	7. as we move on creating wandas, make an option to auto generate wanda from remaing owner's ownership and land area. if some parts of the land needed attention like the number is divided and some area is left generate the next number for it or allow user to enter new number for it. killa no are always like this before division 1 after division 1/1, 1/2, 1/3 and so on. if already divided number divided again then it for example 1/1 got into division again after division it will be 1/1/1, 1/1/2, 1/1/3 etc.

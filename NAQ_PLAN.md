@@ -1,10 +1,11 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
 **Last updated:** 2026-12-06
-**Current authorized stage:** Stage 9C (Jeem screen and PDF/Excel/print output)
-implemented at v0.2.64. Stage 9B (Bay screen/outputs) is at v0.2.63 and Stage 9A
-(schema/services) is at v0.2.62. Stage 9D (Urdu heading integration and final
-regression) is not started.
+**Current authorized stage:** Stage 9E (Jeem land-area improvements) implemented at
+v0.2.66, on top of Stage 9D (remaining-area/live-totals) at v0.2.65. Stage 9C
+(Jeem screen/outputs) is at v0.2.64, Stage 9B (Bay screen/outputs) is at v0.2.63,
+and Stage 9A (schema/services) is at v0.2.62. Permanent Urdu heading integration
+and full manual GUI regression remain deferred.
 **Rule:** Do not begin Bay/Jeem or any later stage until the developer
 explicitly approves it and supplies the required field/rule definitions.
 
@@ -444,6 +445,56 @@ content, and do not repurpose Alif snapshots as Bay/Jeem.
 
 - Manual GUI verification of dropdown search, red/disabled options, override
   persistence, unit switching, and live totals in the running Flet app.
+
+## NAQ-10 - Jeem Stage 9E: land-area entry improvements (v0.2.66)
+
+### Implemented in Stage 9E
+
+- Land remaining now follows the Wanda order, mirroring owners: each land row's
+  available area is the original Alif area minus what earlier Wandas already
+  assigned, clamped at zero. The land dropdown is searchable and shows
+  `remaining …`, `fully used in this Wanda` (red), or `already in this Wanda`
+  (grey/disabled) so a fully used or repeated land row cannot be chosen again in
+  the same Wanda.
+- The service flags `land_exceeds_remaining_in_wanda` when a Wanda reuses more
+  area than the land row has left for that Wanda, and
+  `land_part_duplicate_in_wanda` when the same part label appears twice in one
+  Wanda. Part labels stay globally unique, and saving still rejects the same
+  part twice in one Wanda with a clear message.
+- Changing an owner or land selection now always refreshes the area box with the
+  newly selected row's saved area instead of keeping stale text.
+- Each owner and land row has a transient **Add / subtract area** checkbox. It
+  opens a base area plus an Add/Subtract amount, calculates through the shared
+  area engine, and writes the result back into the existing area box. Nothing
+  extra is persisted; no schema change or migration was needed.
+- Area boxes now advertise the accepted shorthand: `4-0-0`, `1k10m`, `10f`,
+  `1k10f`, `1-10`, and a bare number meaning Kanal. The parser already supported
+  these; this makes the supported formats visible.
+- Added **Auto-generate next Wanda**. It builds an unsaved Wanda from every
+  owner's remaining ownership and every land row's remaining area, skips rows
+  with nothing left, and generates the next split part number (`1`, then `1/1`,
+  `1/2`, … with nested `1/1/1`, `1/1/2`, …). Generated values stay editable, and
+  the action reports when nothing remains to add.
+- Added a pure `remaining_land_by_wanda()`, `area_entry_text()`,
+  `next_part_label()`, `calculate_area_change()`, and `build_auto_wanda()` to
+  `services/naqsha_jeem_service.py`. No official rate or legal rule was added.
+- Tests: service tests for land remaining/clamping, split-label sequences,
+  calculator add/subtract and shorthand round-trips, auto-Wanda generation and
+  skip/exhausted behaviour, and per-Wanda duplicate/full-use checks; page tests
+  for remaining/disabled land options, selection refresh, inline calculator,
+  duplicate highlighting, and auto-generate prefill/empty behaviour.
+- Verification: targeted Jeem service/page set `37 passed`; full `test_naqsha*.py`
+  set `179 passed`; full suite `742 passed, 4 pre-existing warnings`
+  (`tests/test_dc_rate_page.py` un-awaited-coroutine warnings only).
+  `improvements.txt` was not modified.
+
+### Still deferred
+
+- Manual GUI verification of land remaining labels, disabled options, the inline
+  calculator, selection refresh, and auto-generated Wanda numbering in the
+  running Flet app.
+- Persisting the calculator mode/operands is intentionally not implemented; the
+  calculator is a result-only input helper.
 
 ## Guardrails for every NAQ stage
 

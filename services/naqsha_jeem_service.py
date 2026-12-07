@@ -29,7 +29,12 @@ from typing import Any
 
 from sqlalchemy import select
 
-from core.area_engine import AreaSettings, LandArea
+from core.area_engine import (
+    AreaSettings,
+    LandArea,
+    subtract_areas,
+    sum_areas,
+)
 from core.database import SessionLocal
 from core.models import (
     NaqshaJeemPlan,
@@ -337,6 +342,276 @@ def remaining_by_wanda(
     return result
 
 
+def remaining_land_by_wanda(
+    plan: dict[str, Any],
+    land_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[int, Decimal | None]]:
+    """Return each land row's unused area before every Wanda.
+
+    Mirrors :func:`remaining_by_wanda` for land rows. A land row may be split
+    into several parts inside one Wanda, so a caller that wants the amount still
+    free for *one more part* must also subtract the parts already entered in the
+    current Wanda.
+    """
+    originals: dict[int, Decimal | None] = {}
+    for row in land_rows or []:
+        try:
+            land_id = int(row.get("id"))
+        except (TypeError, ValueError):
+            continue
+        originals[land_id] = _to_decimal(row.get("area_marla"))
+    used: dict[int, Decimal] = {
+        land_id: Decimal("0") for land_id in originals
+    }
+    result: list[dict[int, Decimal | None]] = []
+    for wanda in plan.get("wandas", []) or []:
+        before: dict[int, Decimal | None] = {}
+        for land_id, original in originals.items():
+            if original is None:
+                before[land_id] = None
+                continue
+            remaining = original - used[land_id]
+            before[land_id] = remaining if remaining > 0 else Decimal("0")
+        result.append(before)
+        for part in wanda.get("land_parts", []) or []:
+            try:
+                land_id = int(part.get("land_row_id"))
+            except (TypeError, ValueError):
+                continue
+            if land_id not in used:
+                continue
+            amount = _to_decimal(part.get("area_marla"))
+            if amount is None:
+                amount = _lenient_area(part.get("area_text"))
+            used[land_id] += amount or Decimal("0")
+    return result
+
+
+def area_entry_text(value_marla: Decimal | None) -> str:
+    """Render a marla value as text that the area parser reads back exactly.
+
+    Whole marla values use the familiar K-M-F form. Fractional values use the
+    ``<marla>m`` shorthand so no precision is lost through square feet; a bare
+    number would be interpreted as kanal by the parser.
+    """
+    if value_marla is None:
+        return ""
+    if value_marla == value_marla.to_integral_value():
+        return format_jeem_area(value_marla, {"area_format": "kmf"})
+    return f"{_decimal_text(value_marla)}m"
+
+
+def _parent_of_part_label(label: str) -> str:
+    head, separator, _tail = label.rpartition("/")
+    return head if separator else ""
+
+
+def _part_label_index(label: str) -> int | None:
+    _head, separator, tail = label.rpartition("/")
+    if not separator or not tail.isdigit():
+        return None
+    return int(tail)
+
+
+def next_part_label(
+    killa_no: str,
+    existing_labels: list[str] | None = None,
+    *,
+    parent: str | None = None,
+) -> str:
+    """Return the next split part number for one land row.
+
+    The Patwari convention keeps the original Killa number until the parcel is
+    divided: ``1`` then becomes ``1/1``, ``1/2``, ``1/3`` and so on. If a part
+    such as ``1/1`` is divided again, its children are ``1/1/1``, ``1/1/2``,
+    ``1/1/3``. Pass ``parent`` to number the children of a specific part;
+    otherwise the next sibling at the existing level is returned.
+    """
+    labels = [
+        str(label or "").strip()
+        for label in existing_labels or []
+        if str(label or "").strip()
+    ]
+    if parent:
+        prefix = str(parent).strip().strip("/")
+        children = [
+            label for label in labels
+            if _parent_of_part_label(label) == prefix
+        ]
+        numbers = [
+            number for number in (
+                _part_label_index(label) for label in children
+            ) if number is not None
+        ]
+        return f"{prefix}/{max(numbers) + 1 if numbers else 1}"
+    base = str(killa_no or "").strip()
+    if not base:
+        return ""
+    if not labels:
+        # The parcel is still whole; keep its original Killa number.
+        return base
+    direct_children = [
+        label for label in labels if _parent_of_part_label(label) == base
+    ]
+    if direct_children:
+        numbers = [
+            number for number in (
+                _part_label_index(label) for label in direct_children
+            ) if number is not None
+        ]
+        return f"{base}/{max(numbers) + 1 if numbers else 1}"
+    # No direct children yet (for example the only label is ``1/1/1``), so
+    # extend the deepest existing division.
+    parents = sorted(
+        {
+            _parent_of_part_label(label)
+            for label in labels
+            if _parent_of_part_label(label)
+        },
+        key=lambda value: value.count("/"),
+        reverse=True,
+    )
+    for prefix in parents:
+        children = [
+            label for label in labels
+            if _parent_of_part_label(label) == prefix
+        ]
+        numbers = [
+            number for number in (
+                _part_label_index(label) for label in children
+            ) if number is not None
+        ]
+        if numbers:
+            return f"{prefix}/{max(numbers) + 1}"
+    return f"{base}/1"
+
+
+def calculate_area_change(
+    base_text: Any,
+    operation: str,
+    amount_text: Any,
+) -> Decimal:
+    """Add or subtract two written area expressions, returning exact marla.
+
+    Reuses the shared area engine that powers the Land Area Calculator. The
+    result is a Decimal marla value ready for
+    :func:`area_entry_text`.
+    """
+    base = _parse_area(base_text, "Base area")
+    amount = _parse_area(amount_text, "Amount")
+    if base is None or amount is None:
+        raise NaqshaJeemError("Enter both a base area and an amount.")
+    square_feet_per_marla = _AREA_SETTINGS.square_feet_per_marla
+    first = LandArea(base * square_feet_per_marla)
+    second = LandArea(amount * square_feet_per_marla)
+    choice = str(operation or "").strip().casefold()
+    try:
+        if choice in {"add", "+"}:
+            result = sum_areas([first, second])
+        elif choice in {"subtract", "sub", "-"}:
+            result = subtract_areas(first, second)
+        else:
+            raise NaqshaJeemError("Choose Add or Subtract.")
+    except NaqshaJeemError:
+        raise
+    except Exception as exc:
+        raise NaqshaJeemError(f"Area calculation failed: {exc}") from exc
+    return result.square_feet / square_feet_per_marla
+
+
+def build_auto_wanda(
+    plan: dict[str, Any],
+    owner_rows: list[dict[str, Any]] | None = None,
+    land_rows: list[dict[str, Any]] | None = None,
+    *,
+    wanda_no: str | None = None,
+) -> dict[str, Any]:
+    """Build the next Wanda from the ownership and land still unassigned.
+
+    Owners and land rows with no remaining area are skipped. Each remaining
+    owner gets its full free ownership; each remaining land row gets its full
+    free area with the next split part number. The returned mapping is an
+    unsaved draft row that the user can adjust before saving.
+    """
+    owners: dict[int, dict[str, Any]] = {}
+    for row in owner_rows or []:
+        try:
+            owners[int(row.get("id"))] = row
+        except (TypeError, ValueError):
+            continue
+    lands: dict[int, dict[str, Any]] = {}
+    for row in land_rows or []:
+        try:
+            lands[int(row.get("id"))] = row
+        except (TypeError, ValueError):
+            continue
+    used_owner = {owner_id: Decimal("0") for owner_id in owners}
+    used_land = {land_id: Decimal("0") for land_id in lands}
+    labels: dict[int, list[str]] = {land_id: [] for land_id in lands}
+    for wanda in plan.get("wandas", []) or []:
+        for owner in wanda.get("owners", []) or []:
+            try:
+                owner_id = int(owner.get("owner_row_id"))
+            except (TypeError, ValueError):
+                continue
+            if owner_id not in used_owner:
+                continue
+            amount = _to_decimal(owner.get("ownership_marla"))
+            if amount is None:
+                amount = _lenient_area(owner.get("ownership_text"))
+            used_owner[owner_id] += amount or Decimal("0")
+        for part in wanda.get("land_parts", []) or []:
+            try:
+                land_id = int(part.get("land_row_id"))
+            except (TypeError, ValueError):
+                continue
+            if land_id not in used_land:
+                continue
+            amount = _to_decimal(part.get("area_marla"))
+            if amount is None:
+                amount = _lenient_area(part.get("area_text"))
+            used_land[land_id] += amount or Decimal("0")
+            label = str(part.get("part_label") or "").strip()
+            if label:
+                labels[land_id].append(label)
+    number = str(wanda_no or "").strip()
+    if not number:
+        number = str(len(plan.get("wandas", []) or []) + 1)
+    new_wanda: dict[str, Any] = {
+        "wanda_no": number,
+        "name": "",
+        "owners": [],
+        "land_parts": [],
+    }
+    for owner_id, row in owners.items():
+        original = _to_decimal(row.get("area_marla"))
+        if original is None:
+            continue
+        remaining = original - used_owner[owner_id]
+        if remaining <= 0:
+            continue
+        new_wanda["owners"].append({
+            "owner_row_id": owner_id,
+            "ownership_text": area_entry_text(remaining),
+            "allow_exceed_ownership": False,
+        })
+    for land_id, row in lands.items():
+        original = _to_decimal(row.get("area_marla"))
+        if original is None:
+            continue
+        remaining = original - used_land[land_id]
+        if remaining <= 0:
+            continue
+        new_wanda["land_parts"].append({
+            "land_row_id": land_id,
+            "part_label": next_part_label(
+                str(row.get("killa_no") or ""), labels[land_id],
+            ),
+            "area_text": area_entry_text(remaining),
+        })
+    return new_wanda
+
+
 def _issue(
     severity: str,
     code: str,
@@ -487,6 +762,7 @@ def _check_plan_references(
             )
         seen_wanda_numbers.add(folded_no)
         seen_wanda_owners: set[int] = set()
+        seen_wanda_parts: set[tuple[int, str]] = set()
         for owner in wanda["owners"]:
             owner_id = owner["owner_row_id"]
             if owner_id not in owners:
@@ -507,6 +783,14 @@ def _check_plan_references(
                     f"Land row {land_id} does not belong to this khewat."
                 )
             key = (land_id, part["part_label"].casefold())
+            if key in seen_wanda_parts:
+                raise NaqshaJeemError(
+                    f"Land row {land_id} part "
+                    f"'{part['part_label'] or '(no label)'}' appears twice "
+                    f"in Wanda {wanda['wanda_no']}. Each part of the same "
+                    "land may be used only once in a Wanda."
+                )
+            seen_wanda_parts.add(key)
             if key in seen_parts:
                 raise NaqshaJeemError(
                     "The same part label is used twice for land row "
@@ -710,6 +994,9 @@ def validate_jeem_plan(
     grand_owner_total = Decimal("0")
     grand_land_total = Decimal("0")
     remaining_maps = remaining_by_wanda(plan, record.get("owner_rows", []))
+    land_remaining_maps = remaining_land_by_wanda(
+        plan, record.get("land_rows", [])
+    )
 
     for wanda_index, wanda in enumerate(plan.get("wandas", [])):
         wanda_no = wanda.get("wanda_no") or ""
@@ -777,10 +1064,51 @@ def validate_jeem_plan(
                     "the current setting.",
                     red=True, wanda_no=wanda_no, owner_row_id=owner_id,
                 ))
+        land_remaining_before = (
+            land_remaining_maps[wanda_index]
+            if wanda_index < len(land_remaining_maps) else {}
+        )
+        wanda_land_used: dict[int, Decimal] = {}
+        wanda_land_labels: dict[int, set[str]] = {}
         for part in wanda.get("land_parts", []):
             amount = _to_decimal(part.get("area_marla")) or Decimal("0")
-            land_assigned[part["land_row_id"]] = (
-                land_assigned.get(part["land_row_id"], Decimal("0")) + amount
+            land_id = part["land_row_id"]
+            label_text = str(part.get("part_label") or "").strip()
+            folded_label = label_text.casefold()
+            labels_here = wanda_land_labels.setdefault(land_id, set())
+            if folded_label in labels_here:
+                issues.append(_issue(
+                    "error", "land_part_duplicate_in_wanda",
+                    f"Wanda {wanda_no}: land row {land_id} part "
+                    f"'{label_text or '(no label)'}' is used twice. Each "
+                    "part of the same land may appear only once in a Wanda.",
+                    red=True, wanda_no=wanda_no, land_row_id=land_id,
+                ))
+            labels_here.add(folded_label)
+            prior_here = wanda_land_used.get(land_id, Decimal("0"))
+            available_here = land_remaining_before.get(land_id)
+            if (
+                available_here is not None
+                and prior_here + amount > available_here
+            ):
+                land = lands.get(land_id) or {}
+                land_label = " ".join(filter(None, (
+                    f"Square {land.get('square_no')}"
+                    if land.get("square_no") else "",
+                    f"Killa {land.get('killa_no')}"
+                    if land.get("killa_no") else "",
+                ))) or f"Land row {land_id}"
+                issues.append(_issue(
+                    "error", "land_exceeds_remaining_in_wanda",
+                    f"Wanda {wanda_no}: {land_label} already has "
+                    f"{_decimal_text(prior_here)} entered in this Wanda and "
+                    f"only {_decimal_text(available_here)} is available for "
+                    "this Wanda. A fully used land row cannot be reused here.",
+                    red=True, wanda_no=wanda_no, land_row_id=land_id,
+                ))
+            wanda_land_used[land_id] = prior_here + amount
+            land_assigned[land_id] = (
+                land_assigned.get(land_id, Decimal("0")) + amount
             )
         difference = owner_total - land_total
         if difference != 0:

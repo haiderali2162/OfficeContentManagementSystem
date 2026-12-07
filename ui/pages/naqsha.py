@@ -103,6 +103,9 @@ from services.naqsha_jeem_service import (
     JEEM_AREA_FORMATS,
     MINIMUM_WANDAS,
     NaqshaJeemError,
+    area_entry_text,
+    build_auto_wanda,
+    calculate_area_change,
     create_or_refresh_jeem_snapshot,
     delete_jeem_plan,
     format_jeem_area,
@@ -111,6 +114,7 @@ from services.naqsha_jeem_service import (
     get_jeem_snapshot,
     heading_for as jeem_heading_for,
     remaining_by_wanda,
+    remaining_land_by_wanda,
     save_jeem_plan,
     set_jeem_settings,
     validate_jeem_plan,
@@ -4043,6 +4047,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         draft_state: dict[str, Any] = {"value": None}
         dirty_state: dict[str, Any] = {"value": False}
         remaining_state: dict[str, Any] = {"value": []}
+        land_remaining_state: dict[str, Any] = {"value": []}
+        # Inline add/subtract calculator: transient per-entry mode and inputs.
+        calc_mode: set[tuple[str, int, int]] = set()
+        calc_state: dict[tuple[str, int, int], dict[str, str]] = {}
         plan_column = ft.Column(spacing=8)
         validation_column = ft.Column(spacing=4)
         wanda_live: dict[int, ft.Text] = {}
@@ -4202,6 +4210,21 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             except NaqshaError:
                 return None
 
+        def _input_area_text(row: dict[str, Any]) -> str:
+            """Return parseable area text for a newly selected saved row."""
+            text = str(row.get("area_text") or "").strip()
+            if text:
+                return text
+            value = row.get("area_marla")
+            if value is None:
+                return ""
+            if not isinstance(value, Decimal):
+                try:
+                    value = Decimal(str(value))
+                except Exception:
+                    return ""
+            return area_entry_text(value)
+
         def _draft_totals() -> dict[str, Any]:
             wanda_totals: list[tuple[Decimal, Decimal]] = []
             for wanda in (draft_state["value"] or {}).get("wandas", []):
@@ -4293,6 +4316,138 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             _render()
             page.update()
 
+        # -- inline add/subtract calculator ---------------------------------
+        def _calc_controls(
+            kind: str, wanda_index: int, item_index: int,
+            current_text: str,
+        ) -> ft.Control:
+            key = (kind, wanda_index, item_index)
+            state = calc_state.setdefault(key, {})
+            if "base" not in state:
+                state["base"] = current_text or ""
+            state.setdefault("op", "subtract")
+            state.setdefault("amount", "")
+
+            def store(field: str, value: Any) -> None:
+                state[field] = str(value or "")
+
+            base = ft.TextField(
+                label="Base area",
+                width=130,
+                value=state.get("base") or "",
+                hint_text="e.g. 8-0-0",
+                text_size=12,
+                dense=True,
+                key=f"jeem_{kind}_calc_base_{wanda_index}_{item_index}",
+                on_change=(
+                    lambda event: store("base", event.control.value)
+                ),
+            )
+            operation = ft.Dropdown(
+                label="Operation",
+                width=120,
+                text_size=12,
+                dense=True,
+                value=state.get("op") or "subtract",
+                options=[
+                    ft.dropdown.Option("add", "Add"),
+                    ft.dropdown.Option("subtract", "Subtract"),
+                ],
+                key=f"jeem_{kind}_calc_op_{wanda_index}_{item_index}",
+                on_select=(
+                    lambda event: store("op", event.control.value)
+                ),
+            )
+            amount = ft.TextField(
+                label="Amount",
+                width=130,
+                value=state.get("amount") or "",
+                hint_text="e.g. 1k10m",
+                text_size=12,
+                dense=True,
+                key=f"jeem_{kind}_calc_amount_{wanda_index}_{item_index}",
+                on_change=(
+                    lambda event: store("amount", event.control.value)
+                ),
+            )
+            apply_button = ft.TextButton(
+                "Apply",
+                key=f"jeem_{kind}_calc_apply_{wanda_index}_{item_index}",
+                on_click=(
+                    lambda _, wi=wanda_index, ii=item_index, k=kind:
+                    _calc_apply(k, wi, ii)
+                ),
+            )
+            return ft.Row(
+                [base, operation, amount, apply_button],
+                wrap=True, spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+
+        def _calc_toggle(
+            kind: str, wanda_index: int, item_index: int, value: bool,
+        ) -> None:
+            key = (kind, wanda_index, item_index)
+            if value:
+                calc_mode.add(key)
+            else:
+                calc_mode.discard(key)
+            # Rebuild the inputs from the current area text each time the
+            # calculator is opened, so the base is never stale.
+            calc_state.pop(key, None)
+            _render()
+            page.update()
+
+        def _calc_apply(kind: str, wanda_index: int, item_index: int) -> None:
+            key = (kind, wanda_index, item_index)
+            state = calc_state.get(key) or {}
+            try:
+                result = calculate_area_change(
+                    state.get("base"),
+                    state.get("op") or "subtract",
+                    state.get("amount"),
+                )
+            except NaqshaJeemError as exc:
+                dialog_status.value = f"Could not calculate the area: {exc}"
+                page.update()
+                return
+            text = area_entry_text(result)
+            if kind == "owner":
+                _set_owner_text(wanda_index, item_index, text)
+            else:
+                _set_part_text(wanda_index, item_index, "area_text", text)
+            calc_state[key] = {
+                "base": text,
+                "op": state.get("op") or "subtract",
+                "amount": "",
+            }
+            _render()
+            page.update()
+
+        def _auto_generate_wanda(_=None) -> None:
+            plan = draft_state["value"] or {"wandas": []}
+            new_wanda = build_auto_wanda(
+                plan,
+                record.get("owner_rows") or [],
+                record.get("land_rows") or [],
+                wanda_no=str(len(plan.get("wandas") or []) + 1),
+            )
+            if not new_wanda["owners"] and not new_wanda["land_parts"]:
+                dialog_status.value = (
+                    "Nothing remains to add: every owner and land row is "
+                    "already fully assigned."
+                )
+                page.update()
+                return
+            plan.setdefault("wandas", []).append(new_wanda)
+            _mark_dirty()
+            _render()
+            dialog_status.value = (
+                "Added a Wanda from the remaining ownership and land area. "
+                "Review and adjust it before saving."
+            )
+            page.update()
+
         # -- draft edit handlers -------------------------------------------
         def _set_note(value: str) -> None:
             draft_state["value"]["note"] = value
@@ -4317,10 +4472,9 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             owner["owner_row_id"] = owner_id
             if owner_id is not None:
                 saved = owner_by_id.get(owner_id) or {}
-                if not str(owner.get("ownership_text") or "").strip():
-                    owner["ownership_text"] = str(
-                        saved.get("area_text") or ""
-                    )
+                owner["ownership_text"] = _input_area_text(saved)
+            calc_mode.discard(("owner", wanda_index, owner_index))
+            calc_state.pop(("owner", wanda_index, owner_index), None)
             _mark_dirty()
             _render()
             page.update()
@@ -4358,8 +4512,9 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             part["land_row_id"] = land_id
             if land_id is not None:
                 saved = land_by_id.get(land_id) or {}
-                if not str(part.get("area_text") or "").strip():
-                    part["area_text"] = str(saved.get("area_text") or "")
+                part["area_text"] = _input_area_text(saved)
+            calc_mode.discard(("land", wanda_index, part_index))
+            calc_state.pop(("land", wanda_index, part_index), None)
             _mark_dirty()
             _render()
             page.update()
@@ -4495,7 +4650,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 label=jeem_heading_for("ownership_area", settings),
                 width=150,
                 value=str(owner.get("ownership_text") or ""),
-                hint_text="e.g. 4-0-0",
+                hint_text="4-0-0, 1k10m, 10f, 1-10",
                 text_size=12,
                 dense=True,
                 key=f"jeem_owner_area_{wanda_index}_{owner_index}",
@@ -4558,7 +4713,23 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             hint = ft.Text(
                 hint_value, size=11, color=hint_color, selectable=True,
             )
-            return ft.Column([
+            calc_key = ("owner", wanda_index, owner_index)
+            calc_toggle = ft.Checkbox(
+                label="Add / subtract area",
+                value=calc_key in calc_mode,
+                key=f"jeem_owner_calc_{wanda_index}_{owner_index}",
+                tooltip=(
+                    "Open a base area and an Add/Subtract amount. Applying "
+                    "the result replaces this owner's area."
+                ),
+                on_change=(
+                    lambda event, wi=wanda_index, oi=owner_index:
+                    _calc_toggle(
+                        "owner", wi, oi, bool(event.control.value)
+                    )
+                ),
+            )
+            controls: list[ft.Control] = [
                 ft.Row([
                     dropdown,
                     area,
@@ -4574,7 +4745,14 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ], wrap=True, spacing=8,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 hint,
-            ], spacing=2)
+                calc_toggle,
+            ]
+            if calc_key in calc_mode:
+                controls.append(_calc_controls(
+                    "owner", wanda_index, owner_index,
+                    str(owner.get("ownership_text") or ""),
+                ))
+            return ft.Column(controls, spacing=2)
 
         def _part_editor(
             wanda: dict[str, Any], wanda_index: int,
@@ -4582,16 +4760,75 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         ) -> ft.Control:
             settings = settings_state["value"]
             selected = part.get("land_row_id")
+            remaining_maps = land_remaining_state.get("value") or []
+            remaining_now = (
+                remaining_maps[wanda_index]
+                if wanda_index < len(remaining_maps) else {}
+            )
+            other_parts = [
+                other for index, other in enumerate(
+                    wanda.get("land_parts") or []
+                )
+                if index != part_index
+            ]
+            used_by_others: dict[int, Decimal] = {}
+            duplicate_ids = {
+                other.get("land_row_id")
+                for other in other_parts
+                if other.get("land_row_id") not in (None, "")
+            }
+            for other in other_parts:
+                other_id = other.get("land_row_id")
+                if other_id in (None, ""):
+                    continue
+                other_amount = _draft_area(other.get("area_text"))
+                if other_amount is None:
+                    continue
+                used_by_others[other_id] = (
+                    used_by_others.get(other_id, Decimal("0")) + other_amount
+                )
+            options: list[ft.dropdown.Option] = []
+            for saved in record.get("land_rows") or []:
+                saved_id = saved.get("id")
+                remaining = remaining_now.get(saved_id)
+                available = (
+                    remaining - used_by_others.get(saved_id, Decimal("0"))
+                    if remaining is not None else None
+                )
+                if available is not None and available < 0:
+                    available = Decimal("0")
+                fully_used = available is not None and available <= 0
+                duplicate = saved_id in duplicate_ids
+                disabled = (
+                    saved_id != selected and (duplicate or fully_used)
+                )
+                label = _land_label(saved)
+                if available is not None:
+                    label = (
+                        f"{label} · remaining "
+                        f"{format_jeem_area(available, settings)}"
+                    )
+                if duplicate:
+                    label = f"{label} · already in this Wanda"
+                    options.append(ft.dropdown.Option(
+                        key=str(saved_id), text=label, disabled=disabled,
+                        content=ft.Text(label, size=12, color="#94A3B8"),
+                    ))
+                elif fully_used and saved_id != selected:
+                    label = f"{label} · fully used in this Wanda"
+                    options.append(ft.dropdown.Option(
+                        key=str(saved_id), text=label, disabled=disabled,
+                        content=ft.Text(label, size=12, color="#B91C1C"),
+                    ))
+                else:
+                    options.append(ft.dropdown.Option(
+                        key=str(saved_id), text=label, disabled=disabled,
+                    ))
             dropdown = ft.Dropdown(
                 label="Saved land row",
-                width=340,
+                width=380,
                 value=str(selected) if selected else None,
-                options=[
-                    ft.dropdown.Option(
-                        str(saved["id"]), _land_label(saved),
-                    )
-                    for saved in record.get("land_rows") or []
-                ],
+                options=options,
                 enable_filter=True,
                 key=f"jeem_land_select_{wanda_index}_{part_index}",
                 on_select=(
@@ -4616,9 +4853,9 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             )
             area = ft.TextField(
                 label=jeem_heading_for("land_area", settings),
-                width=140,
+                width=150,
                 value=str(part.get("area_text") or ""),
-                hint_text="e.g. 4-0-0",
+                hint_text="4-0-0, 1k10m, 10f, 1-10",
                 text_size=12,
                 dense=True,
                 key=f"jeem_land_area_{wanda_index}_{part_index}",
@@ -4628,20 +4865,99 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ),
                 on_blur=_rebuild,
             )
-            return ft.Row([
-                dropdown,
-                label,
-                area,
-                ft.TextButton(
-                    "Remove",
-                    key=f"jeem_part_remove_{wanda_index}_{part_index}",
-                    on_click=(
-                        lambda _, wi=wanda_index, pi=part_index:
-                        _remove_part(wi, pi)
-                    ),
+            hint_value = ""
+            hint_color = "#64748B"
+            current_label = str(part.get("part_label") or "").strip()
+            if selected in land_by_id:
+                remaining = remaining_now.get(selected)
+                entered = _draft_area(part.get("area_text"))
+                available_for_part = None
+                if remaining is not None:
+                    available_for_part = remaining - used_by_others.get(
+                        selected, Decimal("0")
+                    )
+                if available_for_part is not None and entered is not None:
+                    if entered > available_for_part:
+                        hint_value = (
+                            f"Entered {format_jeem_area(entered, settings)} "
+                            "exceeds the area available for this Wanda "
+                            f"({format_jeem_area(available_for_part, settings)}"
+                            ")."
+                        )
+                        hint_color = "#B91C1C"
+                    else:
+                        hint_value = (
+                            "Available for this part: "
+                            f"{format_jeem_area(available_for_part, settings)}"
+                        )
+                        hint_color = (
+                            "#166534" if available_for_part > 0 else "#64748B"
+                        )
+                elif available_for_part is not None:
+                    hint_value = (
+                        "Available for this part: "
+                        f"{format_jeem_area(available_for_part, settings)}"
+                    )
+            if current_label and any(
+                str(other.get("part_label") or "").strip().casefold()
+                == current_label.casefold()
+                and other.get("land_row_id") == selected
+                for other in other_parts
+            ):
+                hint_value = (
+                    f"{hint_value} This part label is already used in this "
+                    "Wanda."
+                ).strip()
+                hint_color = "#B91C1C"
+            if selected in duplicate_ids:
+                hint_value = (
+                    f"{hint_value} This land row is already used by another "
+                    "part in this Wanda."
+                ).strip()
+                hint_color = "#B91C1C"
+            hint = ft.Text(
+                hint_value, size=11, color=hint_color, selectable=True,
+            )
+            calc_key = ("land", wanda_index, part_index)
+            calc_toggle = ft.Checkbox(
+                label="Add / subtract area",
+                value=calc_key in calc_mode,
+                key=f"jeem_land_calc_{wanda_index}_{part_index}",
+                tooltip=(
+                    "Open a base area and an Add/Subtract amount. Applying "
+                    "the result replaces this land part's area."
                 ),
-            ], wrap=True, spacing=8,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER)
+                on_change=(
+                    lambda event, wi=wanda_index, pi=part_index:
+                    _calc_toggle(
+                        "land", wi, pi, bool(event.control.value)
+                    )
+                ),
+            )
+            controls: list[ft.Control] = [
+                ft.Row([
+                    dropdown,
+                    label,
+                    area,
+                    ft.TextButton(
+                        "Remove",
+                        key=f"jeem_part_remove_{wanda_index}_{part_index}",
+                        on_click=(
+                            lambda _, wi=wanda_index, pi=part_index:
+                            _remove_part(wi, pi)
+                        ),
+                    ),
+                ], wrap=True, spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                hint,
+                calc_toggle,
+            ]
+            if calc_key in calc_mode:
+                controls.append(_calc_controls(
+                    "land", wanda_index, part_index,
+                    str(part.get("area_text") or ""),
+                ))
+            return ft.Column(controls, spacing=2)
 
         def _wanda_editor(
             wanda: dict[str, Any], wanda_index: int,
@@ -4897,6 +5213,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 draft_state["value"] or {},
                 record.get("owner_rows") or [],
             )
+            land_remaining_state["value"] = remaining_land_by_wanda(
+                draft_state["value"] or {},
+                record.get("land_rows") or [],
+            )
             wanda_live.clear()
             plan_column.controls = [
                 _wanda_editor(wanda, index)
@@ -4938,6 +5258,15 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         "Wanda plan", size=13,
                         weight=ft.FontWeight.BOLD, color="#1E293B",
                         expand=True,
+                    ),
+                    ft.TextButton(
+                        "Auto-generate next Wanda",
+                        on_click=_auto_generate_wanda,
+                        tooltip=(
+                            "Add a Wanda pre-filled with the ownership and "
+                            "land area still unassigned, with the next split "
+                            "part numbers. Review and edit it before saving."
+                        ),
                     ),
                     ft.TextButton("Add Wanda", on_click=_add_wanda),
                 ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
