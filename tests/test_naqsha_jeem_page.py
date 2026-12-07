@@ -99,6 +99,16 @@ def _field_by_key(root, key):
     return control
 
 
+def _field_by_label(root, label):
+    control = _find(
+        root,
+        lambda item: isinstance(item, ft.TextField)
+        and getattr(item, "label", None) == label,
+    )
+    assert control is not None, f"Text field '{label}' was not found"
+    return control
+
+
 def _dropdown_by_key(root, key):
     control = _find(
         root,
@@ -915,3 +925,182 @@ def test_jeem_auto_generate_reports_when_nothing_remains(monkeypatch):
         lambda item: isinstance(item, ft.TextField)
         and getattr(item, "key", None) == "jeem_wanda_no_2",
     ) is None
+
+
+# ---------------------------------------------------------------------------
+# v0.2.67: previous status, editable headings, wanda units, share display
+# ---------------------------------------------------------------------------
+
+def test_jeem_previous_status_toggle_and_editable_headings(monkeypatch):
+    state = _state()
+    state["settings"] = jeem.normalize_jeem_settings({
+        "heading_language": "english",
+        "show_previous_status": True,
+    })
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    assert "Previous status" in _all_texts(dialog)
+    assert "Current status" in _all_texts(dialog)
+    assert "Ali" in _all_texts(dialog)
+    assert "Ahmed" in _all_texts(dialog)
+
+    _button(dialog, "Edit status headings…").on_click(object())
+    headings_dialog = page.dialogs[-1]
+    _field_by_label(
+        headings_dialog, "Previous status (English)"
+    ).value = "Old record"
+    _field_by_label(
+        headings_dialog, "Current status (English)"
+    ).value = "New record"
+    _button(headings_dialog, "Save headings").on_click(object())
+
+    assert state["settings"]["headings"]["previous_status"]["en"] == (
+        "Old record"
+    )
+    assert state["settings"]["headings"]["current_status"]["en"] == (
+        "New record"
+    )
+    parent = page.dialogs[-1]
+    assert "Old record" in _all_texts(parent)
+    assert "New record" in _all_texts(parent)
+
+    toggle = _checkbox_by_label(parent, "Show previous status")
+    assert toggle.value is True
+    toggle.value = False
+    toggle.on_change(SimpleNamespace(control=toggle))
+    assert state["settings"]["show_previous_status"] is False
+    hidden = page.dialogs[-1]
+    assert "Old record" not in _all_texts(hidden)
+    assert "New record" in _all_texts(hidden)
+
+    toggle = _checkbox_by_label(hidden, "Show previous status")
+    toggle.value = True
+    toggle.on_change(SimpleNamespace(control=toggle))
+    assert state["settings"]["show_previous_status"] is True
+    assert "Old record" in _all_texts(page.dialogs[-1])
+
+
+def test_jeem_wanda_units_share_display_and_export_unit(monkeypatch):
+    state = _state()
+    state["settings"] = jeem.normalize_jeem_settings({
+        "heading_language": "english",
+    })
+    record = _record()
+    for owner in record["owner_rows"]:
+        owner["share_calculation"] = {
+            "numerator_value_marla": "80",
+            "denominator_value_marla": "160",
+        }
+    page, _root, dialog = _open_jeem(monkeypatch, state, record=record)
+
+    # Selecting an owner shows the saved share in the Wanda form.
+    owner_select = _dropdown_by_key(dialog, "jeem_owner_select_0_0")
+    owner_select.value = "1"
+    owner_select.on_select(SimpleNamespace(control=owner_select))
+    share = _control_by_key(
+        page.dialogs[-1], "jeem_owner_share_0_0", ft.Text,
+    )
+    assert share.value == "Share: 1/2"
+
+    # The share unit re-renders the ratio without changing the saved share.
+    share_unit = _dropdown_by_label(
+        page.dialogs[-1], "Wanda share unit"
+    )
+    assert share_unit.value == "kmf"
+    share_unit.value = "marla"
+    share_unit.on_select(SimpleNamespace(control=share_unit))
+    assert state["settings"]["wanda_share_unit"] == "marla"
+    share = _control_by_key(
+        page.dialogs[-1], "jeem_owner_share_0_0", ft.Text,
+    )
+    assert share.value == "Share: 1600/3200"
+
+    # The ownership unit controls owner area entry and auto-generation.
+    ownership_unit = _dropdown_by_label(
+        page.dialogs[-1], "Wanda ownership unit"
+    )
+    ownership_unit.value = "marla"
+    ownership_unit.on_select(SimpleNamespace(control=ownership_unit))
+    assert state["settings"]["wanda_ownership_unit"] == "marla"
+
+    owner_select = _dropdown_by_key(
+        page.dialogs[-1], "jeem_owner_select_0_0"
+    )
+    owner_select.value = "1"
+    owner_select.on_select(SimpleNamespace(control=owner_select))
+    assert _field_by_key(
+        page.dialogs[-1], "jeem_owner_area_0_0"
+    ).value == "80m"
+
+    _button(page.dialogs[-1], "Auto-generate next Wanda").on_click(object())
+    generated = page.dialogs[-1]
+    # Ahmed is still fully unassigned; his owner area uses the chosen unit.
+    assert _field_by_key(generated, "jeem_owner_area_2_0").value == "80m"
+    # Land parts keep the standard K-M-F notation.
+    assert _field_by_key(generated, "jeem_land_area_2_0").value == "8-0-0"
+
+    export_unit = _dropdown_by_label(generated, "Export area unit")
+    assert export_unit.value == "kmf"
+    export_unit.value = "kanal"
+    export_unit.on_select(SimpleNamespace(control=export_unit))
+    assert state["settings"]["export_area_format"] == "kanal"
+
+
+def test_jeem_correct_area_units_rewrites_owner_and_land_boxes(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    owner_select = _dropdown_by_key(dialog, "jeem_owner_select_0_0")
+    owner_select.value = "1"
+    owner_select.on_select(SimpleNamespace(control=owner_select))
+    land_select = _dropdown_by_key(
+        page.dialogs[-1], "jeem_land_select_0_0"
+    )
+    land_select.value = "1"
+    land_select.on_select(SimpleNamespace(control=land_select))
+    assert _field_by_key(
+        page.dialogs[-1], "jeem_owner_area_0_0"
+    ).value == "4-0-0"
+    assert _field_by_key(
+        page.dialogs[-1], "jeem_land_area_0_0"
+    ).value == "8-0-0"
+
+    ownership_unit = _dropdown_by_label(
+        page.dialogs[-1], "Wanda ownership unit"
+    )
+    ownership_unit.value = "marla"
+    ownership_unit.on_select(SimpleNamespace(control=ownership_unit))
+
+    _button(page.dialogs[-1], "Correct area units").on_click(object())
+    corrected = page.dialogs[-1]
+    assert _field_by_key(corrected, "jeem_owner_area_0_0").value == "80m"
+    assert _field_by_key(corrected, "jeem_land_area_0_0").value == "160m"
+    assert _text_containing(corrected, "Corrected 2 area box")
+
+
+def test_jeem_live_totals_compare_display_values(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    owner_select = _dropdown_by_key(dialog, "jeem_owner_select_0_0")
+    owner_select.value = "1"
+    owner_select.on_select(SimpleNamespace(control=owner_select))
+    land_select = _dropdown_by_key(
+        page.dialogs[-1], "jeem_land_select_0_0"
+    )
+    land_select.value = "1"
+    land_select.on_select(SimpleNamespace(control=land_select))
+
+    # 80.001 marla is 4-0-0 in K-M-F after rounding to whole square feet.
+    land_area = _field_by_key(
+        page.dialogs[-1], "jeem_land_area_0_0"
+    )
+    land_area.value = "80.001m"
+    land_area.on_change(SimpleNamespace(control=land_area))
+
+    live = _control_by_key(
+        page.dialogs[-1], "jeem_wanda_live_0", ft.Text,
+    )
+    assert "4-0-0" in live.value
+    assert "OK" in live.value
+    assert "Mismatch" not in live.value

@@ -13,6 +13,7 @@ later possession edits do not silently change a saved PDF or workbook.
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from io import BytesIO
 import re
 from typing import Any
@@ -40,6 +41,7 @@ from services.naqsha_layout_service import (
     print_naqsha_pdf,
     shape_pdf_text,
 )
+from services import naqsha_service
 
 BAY_EXPORT_DISCLAIMER = (
     "Application-generated Bay working form built only from saved Naqsha "
@@ -119,6 +121,69 @@ def _display_datetime(value: Any) -> str:
         return text.replace("T", " ", 1)[:16]
 
 
+def _export_unit(document: dict[str, Any]) -> str:
+    """Return the saved export unit (standard K-M-F unless chosen)."""
+    unit = _text((document.get("settings") or {}).get("export_area_format"))
+    return unit.strip().lower() or "kmf"
+
+
+def _area(document: dict[str, Any], value: Any) -> str:
+    """Format a stored marla value in the export unit."""
+    if value is None or value == "":
+        return ""
+    try:
+        decimal_value = Decimal(str(value))
+    except (ArithmeticError, TypeError, ValueError):
+        return _text(value)
+    return naqsha_service.format_area_display(
+        decimal_value, _export_unit(document),
+    )
+
+
+def _show_previous(document: dict[str, Any]) -> bool:
+    return bool((document.get("settings") or {}).get("show_previous_status"))
+
+
+def bay_previous_tables(
+    document: dict[str, Any],
+) -> tuple[
+    tuple[list[str], list[list[str]]],
+    tuple[list[str], list[list[str]]],
+]:
+    """Return the saved Alif owner and land tables for 'previous status'."""
+    previous = document.get("previous_status") or {}
+    headings = document.get("headings") or {}
+    owner_headers = [
+        _heading(headings, "owner_name", "Owner name"),
+        _heading(headings, "share", "Ownership share"),
+        _heading(headings, "ownership_area", "Ownership area"),
+    ]
+    owner_rows = [
+        [
+            _text(row.get("owner_name")),
+            _text(row.get("share_text")),
+            _area(document, row.get("area_marla")),
+        ]
+        for row in previous.get("owners") or []
+    ]
+    land_headers = [
+        _heading(headings, "square_no", "Square no."),
+        _heading(headings, "killa_no", "Killa no."),
+        _heading(headings, "land_type", "Land type"),
+        _heading(headings, "land_area", "Land area"),
+    ]
+    land_rows = [
+        [
+            _text(row.get("square_no")),
+            _text(row.get("killa_no")),
+            _text(row.get("land_type")),
+            _area(document, row.get("area_marla")),
+        ]
+        for row in previous.get("land") or []
+    ]
+    return (owner_headers, owner_rows), (land_headers, land_rows)
+
+
 def bay_table(
     document: dict[str, Any],
 ) -> tuple[list[str], list[list[str]], list[str]]:
@@ -154,13 +219,13 @@ def bay_table(
             _text(row.get("parent_name")),
             _text(row.get("caste")),
             _text(row.get("share_text")),
-            _text(row.get("ownership_text")),
-            _text(row.get("possession_text")),
-            _text(row.get("kami_text")),
-            _text(row.get("beshi_text")),
+            _area(document, row.get("ownership_marla")),
+            _area(document, row.get("possession_marla")),
+            _area(document, row.get("kami_marla")),
+            _area(document, row.get("beshi_marla")),
         ]
         if include_difference:
-            values.append(_text(row.get("difference_text")))
+            values.append(_area(document, row.get("difference_marla")))
         values.append(_status_text(row.get("status")))
         custom_values = row.get("custom_values") or {}
         values.extend(
@@ -176,15 +241,14 @@ def bay_table(
         "",
         "",
         "",
-        _text(totals.get("ownership_total_text")),
-        _text(totals.get("possession_total_text")),
-        _text(totals.get("kami_total_text")),
-        _text(totals.get("beshi_total_text")),
+        _area(document, totals.get("ownership_total_marla")),
+        _area(document, totals.get("possession_total_marla")),
+        _area(document, totals.get("kami_total_marla")),
+        _area(document, totals.get("beshi_total_marla")),
     ]
     if include_difference:
-        total_row.append(_text(
-            totals.get("checkage_difference_text")
-            or totals.get("checkage_difference_marla")
+        total_row.append(_area(
+            document, totals.get("checkage_difference_marla"),
         ))
     checkage = _text(totals.get("checkage_status")) or "no data"
     total_row.append(checkage)
@@ -195,10 +259,14 @@ def bay_table(
 def _summary_text(document: dict[str, Any]) -> str:
     totals = document.get("totals") or {}
     return (
-        f"Ownership: {_text(totals.get('ownership_total_text')) or '—'} · "
-        f"Possession: {_text(totals.get('possession_total_text')) or '—'} · "
-        f"Kami: {_text(totals.get('kami_total_text')) or '—'} · "
-        f"Beshi: {_text(totals.get('beshi_total_text')) or '—'} · "
+        f"Ownership: "
+        f"{_area(document, totals.get('ownership_total_marla')) or '—'} · "
+        f"Possession: "
+        f"{_area(document, totals.get('possession_total_marla')) or '—'} · "
+        f"Kami: "
+        f"{_area(document, totals.get('kami_total_marla')) or '—'} · "
+        f"Beshi: "
+        f"{_area(document, totals.get('beshi_total_marla')) or '—'} · "
         f"Checkage: {_text(totals.get('checkage_status')) or 'no data'}"
     )
 
@@ -209,6 +277,51 @@ def _summary_text(document: dict[str, Any]) -> str:
 
 def _pdf_cell(value: Any, style: ParagraphStyle) -> Paragraph:
     return Paragraph(escape(shape_pdf_text(value)), style)
+
+
+def _pdf_block(
+    headers: list[str],
+    rows: list[list[str]],
+    total_row: list[str] | None,
+    *,
+    width: float,
+    font_name: str,
+    header_style: ParagraphStyle,
+    cell_style: ParagraphStyle,
+) -> LongTable:
+    column_count = max(1, len(headers))
+    column_width = width / column_count
+    data = [[_pdf_cell(header, header_style) for header in headers]]
+    data.extend([_pdf_cell(value, cell_style) for value in row] for row in rows)
+    if total_row is not None:
+        data.append([_pdf_cell(value, cell_style) for value in total_row])
+    table = LongTable(
+        data, colWidths=[column_width] * column_count, repeatRows=1,
+    )
+    style = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, -1), font_name),
+        ("FONTSIZE", (0, 0), (-1, -1), 6.1),
+        ("LEADING", (0, 0), (-1, -1), 7.6),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ]
+    if len(data) > 2:
+        style.append((
+            "ROWBACKGROUNDS", (0, 1), (-1, -2),
+            [colors.white, colors.HexColor("#F8FAFC")],
+        ))
+    if total_row is not None:
+        style.append((
+            "BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#E2E8F0"),
+        ))
+    table.setStyle(TableStyle(style))
+    return table
 
 
 def build_bay_pdf(document: dict[str, Any]) -> bytes:
@@ -259,6 +372,15 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
         fontSize=6.1,
         leading=7.6,
     )
+    wanda_style = ParagraphStyle(
+        "BaySection",
+        parent=body,
+        fontSize=9,
+        leading=12,
+        textColor=colors.HexColor("#1F4E78"),
+        spaceBefore=2 * mm,
+        spaceAfter=1 * mm,
+    )
 
     story: list[Any] = [
         Paragraph(
@@ -292,6 +414,31 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
         escape(shape_pdf_text(BAY_EXPORT_DISCLAIMER)), body,
     ))
     story.append(Spacer(1, 3 * mm))
+
+    headings = document.get("headings") or {}
+    if _show_previous(document):
+        previous = document.get("previous_status") or {}
+        story.append(Paragraph(
+            escape(shape_pdf_text(_heading(
+                headings, "previous_status", "Previous status",
+            ))),
+            wanda_style,
+        ))
+        owner_table, land_table = bay_previous_tables(document)
+        for headers, rows in (owner_table, land_table):
+            if rows:
+                story.append(_pdf_block(
+                    headers, rows, None,
+                    width=page_size[0] - 20 * mm, font_name=font_name,
+                    header_style=header_style, cell_style=cell_style,
+                ))
+                story.append(Spacer(1, 1.5 * mm))
+        story.append(Paragraph(
+            escape(shape_pdf_text(_heading(
+                headings, "current_status", "Current status",
+            ))),
+            wanda_style,
+        ))
 
     headers, rows, total_row = bay_table(document)
     if not rows:
@@ -467,6 +614,22 @@ def build_bay_excel(document: dict[str, Any]) -> bytes:
     ], columns=column_count, start_row=4)
     _write_table(sheet, next_row, headers, rows, total_row)
 
+    headings = document.get("headings") or {}
+    if _show_previous(document):
+        previous_sheet = _worksheet_title(workbook, "Previous status")
+        previous_sheet["A1"] = _heading(
+            headings, "previous_status", "Previous status",
+        )
+        previous_sheet["A1"].font = _TITLE_FONT
+        previous_row = 3
+        owner_table, land_table = bay_previous_tables(document)
+        for headers_block, rows_block in (owner_table, land_table):
+            if rows_block:
+                previous_row = _write_table(
+                    previous_sheet, previous_row, headers_block, rows_block,
+                )
+                previous_row += 1
+
     warnings = list(document.get("warnings") or [])
     if warnings:
         warning_sheet = _worksheet_title(workbook, "Warnings")
@@ -482,8 +645,9 @@ def build_bay_excel(document: dict[str, Any]) -> bytes:
         ("Title", _text(document.get("title")) or "Naqsha Bay"),
         ("Disclaimer", BAY_EXPORT_DISCLAIMER),
         ("Area format", (
-            "Ownership, possession, Kami, Beshi, and difference use the saved "
-            "Bay area format: Kanal-Marla-Feet or exact decimal Marla."
+            "Ownership, possession, Kami, Beshi, and difference are printed "
+            "in the saved export unit (standard Kanal-Marla-Feet unless the "
+            "Bay export setting selects another unit)."
         )),
         ("Kami / Beshi", (
             "Kami and Beshi are always positive magnitudes. The signed "

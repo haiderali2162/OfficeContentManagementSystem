@@ -71,6 +71,10 @@ BAY_HEADING_DEFAULTS: dict[str, dict[str, str]] = {
     "total_beshi": {"en": "Total beshi", "ur": "کل بیشی"},
     "checkage": {"en": "Checkage", "ur": "چیکج"},
     "notes": {"en": "Notes", "ur": "نوٹ"},
+    # v0.2.67: explicit headings for the two status blocks. Previous status is
+    # the saved Alif land/owner record; current status is the Bay possession.
+    "previous_status": {"en": "Previous status", "ur": "سابقہ حالت"},
+    "current_status": {"en": "Current status", "ur": "موجودہ حالت"},
 }
 
 DEFAULT_BAY_SETTINGS = {
@@ -81,10 +85,17 @@ DEFAULT_BAY_SETTINGS = {
     # Kanal-Marla-Feet is the familiar Patwari land notation and avoids long
     # decimal marla values. Exact decimal marla remains user-selectable.
     "area_format": "kmf",
+    # Show the saved Alif record (previous status) next to the Bay possession
+    # (current status). The developer can hide the previous block per office.
+    "show_previous_status": True,
+    # Printed/exported work uses the standard K-M-F notation unless the
+    # developer explicitly selects another export unit.
+    "export_area_format": "kmf",
     "headings": BAY_HEADING_DEFAULTS,
 }
 HEADING_LANGUAGES = ("urdu", "english", "both")
 AREA_FORMATS = ("kmf", "marla")
+BAY_EXPORT_AREA_FORMATS = naqsha_service.AREA_DISPLAY_UNITS
 _AREA_SETTINGS = AreaSettings()
 
 BAY_COLUMN_SOURCES = (
@@ -174,13 +185,23 @@ def normalize_bay_settings(raw: Any = None) -> dict[str, Any]:
     area_format = str(source.get("area_format") or defaults["area_format"])
     if area_format not in AREA_FORMATS:
         area_format = defaults["area_format"]
+    export_area_format = str(
+        source.get("export_area_format") or defaults["export_area_format"]
+    ).strip().lower()
+    if export_area_format not in BAY_EXPORT_AREA_FORMATS:
+        export_area_format = defaults["export_area_format"]
     return {
         "show_negative_sign": _as_bool(
             source.get("show_negative_sign"),
             bool(defaults["show_negative_sign"]),
         ),
+        "show_previous_status": _as_bool(
+            source.get("show_previous_status"),
+            bool(defaults["show_previous_status"]),
+        ),
         "heading_language": language,
         "area_format": area_format,
+        "export_area_format": export_area_format,
         "headings": _normalize_headings(source.get("headings")),
     }
 
@@ -603,32 +624,20 @@ def _area_text(
     return f"{sign}{area.format(_AREA_SETTINGS)}"
 
 
-def area_entry_text(value: Any) -> str:
+def area_entry_text(value: Any, unit: str | None = None) -> str:
     """Return an exact, re-parseable entry string for a marla area.
 
     The possession box must never be filled with a bare decimal because the
-    area parser reads a plain number as *kanal*. Kanal-Marla-Feet is used when
-    it round-trips exactly (for example 80 marla -> ``4-0-0``); otherwise the
-    exact marla value is written with the explicit ``m`` suffix (for example
-    ``25.4338m``).
+    area parser reads a plain number as *kanal*. The shared helper uses
+    Kanal-Marla-Feet when it round-trips exactly (for example 80 marla ->
+    ``4-0-0``); otherwise the exact marla value is written with the explicit
+    ``m`` suffix (for example ``25.4338m``). Pass ``unit`` to honour the
+    developer's selected entry unit.
     """
     decimal_value = _to_decimal(value)
     if decimal_value is None:
         return ""
-    area = LandArea(abs(decimal_value) * _AREA_SETTINGS.square_feet_per_marla)
-    kanal, marla, feet = area.to_kmf(_AREA_SETTINGS)
-    square_feet_per_kanal = (
-        _AREA_SETTINGS.marla_per_kanal * _AREA_SETTINGS.square_feet_per_marla
-    )
-    round_trip = (
-        Decimal(kanal) * Decimal(square_feet_per_kanal)
-        + Decimal(marla) * Decimal(_AREA_SETTINGS.square_feet_per_marla)
-        + Decimal(feet)
-    ) / Decimal(_AREA_SETTINGS.square_feet_per_marla)
-    sign = "-" if decimal_value < 0 else ""
-    if round_trip == abs(decimal_value):
-        return f"{sign}{kanal}-{marla}-{feet}"
-    return f"{sign}{_decimal_text(abs(decimal_value))}m"
+    return naqsha_service.format_area_entry(decimal_value, unit)
 
 
 def possession_equals_ownership(
@@ -951,6 +960,7 @@ def build_bay_document(
         "headings": {
             key: heading_for(key, settings) for key in BAY_HEADING_DEFAULTS
         },
+        "previous_status": naqsha_service.build_previous_status(record),
         **result,
     })
 

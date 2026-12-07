@@ -67,7 +67,12 @@ from typing import Any, Iterable
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
-from core.area_engine import AreaError, AreaSettings, parse_area_expression
+from core.area_engine import (
+    AreaError,
+    AreaSettings,
+    LandArea,
+    parse_area_expression,
+)
 from core.database import SessionLocal
 from core.models import (
     NaqshaLandRow,
@@ -1542,6 +1547,134 @@ def format_area_in_unit(
         value = round_decimal(value, method, decimals)
     text = _decimal_text(value)
     return f"{text} {AREA_UNIT_LABELS[unit]}" if with_unit else text
+
+
+AREA_DISPLAY_UNITS = ("kmf", "marla", "square_feet", "kanal", "sarsahi")
+AREA_DISPLAY_UNIT_LABELS = {
+    "kmf": "Kanal-Marla-Feet (K-M-F)",
+    "marla": "Marla",
+    "square_feet": "Square feet",
+    "kanal": "Kanal",
+    "sarsahi": "Sarsahi",
+}
+
+
+def format_area_display(
+    area_marla: Decimal | None, unit: str = "kmf", *, with_unit: bool = False,
+) -> str:
+    """Display a marla area in a chosen unit, including K-M-F.
+
+    This is the shared display helper for the Naqsha work forms. ``kmf`` uses
+    the familiar Patwari notation and rounds to whole square feet exactly like
+    the area engine. The other units reuse :func:`format_area_in_unit` so the
+    Alif preview and the work forms never drift apart.
+    """
+    if area_marla is None:
+        return "—"
+    if unit == "kmf":
+        value = Decimal(area_marla)
+        sign = "-" if value < 0 else ""
+        area = LandArea(abs(value) * _AREA_SETTINGS.square_feet_per_marla)
+        text = f"{sign}{area.format(_AREA_SETTINGS)}"
+        return f"{text} K-M-F" if with_unit else text
+    return format_area_in_unit(area_marla, unit, with_unit=with_unit)
+
+
+def format_area_entry(
+    area_marla: Decimal | None, unit: str | None = None,
+) -> str:
+    """Return text that the area parser reads back as the same marla value.
+
+    ``unit=None`` keeps the historical Jeem/Bay behaviour: whole square feet
+    use K-M-F, and any value that cannot be written as whole feet keeps its
+    exact marla text with an ``m`` suffix. An explicit unit always uses that
+    unit so the user's selected entry unit is respected.
+    """
+    if area_marla is None:
+        return ""
+    value = Decimal(area_marla)
+    feet = value * _AREA_SETTINGS.square_feet_per_marla
+    if unit in (None, "kmf"):
+        # K-M-F carries whole square feet. When the value cannot be written
+        # exactly in whole feet (for example after a sarsahi or karam
+        # calculation) keep the exact marla text so a round trip never loses
+        # precision or creates a false total mismatch.
+        if feet == feet.to_integral_value():
+            return format_area_display(value, "kmf")
+        return f"{_decimal_text(value)}m"
+    if unit == "marla":
+        return f"{_decimal_text(value)}m"
+    if unit == "square_feet":
+        return f"{_decimal_text(feet)}f"
+    if unit == "kanal":
+        kanal = value / Decimal(_AREA_SETTINGS.marla_per_kanal)
+        return f"{_decimal_text(kanal)}k"
+    if unit == "sarsahi":
+        # The parser has no sarsahi token; square feet carries the same area.
+        return f"{_decimal_text(feet)}f"
+    raise NaqshaError(f"Unknown area entry unit '{unit}'.")
+
+
+def _area_marla_text(value: Any) -> str:
+    if value is None or value == "":
+        return ""
+    try:
+        return _decimal_text(Decimal(str(value)))
+    except (InvalidOperation, ValueError, TypeError):
+        return ""
+
+
+def build_previous_status(record: dict[str, Any]) -> dict[str, Any]:
+    """Return the saved Alif owner/land rows as the 'previous status' block.
+
+    This is a read-only snapshot of what was imported/saved for the khewat.
+    Bay and Jeem show it beside their current (edited) working data so the
+    Patwari can compare the old record with the new status.
+    """
+    owners: list[dict[str, Any]] = []
+    owner_total = Decimal("0")
+    owner_counted = False
+    for row in (record or {}).get("owner_rows") or []:
+        value = row.get("area_marla")
+        owner_total += Decimal(str(value)) if value is not None else Decimal("0")
+        owner_counted = owner_counted or value is not None
+        owners.append({
+            "owner_row_id": row.get("id"),
+            "owner_name": row.get("owner_name") or "",
+            "relation": row.get("relation") or "",
+            "parent_name": row.get("parent_name") or "",
+            "caste": row.get("caste") or "",
+            "share_text": (
+                row.get("share_text_corrected") or row.get("share_text") or ""
+            ),
+            "area_text": row.get("area_text") or "",
+            "area_marla": _area_marla_text(value),
+            "custom_values": row.get("custom_values") or {},
+        })
+    land: list[dict[str, Any]] = []
+    land_total = Decimal("0")
+    land_counted = False
+    for row in (record or {}).get("land_rows") or []:
+        value = row.get("area_marla")
+        land_total += Decimal(str(value)) if value is not None else Decimal("0")
+        land_counted = land_counted or value is not None
+        land.append({
+            "land_row_id": row.get("id"),
+            "square_no": row.get("square_no") or "",
+            "killa_no": row.get("killa_no") or "",
+            "land_type": row.get("land_type") or "",
+            "area_text": row.get("area_text") or "",
+            "area_marla": _area_marla_text(value),
+            "custom_values": row.get("custom_values") or {},
+        })
+    return {
+        "owners": owners,
+        "land": land,
+        "owner_total_marla": (
+            _decimal_text(owner_total) if owner_counted else ""
+        ),
+        "land_total_marla": _decimal_text(land_total) if land_counted else "",
+    }
 
 
 def format_row_area_in_unit(

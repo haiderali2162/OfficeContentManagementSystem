@@ -1,17 +1,44 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
-**Last updated:** 2026-12-06
-**Current authorized stage:** Stage 9E (Jeem land-area improvements) implemented at
-v0.2.66, on top of Stage 9D (remaining-area/live-totals) at v0.2.65. Stage 9C
-(Jeem screen/outputs) is at v0.2.64, Stage 9B (Bay screen/outputs) is at v0.2.63,
-and Stage 9A (schema/services) is at v0.2.62. Permanent Urdu heading integration
-and full manual GUI regression remain deferred.
+**Last updated:** 2026-12-08
+**Current authorized stage:** v0.2.67 previous/current status, editable status
+headings, optional previous status, Wanda ownership/share units, and area
+correction are implemented on top of Stage 9E (Jeem land-area improvements) at
+v0.2.66. Stage 9D (remaining-area/live-totals) is at v0.2.65, Stage 9C (Jeem
+screen/outputs) is at v0.2.64, Stage 9B (Bay screen/outputs) is at v0.2.63, and
+Stage 9A (schema/services) is at v0.2.62. Permanent Urdu heading integration and
+full manual GUI regression remain deferred.
 **Rule:** Do not begin Bay/Jeem or any later stage until the developer
 explicitly approves it and supplies the required field/rule definitions.
 
 This file is a reminder of what has already been decided and what remains. The
-current work request is the four preview issues written by the developer in
+current work request is the eight issues written by the developer in
 `improvements.txt`; that file must be preserved exactly as written.
+
+## v0.2.67 — Status blocks, editable headings, and Wanda units
+
+Implemented the eight requested Naqsha improvements:
+
+- Bay and Jeem now show a read-only **Previous status** block built from the saved
+  Alif owner and land rows beside the editable **Current status** work. The blocks
+  sit side by side and follow the page direction (previous on the right in RTL).
+- The previous/current status headings are editable and saved in `app_settings`
+  with the other Bay/Jeem headings. **Edit status headings…** writes them.
+- The previous status block can be hidden with **Show previous status**; the
+  setting is saved and is also honoured by PDF and Excel output.
+- Jeem has top-level **Wanda ownership unit** and **Wanda share unit** selectors.
+  Ownership entry and auto-generation use the ownership unit, while each owner's
+  stored share is re-rendered in the share unit. Both settings are saved.
+- The Wanda form now shows each selected owner's share beside the ownership area.
+- Live total checks compare the displayed values, so a K-M-F display rounding
+  difference no longer reports a false mismatch under the checks.
+- **Correct area units** rewrites all visible Bay possession boxes or Jeem owner
+  and land-part boxes in the selected unit without changing the underlying area.
+- PDF and Excel default to the standard Kanal-Marla-Feet notation, with a saved
+  **Export area unit** setting for an explicit override; the Bay on-screen
+  **Area format** setting is separate from the export unit.
+- No schema change was needed. Existing rows, snapshots, and user data were not
+  rewritten, and no official rate or legal rule was added.
 
 **Out-of-plan note (v0.2.43):** a separate production issue in Valuation &
 Taxes was fixed: 236C/236K now use a matched FBR schedule for rural or urban

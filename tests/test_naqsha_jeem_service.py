@@ -688,3 +688,138 @@ def test_validate_jeem_plan_flags_duplicate_part_in_wanda(naqsha_database):
     codes = [issue["code"] for issue in result["issues"]]
     assert "land_part_duplicate_in_wanda" in codes
     assert result["ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# v0.2.67: previous/current status, wanda units, share display
+# ---------------------------------------------------------------------------
+
+def test_jeem_wanda_unit_settings_defaults_and_updates(naqsha_database):
+    defaults = jeem.get_jeem_settings()
+    assert defaults["wanda_ownership_unit"] == "kmf"
+    assert defaults["wanda_share_unit"] == "kmf"
+    assert defaults["show_previous_status"] is True
+    assert defaults["export_area_format"] == "kmf"
+    assert defaults["headings"]["previous_status"]["en"] == "Previous status"
+    assert defaults["headings"]["current_status"]["en"] == "Current status"
+
+    updated = jeem.set_jeem_settings({
+        "wanda_ownership_unit": "marla",
+        "wanda_share_unit": "square_feet",
+        "show_previous_status": False,
+        "export_area_format": "kanal",
+        "headings": {
+            "previous_status": {"en": "Old status", "ur": "پرانی حالت"},
+            "current_status": {"en": "New status", "ur": "نئی حالت"},
+        },
+    })
+    assert updated["wanda_ownership_unit"] == "marla"
+    assert updated["wanda_share_unit"] == "square_feet"
+    assert updated["show_previous_status"] is False
+    assert updated["export_area_format"] == "kanal"
+    assert updated["headings"]["previous_status"]["en"] == "Old status"
+    assert updated["headings"]["current_status"]["en"] == "New status"
+
+    # Unknown units fall back to the standard K-M-F default.
+    fallback = jeem.set_jeem_settings({
+        "wanda_ownership_unit": "not-a-unit",
+        "wanda_share_unit": "not-a-unit",
+        "export_area_format": "not-a-unit",
+    })
+    assert fallback["wanda_ownership_unit"] == "kmf"
+    assert fallback["wanda_share_unit"] == "kmf"
+    assert fallback["export_area_format"] == "kmf"
+
+
+def test_jeem_format_owner_share_in_each_unit(naqsha_database):
+    owner = {
+        "share_text_corrected": "1/2",
+        "share_calculation": {
+            "numerator_value_marla": "80",
+            "denominator_value_marla": "160",
+        },
+    }
+    assert jeem.format_owner_share(
+        owner, {"wanda_share_unit": "kmf"}
+    ) == "1/2"
+    assert jeem.format_owner_share(
+        owner, {"wanda_share_unit": "marla"}
+    ) == "1600/3200"
+    assert jeem.format_owner_share(
+        owner, {"wanda_share_unit": "square_feet"}
+    ) == "435200/870400 sq ft"
+    assert jeem.format_owner_share(
+        owner, {"wanda_share_unit": "kanal"}
+    ) == "80/160 kanal"
+    assert jeem.format_owner_share(
+        owner, {"wanda_share_unit": "sarsahi"}
+    ) == "14400/28800 sarsahi"
+    # Without a stored ratio the saved share text is kept unchanged.
+    assert jeem.format_owner_share(
+        {"share_text_corrected": "1/3"}, {"wanda_share_unit": "marla"}
+    ) == "1/3"
+    assert jeem.format_owner_share(None, {"wanda_share_unit": "marla"}) == ""
+
+
+def test_build_auto_wanda_respects_ownership_unit(naqsha_database):
+    owner_rows = [
+        {"id": 1, "area_marla": Decimal("80")},
+        {"id": 2, "area_marla": Decimal("80")},
+    ]
+    land_rows = [{"id": 1, "killa_no": "1", "area_marla": Decimal("160")}]
+    plan = {"wandas": [{
+        "wanda_no": "1",
+        "owners": [{"owner_row_id": 1, "ownership_text": "2-0-0"}],
+        "land_parts": [{
+            "land_row_id": 1, "part_label": "1/1", "area_text": "2-0-0",
+        }],
+    }]}
+
+    marla = jeem.build_auto_wanda(
+        plan, owner_rows, land_rows, ownership_unit="marla",
+    )
+    assert marla["owners"][0]["ownership_text"] == "40m"
+    assert marla["owners"][1]["ownership_text"] == "80m"
+    # Land parts stay in the standard K-M-F notation.
+    assert marla["land_parts"][0]["area_text"] == "6-0-0"
+
+    feet = jeem.build_auto_wanda(
+        plan, owner_rows, land_rows, ownership_unit="square_feet",
+    )
+    assert feet["owners"][0]["ownership_text"] == "10880f"
+    assert feet["owners"][1]["ownership_text"] == "21760f"
+
+    kanal = jeem.build_auto_wanda(
+        plan, owner_rows, land_rows, ownership_unit="kanal",
+    )
+    assert kanal["owners"][0]["ownership_text"] == "2k"
+    assert kanal["owners"][1]["ownership_text"] == "4k"
+
+    # The default keeps the K-M-F notation used before this change.
+    default = jeem.build_auto_wanda(plan, owner_rows, land_rows)
+    assert default["owners"][0]["ownership_text"] == "2-0-0"
+
+
+def test_jeem_document_contains_previous_status(naqsha_database):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, land_id, first_id, second_id = _create_record(session)
+
+    jeem.save_jeem_plan(record_id, _valid_plan(land_id, first_id, second_id))
+    snapshot = jeem.create_or_refresh_jeem_snapshot(record_id)
+    document = snapshot["document"]
+
+    previous = document["previous_status"]
+    assert [owner["owner_name"] for owner in previous["owners"]] == [
+        "Ali", "Ahmed",
+    ]
+    assert previous["owners"][0]["share_text"] == "1/2"
+    assert previous["owners"][0]["area_marla"] == "80"
+    assert previous["land"][0]["killa_no"] == "1"
+    assert previous["land"][0]["area_marla"] == "160"
+    assert previous["owner_total_marla"] == "160"
+    assert previous["land_total_marla"] == "160"
+
+    # Current (Jeem) status is separate from the saved Alif snapshot.
+    assert document["wandas"][0]["owners"][0]["share_text"] == "1/1"
+    assert document["settings"]["show_previous_status"] is True
+    assert document["settings"]["wanda_ownership_unit"] == "kmf"

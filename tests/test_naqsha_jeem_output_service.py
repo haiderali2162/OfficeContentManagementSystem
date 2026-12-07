@@ -157,7 +157,7 @@ def test_jeem_tables_and_filenames_use_selected_headings(naqsha_database):
     assert headers == ["Owner name", "Share", "Ownership area"]
     assert rows == [["Ali", "1/1", "4-0-0"]]
     assert total_row[0] == "Wanda ownership total"
-    assert total_row[-1] == "80"
+    assert total_row[-1] == "4-0-0"
 
     land_headers, land_rows, land_total = output.jeem_land_table(
         document, first_wanda,
@@ -166,7 +166,7 @@ def test_jeem_tables_and_filenames_use_selected_headings(naqsha_database):
         "Square no.", "Killa no.", "Part", "Land type", "Land area",
     ]
     assert land_rows == [["5", "1", "1/1", "Nehri", "4-0-0"]]
-    assert land_total[-1] == "80"
+    assert land_total[-1] == "4-0-0"
 
     summary_headers, summary_rows = output.jeem_wanda_summary_table(
         document,
@@ -199,7 +199,9 @@ def test_jeem_excel_contains_wandas_and_issues(naqsha_database):
     payload = output.build_jeem_excel(document)
     workbook = load_workbook(BytesIO(payload))
 
-    assert workbook.sheetnames == ["Jeem", "Issues", "Notes"]
+    assert workbook.sheetnames == [
+        "Jeem", "Previous status", "Issues", "Notes",
+    ]
     sheet = workbook["Jeem"]
     values = [
         cell.value
@@ -232,8 +234,57 @@ def test_jeem_excel_omits_issue_sheet_when_clean(naqsha_database):
     document = _document(naqsha_database)
     payload = output.build_jeem_excel(document)
     workbook = load_workbook(BytesIO(payload))
-    assert workbook.sheetnames == ["Jeem", "Notes"]
+    assert workbook.sheetnames == ["Jeem", "Previous status", "Notes"]
     assert document["checkage_ok"] is True
+
+
+def test_jeem_export_area_unit_override(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "export_area_format": "marla",
+        },
+    )
+    first_wanda = document["wandas"][0]
+    headers, rows, total_row = output.jeem_owner_table(
+        document, first_wanda,
+    )
+    assert headers == ["Owner name", "Share", "Ownership area"]
+    assert rows == [["Ali", "1/1", "80"]]
+    assert total_row[-1] == "80"
+
+    land_headers, land_rows, land_total = output.jeem_land_table(
+        document, first_wanda,
+    )
+    assert land_rows == [["5", "1", "1/1", "Nehri", "80"]]
+    assert land_total[-1] == "80"
+
+    (owner_headers, owner_rows), (previous_land_headers, land_rows) = (
+        output.jeem_previous_tables(document)
+    )
+    assert owner_headers == ["Owner name", "Share", "Ownership area"]
+    assert owner_rows[0] == ["Ali", "1/2", "80"]
+    assert previous_land_headers[-1] == "Land area"
+    assert land_rows[0] == ["5", "1", "Nehri", "160"]
+
+
+def test_jeem_previous_status_can_be_hidden_from_exports(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": False,
+        },
+    )
+    payload = output.build_jeem_excel(document)
+    workbook = load_workbook(BytesIO(payload))
+    assert workbook.sheetnames == ["Jeem", "Notes"]
+    assert "Previous status" not in workbook.sheetnames
+
+    pdf = output.build_jeem_pdf(document)
+    assert pdf.startswith(b"%PDF")
+    assert len(pdf) > 1000
 
 
 def test_print_jeem_pdf_forwards_to_shared_printer(monkeypatch):

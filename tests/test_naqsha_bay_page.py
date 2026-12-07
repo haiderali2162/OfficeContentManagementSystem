@@ -478,6 +478,87 @@ def test_bay_area_format_selector_switches_between_kmf_and_marla(monkeypatch):
     assert "1-0-0" in _all_texts(page.dialogs[-1])
 
 
+def test_bay_previous_status_toggle_and_editable_headings(monkeypatch):
+    state = _state()
+    state["settings"] = bay.normalize_bay_settings({
+        "heading_language": "english",
+        "show_previous_status": True,
+    })
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    # Default headings are English because the heading language is English.
+    assert "Previous status" in _all_texts(dialog)
+    assert "Current status" in _all_texts(dialog)
+    # The saved Alif owner and land rows are shown as the previous status.
+    assert "Ali" in _all_texts(dialog)
+    assert "23" in _all_texts(dialog)
+
+    _button(dialog, "Edit status headings…").on_click(object())
+    headings_dialog = page.dialogs[-1]
+    previous_en = _field_by_label(
+        headings_dialog, "Previous status (English)"
+    )
+    previous_en.value = "Old record"
+    current_en = _field_by_label(headings_dialog, "Current status (English)")
+    current_en.value = "New record"
+    _button(headings_dialog, "Save headings").on_click(object())
+
+    assert state["settings"]["headings"]["previous_status"]["en"] == (
+        "Old record"
+    )
+    assert state["settings"]["headings"]["current_status"]["en"] == (
+        "New record"
+    )
+    parent = page.dialogs[-1]
+    assert "Old record" in _all_texts(parent)
+    assert "New record" in _all_texts(parent)
+
+    toggle = _checkbox_by_label(parent, "Show previous status")
+    assert toggle.value is True
+    toggle.value = False
+    toggle.on_change(SimpleNamespace(control=toggle))
+    assert state["settings"]["show_previous_status"] is False
+    hidden = page.dialogs[-1]
+    assert "Old record" not in _all_texts(hidden)
+    assert "New record" in _all_texts(hidden)
+
+    toggle = _checkbox_by_label(hidden, "Show previous status")
+    toggle.value = True
+    toggle.on_change(SimpleNamespace(control=toggle))
+    assert state["settings"]["show_previous_status"] is True
+    assert "Old record" in _all_texts(page.dialogs[-1])
+
+
+def test_bay_export_unit_and_correct_area_units(monkeypatch):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    export_unit = _dropdown_by_label(dialog, "Export area unit")
+    assert export_unit.value == "kmf"
+    export_unit.value = "square_feet"
+    export_unit.on_select(SimpleNamespace(control=export_unit))
+    assert state["settings"]["export_area_format"] == "square_feet"
+    # The screen entry format is separate from the export unit.
+    assert state["settings"]["area_format"] == "kmf"
+
+    # Enter a possession, switch the screen format to Marla, then correct.
+    possession = _field_by_key(page.dialogs[-1], "bay_possession_1")
+    possession.value = "1-0-0"
+    possession.on_change(SimpleNamespace(control=possession))
+    area_format = _dropdown_by_label(page.dialogs[-1], "Area format")
+    area_format.value = "marla"
+    area_format.on_select(SimpleNamespace(control=area_format))
+
+    _button(page.dialogs[-1], "Correct area units").on_click(object())
+    corrected = _field_by_key(page.dialogs[-1], "bay_possession_1")
+    assert corrected.value == "20m"
+    assert _text_containing(page.dialogs[-1], "Corrected 1 possession area")
+
+
 def test_bay_same_as_ownership_checkbox_fills_exact_area(monkeypatch):
     state = _state()
     page, root = _build_page(

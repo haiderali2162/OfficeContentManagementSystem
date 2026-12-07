@@ -139,8 +139,10 @@ def test_bay_table_and_filenames_use_selected_headings(naqsha_database):
     assert "Difference" in headers
     assert "Extra possession" in headers
     assert rows[0][0] == "Ali"
-    assert rows[0][headers.index("Kami (less)")] == "20"
-    assert rows[0][headers.index("Difference")] == "-20"
+    # Exports default to the standard K-M-F even when the screen format is
+    # set to Marla; only export_area_format changes the printed unit.
+    assert rows[0][headers.index("Kami (less)")] == "1-0-0"
+    assert rows[0][headers.index("Difference")] == "-1-0-0"
     assert rows[0][headers.index("Extra possession")] == "10"
     assert total_row[0] == "TOTAL"
     assert len(rows[0]) == len(headers) == len(total_row)
@@ -190,7 +192,9 @@ def test_bay_excel_contains_rows_and_warnings(naqsha_database):
     payload = output.build_bay_excel(document)
     workbook = load_workbook(BytesIO(payload))
 
-    assert workbook.sheetnames == ["Bay", "Warnings", "Notes"]
+    assert workbook.sheetnames == [
+        "Bay", "Previous status", "Warnings", "Notes",
+    ]
     sheet = workbook["Bay"]
     values = [
         cell.value
@@ -218,6 +222,54 @@ def test_bay_difference_column_is_optional(naqsha_database):
     assert "Difference" not in headers
     assert "فرق" not in headers
     assert len(rows[0]) == len(headers)
+
+
+def test_bay_export_area_unit_override(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "show_negative_sign": True,
+            "heading_language": "english",
+            "export_area_format": "marla",
+        },
+        custom_columns=False,
+    )
+    headers, rows, total_row = output.bay_table(document)
+    assert rows[0][headers.index("Ownership area")] == "80"
+    assert rows[0][headers.index("Possession area")] == "60"
+    assert rows[0][headers.index("Kami (less)")] == "20"
+    assert rows[0][headers.index("Difference")] == "-20"
+    assert total_row[headers.index("Ownership area")] == "160"
+    assert total_row[headers.index("Possession area")] == "160"
+
+    (owner_headers, owner_rows), (land_headers, land_rows) = (
+        output.bay_previous_tables(document)
+    )
+    assert owner_headers == [
+        "Owner name", "Ownership share", "Ownership area",
+    ]
+    assert owner_rows[0] == ["Ali", "1/2", "80"]
+    assert land_rows[0] == ["5", "1", "Nehri", "160"]
+
+
+def test_bay_previous_status_can_be_hidden_from_exports(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": False,
+        },
+        custom_columns=False,
+    )
+    payload = output.build_bay_excel(document)
+    workbook = load_workbook(BytesIO(payload))
+    assert workbook.sheetnames == ["Bay", "Notes"]
+    assert "Previous status" not in workbook.sheetnames
+
+    # The PDF still generates without the previous-status section.
+    pdf = output.build_bay_pdf(document)
+    assert pdf.startswith(b"%PDF")
+    assert len(pdf) > 1000
 
 
 def test_print_bay_pdf_forwards_to_shared_printer(monkeypatch):

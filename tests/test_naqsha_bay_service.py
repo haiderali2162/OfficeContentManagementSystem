@@ -124,6 +124,73 @@ def test_bay_settings_defaults_and_updates(naqsha_database):
     assert reset["headings"]["owner_name"]["en"] == "Owner name"
 
 
+def test_bay_status_settings_and_previous_status(naqsha_database):
+    defaults = bay.get_bay_settings()
+    assert defaults["show_previous_status"] is True
+    assert defaults["export_area_format"] == "kmf"
+    assert defaults["headings"]["previous_status"]["en"] == "Previous status"
+    assert defaults["headings"]["current_status"]["en"] == "Current status"
+
+    updated = bay.set_bay_settings({
+        "show_previous_status": False,
+        "export_area_format": "marla",
+        "headings": {
+            "previous_status": {"en": "Old record", "ur": "پرانا ریکارڈ"},
+            "current_status": {"en": "New record", "ur": "نیا ریکارڈ"},
+        },
+    })
+    assert updated["show_previous_status"] is False
+    assert updated["export_area_format"] == "marla"
+    assert updated["headings"]["previous_status"] == {
+        "en": "Old record", "ur": "پرانا ریکارڈ",
+    }
+    # An unknown export unit falls back to the standard K-M-F.
+    fallback = bay.set_bay_settings({"export_area_format": "unknown"})
+    assert fallback["export_area_format"] == "kmf"
+
+
+def test_bay_document_contains_read_only_previous_status(naqsha_database):
+    with sessionmaker(bind=naqsha_database)() as session:
+        record_id, _first_id, _second_id = _create_record(session)
+
+    settings = bay.set_bay_settings({"heading_language": "english"})
+    document = bay.build_bay_document(
+        naqsha_service.get_naqsha_record(record_id),
+        settings=settings,
+    )
+    previous = document["previous_status"]
+    assert [owner["owner_name"] for owner in previous["owners"]] == [
+        "Ali", "Ahmed",
+    ]
+    assert previous["owners"][0]["share_text"] == "1/2"
+    assert previous["owners"][0]["area_marla"] == "80"
+    assert previous["land"][0]["killa_no"] == "1"
+    assert previous["land"][0]["area_marla"] == "160"
+    assert previous["owner_total_marla"] == "160"
+    assert previous["land_total_marla"] == "160"
+    # The saved Alif rows are independent of the Bay possession rows.
+    assert document["rows"][0]["possession_marla"] is None
+    # Status headings and export unit travel with the document.
+    assert document["headings"]["previous_status"] == "Previous status"
+    assert document["headings"]["current_status"] == "Current status"
+    assert document["settings"]["export_area_format"] == "kmf"
+
+
+def test_bay_area_entry_text_is_unit_aware(naqsha_database):
+    assert bay.area_entry_text(Decimal("80"), "kmf") == "4-0-0"
+    assert bay.area_entry_text(Decimal("80"), "marla") == "80m"
+    assert bay.area_entry_text(Decimal("80"), "square_feet") == "21760f"
+    assert bay.area_entry_text(Decimal("80"), "sarsahi") == "21760f"
+    assert bay.area_entry_text(Decimal("80"), "kanal") == "4k"
+    # The default keeps the previous behaviour.
+    assert bay.area_entry_text(Decimal("80")) == "4-0-0"
+    # Exact values that do not fit K-M-F stay in marla notation.
+    assert bay.area_entry_text(Decimal("25.4338"), "kmf") == "25.4338m"
+    assert bay.area_entry_text(
+        Decimal("25.4338"), "marla"
+    ) == "25.4338m"
+
+
 def test_bay_area_entry_text_round_trips_exactly(naqsha_database):
     assert bay.area_entry_text(Decimal("80")) == "4-0-0"
     assert bay.area_entry_text(Decimal("0")) == "0-0-0"

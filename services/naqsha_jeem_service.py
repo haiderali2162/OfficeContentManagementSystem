@@ -87,6 +87,9 @@ JEEM_HEADING_DEFAULTS: dict[str, dict[str, str]] = {
     "grand_land_total": {"en": "All-wanda land", "ur": "تمام وندہ رقبہ"},
     "khewat_total": {"en": "Khewat total", "ur": "کھیوٹ کل"},
     "notes": {"en": "Notes", "ur": "نوٹ"},
+    # v0.2.67: explicit headings for the previous/current status blocks.
+    "previous_status": {"en": "Previous status", "ur": "سابقہ حالت"},
+    "current_status": {"en": "Current status", "ur": "موجودہ حالت"},
 }
 
 DEFAULT_JEEM_SETTINGS = {
@@ -101,8 +104,19 @@ DEFAULT_JEEM_SETTINGS = {
     # v0.2.65: display unit for remaining areas and live totals on screen.
     # Saved PDF/Excel totals keep their existing decimal-marla wording.
     "area_format": "kmf",
+    # v0.2.67: whole-Wanda entry/display units. Auto-generated ownership and
+    # the area boxes use ``wanda_ownership_unit``; each owner's share is shown
+    # in ``wanda_share_unit``. Both are app-level settings.
+    "wanda_ownership_unit": "kmf",
+    "wanda_share_unit": "kmf",
+    # Show the saved Alif record beside the current Wanda plan.
+    "show_previous_status": True,
+    # Printed/exported work uses the standard K-M-F notation unless the
+    # developer explicitly selects another export unit.
+    "export_area_format": "kmf",
 }
 HEADING_LANGUAGES = ("urdu", "english", "both")
+JEEM_WANDA_UNITS = naqsha_service.AREA_DISPLAY_UNITS
 
 _MAX_LABEL_LENGTH = 120
 _MAX_URDU_LABEL_LENGTH = 200
@@ -161,6 +175,23 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
     ).strip().lower()
     if area_format not in JEEM_AREA_FORMATS:
         area_format = defaults["area_format"]
+    ownership_unit = str(
+        source.get("wanda_ownership_unit")
+        or defaults["wanda_ownership_unit"]
+    ).strip().lower()
+    if ownership_unit not in JEEM_WANDA_UNITS:
+        ownership_unit = defaults["wanda_ownership_unit"]
+    share_unit = str(
+        source.get("wanda_share_unit") or defaults["wanda_share_unit"]
+    ).strip().lower()
+    if share_unit not in JEEM_WANDA_UNITS:
+        share_unit = defaults["wanda_share_unit"]
+    export_area_format = str(
+        source.get("export_area_format")
+        or defaults["export_area_format"]
+    ).strip().lower()
+    if export_area_format not in JEEM_WANDA_UNITS:
+        export_area_format = defaults["export_area_format"]
     return {
         "allow_multi_wanda_owners": _as_bool(
             source.get("allow_multi_wanda_owners"),
@@ -173,6 +204,13 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
         "heading_language": language,
         "headings": _normalize_headings(source.get("headings")),
         "area_format": area_format,
+        "wanda_ownership_unit": ownership_unit,
+        "wanda_share_unit": share_unit,
+        "show_previous_status": _as_bool(
+            source.get("show_previous_status"),
+            bool(defaults["show_previous_status"]),
+        ),
+        "export_area_format": export_area_format,
     }
 
 
@@ -387,18 +425,56 @@ def remaining_land_by_wanda(
     return result
 
 
-def area_entry_text(value_marla: Decimal | None) -> str:
+def area_entry_text(
+    value_marla: Decimal | None, unit: str | None = None,
+) -> str:
     """Render a marla value as text that the area parser reads back exactly.
 
-    Whole marla values use the familiar K-M-F form. Fractional values use the
-    ``<marla>m`` shorthand so no precision is lost through square feet; a bare
-    number would be interpreted as kanal by the parser.
+    The shared helper writes whole-square-foot values in K-M-F (``0-6-220``)
+    and keeps exact marla text (``0.5m``) when K-M-F would lose precision. Pass
+    ``unit`` to honour the selected whole-Wanda ownership unit.
     """
-    if value_marla is None:
+    return naqsha_service.format_area_entry(value_marla, unit)
+
+
+def format_owner_share(
+    owner_row: dict[str, Any] | None, settings: dict[str, Any] | None = None,
+) -> str:
+    """Show an owner's corrected share in the selected share unit.
+
+    The corrected share and its numerator/denominator are stored with each
+    Alif owner row. When that snapshot exists the ratio is re-rendered in the
+    requested unit; otherwise the saved share text is returned unchanged.
+    K-M-F has no ratio notation, so the saved share text is kept for that
+    choice.
+    """
+    if not isinstance(owner_row, dict):
         return ""
-    if value_marla == value_marla.to_integral_value():
-        return format_jeem_area(value_marla, {"area_format": "kmf"})
-    return f"{_decimal_text(value_marla)}m"
+    saved_text = str(
+        owner_row.get("share_text_corrected")
+        or owner_row.get("share_text") or ""
+    ).strip()
+    settings = settings or get_jeem_settings()
+    unit = str(
+        settings.get("wanda_share_unit")
+        or DEFAULT_JEEM_SETTINGS["wanda_share_unit"]
+    ).strip().lower()
+    if unit == "kmf":
+        return saved_text
+    calculation = owner_row.get("share_calculation") or {}
+    numerator_marla = _lenient_area(calculation.get("numerator_value_marla"))
+    denominator_marla = _lenient_area(calculation.get("denominator_value_marla"))
+    if numerator_marla is None or denominator_marla is None:
+        return saved_text
+    try:
+        result = naqsha_service.calculate_corrected_share(
+            owner_marla=numerator_marla,
+            land_total_marla=denominator_marla,
+            unit=unit,
+        )
+    except Exception:
+        return saved_text
+    return str(result.get("share_text_corrected") or saved_text)
 
 
 def _parent_of_part_label(label: str) -> str:
@@ -525,13 +601,16 @@ def build_auto_wanda(
     land_rows: list[dict[str, Any]] | None = None,
     *,
     wanda_no: str | None = None,
+    ownership_unit: str | None = None,
 ) -> dict[str, Any]:
     """Build the next Wanda from the ownership and land still unassigned.
 
     Owners and land rows with no remaining area are skipped. Each remaining
     owner gets its full free ownership; each remaining land row gets its full
     free area with the next split part number. The returned mapping is an
-    unsaved draft row that the user can adjust before saving.
+    unsaved draft row that the user can adjust before saving. ``ownership_unit``
+    selects the unit used for the generated ownership text (default keeps the
+    exact K-M-F / marla round trip).
     """
     owners: dict[int, dict[str, Any]] = {}
     for row in owner_rows or []:
@@ -592,7 +671,7 @@ def build_auto_wanda(
             continue
         new_wanda["owners"].append({
             "owner_row_id": owner_id,
-            "ownership_text": area_entry_text(remaining),
+            "ownership_text": area_entry_text(remaining, ownership_unit),
             "allow_exceed_ownership": False,
         })
     for land_id, row in lands.items():
@@ -1371,6 +1450,7 @@ def build_jeem_document(
         "headings": {
             key: heading_for(key, settings) for key in JEEM_HEADING_DEFAULTS
         },
+        "previous_status": naqsha_service.build_previous_status(record),
         "note": plan.get("note") or "",
         "wandas": wandas,
         "totals": _json_validation(validation)["totals"],

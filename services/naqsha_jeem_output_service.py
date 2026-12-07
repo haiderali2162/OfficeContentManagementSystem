@@ -21,6 +21,7 @@ Layout notes:
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from io import BytesIO
 from typing import Any
 from xml.sax.saxutils import escape
@@ -47,6 +48,7 @@ from services.naqsha_layout_service import (
     print_naqsha_pdf,
     shape_pdf_text,
 )
+from services import naqsha_service
 
 JEEM_EXPORT_DISCLAIMER = (
     "Application-generated Jeem working form built only from the saved Naqsha "
@@ -110,6 +112,69 @@ def _display_datetime(value: Any) -> str:
         return text.replace("T", " ", 1)[:16]
 
 
+def _export_unit(document: dict[str, Any]) -> str:
+    """Return the saved export unit (standard K-M-F unless chosen)."""
+    unit = _text((document.get("settings") or {}).get("export_area_format"))
+    return unit.strip().lower() or "kmf"
+
+
+def _area(document: dict[str, Any], value: Any) -> str:
+    """Format a stored marla value in the export unit."""
+    if value is None or value == "":
+        return ""
+    try:
+        decimal_value = Decimal(str(value))
+    except (ArithmeticError, TypeError, ValueError):
+        return _text(value)
+    return naqsha_service.format_area_display(
+        decimal_value, _export_unit(document),
+    )
+
+
+def _show_previous(document: dict[str, Any]) -> bool:
+    return bool((document.get("settings") or {}).get("show_previous_status"))
+
+
+def jeem_previous_tables(
+    document: dict[str, Any],
+) -> tuple[
+    tuple[list[str], list[list[str]]],
+    tuple[list[str], list[list[str]]],
+]:
+    """Return the saved Alif owner and land tables for 'previous status'."""
+    previous = document.get("previous_status") or {}
+    headings = document.get("headings") or {}
+    owner_headers = [
+        _heading(headings, "owner_name", "Owner name"),
+        _heading(headings, "share", "Share"),
+        _heading(headings, "ownership_area", "Ownership area"),
+    ]
+    owner_rows = [
+        [
+            _text(row.get("owner_name")),
+            _text(row.get("share_text")),
+            _area(document, row.get("area_marla")),
+        ]
+        for row in previous.get("owners") or []
+    ]
+    land_headers = [
+        _heading(headings, "square_no", "Square no."),
+        _heading(headings, "killa_no", "Killa no."),
+        _heading(headings, "land_type", "Land type"),
+        _heading(headings, "land_area", "Land area"),
+    ]
+    land_rows = [
+        [
+            _text(row.get("square_no")),
+            _text(row.get("killa_no")),
+            _text(row.get("land_type")),
+            _area(document, row.get("area_marla")),
+        ]
+        for row in previous.get("land") or []
+    ]
+    return (owner_headers, owner_rows), (land_headers, land_rows)
+
+
 def _summary_text(document: dict[str, Any]) -> str:
     totals = document.get("totals") or {}
     errors = [
@@ -125,11 +190,11 @@ def _summary_text(document: dict[str, Any]) -> str:
     )
     return (
         f"All-wanda ownership: "
-        f"{_text(totals.get('grand_owner_total_text')) or '—'} · "
+        f"{_area(document, totals.get('grand_owner_total_marla')) or '—'} · "
         f"All-wanda land: "
-        f"{_text(totals.get('grand_land_total_text')) or '—'} · "
+        f"{_area(document, totals.get('grand_land_total_marla')) or '—'} · "
         f"Khewat land: "
-        f"{_text(totals.get('khewat_land_total_text')) or '—'} · "
+        f"{_area(document, totals.get('khewat_land_total_marla')) or '—'} · "
         f"Checkage: {status}"
     )
 
@@ -148,14 +213,14 @@ def jeem_owner_table(
         [
             _text(owner.get("owner_name")),
             _text(owner.get("share_text")),
-            _text(owner.get("ownership_text")),
+            _area(document, owner.get("ownership_marla")),
         ]
         for owner in wanda.get("owners") or []
     ]
     total_row = [
         _heading(headings, "owner_total", "Wanda ownership total"),
         "",
-        _text(wanda.get("owner_total_marla")),
+        _area(document, wanda.get("owner_total_marla")),
     ]
     return headers, rows, total_row
 
@@ -178,7 +243,7 @@ def jeem_land_table(
             _text(part.get("killa_no")),
             _text(part.get("part_label") or part.get("killa_display")),
             _text(part.get("land_type")),
-            _text(part.get("area_text")),
+            _area(document, part.get("area_marla")),
         ]
         for part in wanda.get("land_parts") or []
     ]
@@ -187,7 +252,7 @@ def jeem_land_table(
         "",
         "",
         _heading(headings, "land_total", "Wanda land total"),
-        _text(wanda.get("land_total_marla")),
+        _area(document, wanda.get("land_total_marla")),
     ]
     return headers, rows, total_row
 
@@ -209,9 +274,9 @@ def jeem_wanda_summary_table(
         [
             _text(wanda.get("wanda_no")),
             _text(wanda.get("name")),
-            _text(wanda.get("owner_total_marla")),
-            _text(wanda.get("land_total_marla")),
-            _text(wanda.get("difference_marla")),
+            _area(document, wanda.get("owner_total_marla")),
+            _area(document, wanda.get("land_total_marla")),
+            _area(document, wanda.get("difference_marla")),
             _status_text(wanda.get("status")),
         ]
         for wanda in document.get("wandas") or []
@@ -377,6 +442,28 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
 
     headings = document.get("headings") or {}
     table_width = page_size[0] - 20 * mm
+    if _show_previous(document):
+        story.append(Paragraph(
+            escape(shape_pdf_text(_heading(
+                headings, "previous_status", "Previous status",
+            ))),
+            wanda_style,
+        ))
+        owner_table, land_table = jeem_previous_tables(document)
+        for headers_block, rows_block in (owner_table, land_table):
+            if rows_block:
+                story.append(_pdf_block(
+                    headers_block, rows_block, None,
+                    width=table_width, font_name=font_name,
+                    header_style=header_style, cell_style=cell_style,
+                ))
+                story.append(Spacer(1, 1.5 * mm))
+        story.append(Paragraph(
+            escape(shape_pdf_text(_heading(
+                headings, "current_status", "Current status",
+            ))),
+            wanda_style,
+        ))
     wandas = document.get("wandas") or []
     if not wandas:
         story.append(Paragraph("No Jeem Wandas are available.", body))
@@ -406,7 +493,7 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
             width=table_width, font_name=font_name,
             header_style=header_style, cell_style=cell_style,
         ))
-        difference = _text(wanda.get("difference_marla")) or "0"
+        difference = _area(document, wanda.get("difference_marla")) or "0"
         status = _status_text(wanda.get("status")) or "—"
         story.append(Paragraph(
             escape(shape_pdf_text(
@@ -436,13 +523,13 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
     story.append(Paragraph(
         escape(shape_pdf_text(
             f"{_heading(headings, 'grand_owner_total', 'All-wanda ownership')}: "
-            f"{_text(totals.get('grand_owner_total_text')) or '—'} · "
+            f"{_area(document, totals.get('grand_owner_total_marla')) or '—'} · "
             f"{_heading(headings, 'grand_land_total', 'All-wanda land')}: "
-            f"{_text(totals.get('grand_land_total_text')) or '—'} · "
+            f"{_area(document, totals.get('grand_land_total_marla')) or '—'} · "
             f"{_heading(headings, 'khewat_total', 'Khewat total')}: "
-            f"{_text(totals.get('khewat_land_total_text')) or '—'} · "
+            f"{_area(document, totals.get('khewat_land_total_marla')) or '—'} · "
             f"{_heading(headings, 'difference', 'Difference')}: "
-            f"{_text(totals.get('difference_text')) or '—'}"
+            f"{_area(document, totals.get('difference_marla')) or '—'}"
         )),
         body,
     ))
@@ -664,19 +751,19 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
     next_row = _write_meta(sheet, [
         (
             _heading(headings, "grand_owner_total", "All-wanda ownership"),
-            _text(totals.get("grand_owner_total_text")),
+            _area(document, totals.get("grand_owner_total_marla")),
         ),
         (
             _heading(headings, "grand_land_total", "All-wanda land"),
-            _text(totals.get("grand_land_total_text")),
+            _area(document, totals.get("grand_land_total_marla")),
         ),
         (
             _heading(headings, "khewat_total", "Khewat total"),
-            _text(totals.get("khewat_land_total_text")),
+            _area(document, totals.get("khewat_land_total_marla")),
         ),
         (
             _heading(headings, "difference", "Difference"),
-            _text(totals.get("difference_text")),
+            _area(document, totals.get("difference_marla")),
         ),
     ], columns=columns, start_row=next_row)
 
@@ -684,6 +771,26 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
         sheet.column_dimensions[get_column_letter(column)].width = (
             28 if column == 1 else 18
         )
+
+    if _show_previous(document):
+        previous_sheet = _worksheet_title(workbook, "Previous status")
+        previous_sheet["A1"] = _heading(
+            headings, "previous_status", "Previous status",
+        )
+        previous_sheet["A1"].font = _TITLE_FONT
+        previous_row = 3
+        owner_table, land_table = jeem_previous_tables(document)
+        for headers_block, rows_block in (owner_table, land_table):
+            if rows_block:
+                previous_row = _write_block(
+                    previous_sheet, previous_row,
+                    headers_block, rows_block,
+                )
+                previous_row += 1
+        for column in range(1, 4):
+            previous_sheet.column_dimensions[get_column_letter(column)].width = (
+                28 if column == 1 else 18
+            )
 
     if issues:
         issue_sheet = _worksheet_title(workbook, "Issues")
@@ -724,8 +831,9 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
                  "this is flagged with a red warning."
         )),
         ("Areas", (
-            "Owner and land-part areas are shown exactly as typed in the "
-            "plan. Wanda and grand totals are decimal marla."
+            "Owner and land-part areas are printed in the saved export unit "
+            "(standard Kanal-Marla-Feet unless the Jeem export setting "
+            "selects another unit). Wanda and grand totals use the same unit."
         )),
         ("Checkage", (
             "A valid Wanda has equal ownership and land totals. Every split "

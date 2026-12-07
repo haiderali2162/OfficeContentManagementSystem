@@ -1,8 +1,9 @@
-improvements needs to be made in naqsha jeem form:
-	1. first of all make sure if a land area is the same as the original then it should not be allowed again in the same wanda.
-	2. the same land area number or its part should not be allowed twice in the same wanda.
-	3. land area should also show the remaing are in the dropdown.
-	4. also make an option for ownership and land area to add/subtract area in it because it is sometimes needed. enable it via a checkbox for an individual entry. utilize the already build calculator.
-	5. upon chaning an entry, it does not update the area in the land area box, so make it update according to new entry.
-	6. it should also allow area entry according to our format like 1k10m, 10f, 1k10f etc and also 1-10 for kanal-marla and 1 only for kanal etc kind of behaviour which we already have so utilize it also.
-	7. as we move on creating wandas, make an option to auto generate wanda from remaing owner's ownership and land area. if some parts of the land needed attention like the number is divided and some area is left generate the next number for it or allow user to enter new number for it. killa no are always like this before division 1 after division 1/1, 1/2, 1/3 and so on. if already divided number divided again then it for example 1/1 got into division again after division it will be 1/1/1, 1/1/2, 1/1/3 etc.
+there are a few things need to be updated in naqsha page:
+	1. in naqsha bay and jeem, we also have the previous status of the owners and land with the heading "previous status" and new or updated one is called "current status" or "new status".
+	2. allow user to enter and save these headings in the db.
+	3. these headings are always showed side by side for each naqsha except the alif. in our naqsha we often have direction rtl and old status is always written at the right side and new/updated status at the left side.
+	4. allow user to select whether he wants to show old status or not.
+	5. when i auto generated a wand got ownership something like this "6.80882352941176470588235294m". at the top allow user to always select the whole wanda unit type for ownership and for their share.
+	6. also show the share as it is not being shown in the wanda form.
+	7. also getting the following "All-wanda ownership: 25-1-0 · All-wanda land: 25-1-0 · Khewat total: 25-1-0 · Difference: 0-0-0 · does not equal khewat"  under the "checks and totals" below this "all jeem checks passed". i think it is happening due to point no 5.
+	8. also make a button to correct the are according to user selection. also take not that our custom format for entering and calculation is scoped to app level but in our print we have a standard which is k-m-f so unless user select explicitly, don't use our custom formats in exports or pdf.
