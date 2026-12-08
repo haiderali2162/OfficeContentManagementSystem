@@ -130,6 +130,16 @@ def test_bay_status_settings_and_previous_status(naqsha_database):
     assert defaults["export_area_format"] == "kmf"
     assert defaults["headings"]["previous_status"]["en"] == "Previous status"
     assert defaults["headings"]["current_status"]["en"] == "Current status"
+    # v0.2.69: arrangeable status sections.
+    assert defaults["status_layout"] == "row"
+    assert defaults["status_order"] == ["C", "D", "A", "B"]
+    assert defaults["status_positions"]["C"] == [0, 0]
+    assert defaults["show_current_land"] is False
+    # v0.2.70: PDF page setup defaults keep the old landscape A4 output.
+    assert defaults["pdf_orientation"] == "landscape"
+    assert defaults["pdf_page_size"] == "A4"
+    assert defaults["pdf_custom_width_mm"] == "210"
+    assert defaults["pdf_custom_height_mm"] == "297"
 
     updated = bay.set_bay_settings({
         "show_previous_status": False,
@@ -147,6 +157,43 @@ def test_bay_status_settings_and_previous_status(naqsha_database):
     # An unknown export unit falls back to the standard K-M-F.
     fallback = bay.set_bay_settings({"export_area_format": "unknown"})
     assert fallback["export_area_format"] == "kmf"
+
+    arranged = bay.set_bay_settings({
+        "status_layout": "free",
+        "status_order": "A, B, A, Z, C, D",
+        "status_positions": {"A": [2, 3], "B": {"x": 1, "y": 0}},
+        "show_current_land": True,
+    })
+    assert arranged["status_layout"] == "free"
+    assert arranged["status_order"] == ["A", "B", "C", "D"]
+    assert arranged["status_positions"]["A"] == [2, 3]
+    assert arranged["status_positions"]["B"] == [1, 0]
+    assert arranged["status_positions"]["C"] == [0, 0]
+    assert arranged["show_current_land"] is True
+    assert bay.set_bay_settings(
+        {"status_layout": "diagonal"}
+    )["status_layout"] == "row"
+
+    page_setup = bay.set_bay_settings({
+        "pdf_orientation": "portrait",
+        "pdf_page_size": "letter",
+        "pdf_custom_width_mm": "300",
+        "pdf_custom_height_mm": "200.5",
+    })
+    assert page_setup["pdf_orientation"] == "portrait"
+    assert page_setup["pdf_page_size"] == "LETTER"
+    assert page_setup["pdf_custom_width_mm"] == "300"
+    assert page_setup["pdf_custom_height_mm"] == "200.5"
+    fallback_setup = bay.set_bay_settings({
+        "pdf_orientation": "diagonal",
+        "pdf_page_size": "poster",
+        "pdf_custom_width_mm": "49",
+        "pdf_custom_height_mm": "5000",
+    })
+    assert fallback_setup["pdf_orientation"] == "landscape"
+    assert fallback_setup["pdf_page_size"] == "A4"
+    assert fallback_setup["pdf_custom_width_mm"] == "210"
+    assert fallback_setup["pdf_custom_height_mm"] == "297"
 
 
 def test_bay_document_contains_read_only_previous_status(naqsha_database):
@@ -184,8 +231,9 @@ def test_bay_area_entry_text_is_unit_aware(naqsha_database):
     assert bay.area_entry_text(Decimal("80"), "kanal") == "4k"
     # The default keeps the previous behaviour.
     assert bay.area_entry_text(Decimal("80")) == "4-0-0"
-    # Exact values that do not fit K-M-F stay in marla notation.
-    assert bay.area_entry_text(Decimal("25.4338"), "kmf") == "25.4338m"
+    # An explicit K-M-F choice always shows K-M-F, even for a value that is
+    # not a whole number of square feet.
+    assert bay.area_entry_text(Decimal("25.4338"), "kmf") == "1-5-118"
     assert bay.area_entry_text(
         Decimal("25.4338"), "marla"
     ) == "25.4338m"

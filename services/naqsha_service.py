@@ -1491,6 +1491,125 @@ def _share_display_text(value: Decimal) -> str:
     return _decimal_text(rounded)
 
 
+_SHARE_SIDE_LIMIT = 18
+
+
+def _snapshot_marla(value: Any) -> Decimal | None:
+    """Read an already-numeric share snapshot value as a Decimal.
+
+    Snapshot fields hold plain marla numbers (for example ``"80"``). They must
+    never be passed through the area parser, where a bare number means kanal.
+    """
+    if value is None or value == "":
+        return None
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    return result if result.is_finite() else None
+
+
+def _saved_share_is_compact(text: str) -> bool:
+    """True when each side of a saved share is short enough to read."""
+    if "/" not in text:
+        return len(text) <= _SHARE_SIDE_LIMIT * 2
+    numerator, denominator = text.split("/", 1)
+    for side in (numerator, denominator):
+        side = side.strip()
+        for label in AREA_UNIT_LABELS.values():
+            suffix = f" {label}"
+            if side.endswith(suffix):
+                side = side[: -len(suffix)].strip()
+                break
+        if len(side) > _SHARE_SIDE_LIMIT:
+            return False
+    return True
+
+
+def format_share_ratio(
+    numerator_marla: Decimal | None,
+    denominator_marla: Decimal | None,
+    unit: str = "marla",
+) -> str:
+    """Render a corrected share as a compact ratio in ``unit``.
+
+    Whole values keep the familiar reduced fraction (``1/2``). Fractional
+    values use a compact converted ratio (``25.433824/43``) instead of an
+    unreadable exact reduced fraction.
+    """
+    numerator = _snapshot_marla(numerator_marla)
+    denominator = _snapshot_marla(denominator_marla)
+    if numerator is None or denominator is None or denominator <= 0:
+        return ""
+    if (
+        numerator == numerator.to_integral_value()
+        and denominator == denominator.to_integral_value()
+    ):
+        reduced = Fraction(numerator) / Fraction(denominator)
+        return f"{reduced.numerator}/{reduced.denominator}"
+    if unit not in AREA_UNIT_LABELS:
+        unit = "marla"
+    numerator_unit = _marla_to_unit(numerator, unit)
+    denominator_unit = _marla_to_unit(denominator, unit)
+    suffix = "" if unit == "marla" else f" {AREA_UNIT_LABELS[unit]}"
+    return (
+        f"{_share_display_text(numerator_unit)}/"
+        f"{_share_display_text(denominator_unit)}{suffix}"
+    )
+
+
+def format_share_snapshot(
+    owner_row: dict[str, Any] | None,
+    unit: str | None = None,
+) -> str:
+    """Return a readable corrected share for a saved owner row.
+
+    Older rows may have stored a huge exact fraction (for example
+    ``1271691…/215000…``). The numerator/denominator marla values are kept in
+    the saved ``share_calculation`` snapshot, so the display can be rebuilt
+    compactly without changing the stored data. Already-short saved shares are
+    kept unchanged for the saved unit (and for K-M-F, which has no ratio
+    notation) unless a different unit is explicitly requested.
+    """
+    if not isinstance(owner_row, dict):
+        return ""
+    saved_text = str(
+        owner_row.get("share_text_corrected")
+        or owner_row.get("share_text") or ""
+    ).strip()
+    snapshot = owner_row.get("share_calculation")
+    if not isinstance(snapshot, dict) or not snapshot:
+        return saved_text
+    snapshot_unit = str(snapshot.get("unit") or "marla").strip().lower()
+    requested = (
+        unit.strip().lower()
+        if isinstance(unit, str) and unit.strip() else None
+    )
+    display_unit = requested or snapshot_unit
+    compact = _saved_share_is_compact(saved_text)
+    if compact and (display_unit == "kmf" or display_unit == snapshot_unit):
+        return saved_text
+    numerator = _snapshot_marla(snapshot.get("numerator_value_marla"))
+    denominator = _snapshot_marla(snapshot.get("denominator_value_marla"))
+    if numerator is None or denominator is None or denominator <= 0:
+        return saved_text
+    if display_unit == "kmf":
+        return (
+            f"{format_area_display(numerator, 'kmf')}/"
+            f"{format_area_display(denominator, 'kmf')}"
+        )
+    if display_unit not in AREA_UNIT_LABELS:
+        return saved_text
+    result = calculate_corrected_share(
+        owner_marla=numerator,
+        land_total_marla=denominator,
+        unit=display_unit,
+        rounding=snapshot.get("rounding"),
+    )
+    text = str(result.get("share_text_corrected") or "")
+    return text or saved_text
+
+
 def _marla_text(area_marla: Decimal | None) -> str:
     """Format an exact marla value for diagnostics (no hidden rounding)."""
     if area_marla is None:
@@ -1594,7 +1713,7 @@ def format_area_entry(
         return ""
     value = Decimal(area_marla)
     feet = value * _AREA_SETTINGS.square_feet_per_marla
-    if unit in (None, "kmf"):
+    if unit is None:
         # K-M-F carries whole square feet. When the value cannot be written
         # exactly in whole feet (for example after a sarsahi or karam
         # calculation) keep the exact marla text so a round trip never loses
@@ -1602,6 +1721,12 @@ def format_area_entry(
         if feet == feet.to_integral_value():
             return format_area_display(value, "kmf")
         return f"{_decimal_text(value)}m"
+    if unit == "kmf":
+        # An explicit K-M-F choice always shows the K-M-F box, even when the
+        # area is not a whole number of square feet. Callers that need to keep
+        # the sub-foot precision (Bay/Jeem editors) carry the exact marla
+        # value separately and only reparse the text when the user edits it.
+        return format_area_display(value, "kmf")
     if unit == "marla":
         return f"{_decimal_text(value)}m"
     if unit == "square_feet":
@@ -1675,6 +1800,144 @@ def build_previous_status(record: dict[str, Any]) -> dict[str, Any]:
         ),
         "land_total_marla": _decimal_text(land_total) if land_counted else "",
     }
+
+
+# ---------------------------------------------------------------------------
+# v0.2.69: arrangeable status sections (A/B/C/D)
+# ---------------------------------------------------------------------------
+#
+# The status area is split into four read-only sections. The application
+# never invents a legal meaning for them; they are only a layout choice:
+#   A = current owners, B = current land,
+#   C = previous owners, D = previous land.
+STATUS_SECTION_CODES = ("A", "B", "C", "D")
+STATUS_SECTION_LABELS = {
+    "A": {"en": "Owners", "ur": "مالکان"},
+    "B": {"en": "Land", "ur": "اراضی"},
+    "C": {"en": "Owners", "ur": "مالکان"},
+    "D": {"en": "Land", "ur": "اراضی"},
+}
+STATUS_LAYOUTS = ("row", "column", "grid", "free")
+# Previous status is kept first so the default screen mirrors the v0.2.67
+# previous-before-current reading order.
+DEFAULT_STATUS_ORDER = ("C", "D", "A", "B")
+DEFAULT_STATUS_POSITIONS = {
+    "C": (0, 0),
+    "D": (0, 1),
+    "A": (1, 0),
+    "B": (1, 1),
+}
+_STATUS_POSITION_LIMIT = 8
+
+
+def _status_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value or "").strip().casefold()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def normalize_status_order(raw: Any) -> list[str]:
+    """Return A/B/C/D in a stable, complete order.
+
+    Missing sections are appended in the default order so an older saved
+    setting never loses a section.
+    """
+    if isinstance(raw, str):
+        items = [part.strip().upper() for part in raw.replace(",", " ").split()]
+    elif isinstance(raw, (list, tuple)):
+        items = [str(part).strip().upper() for part in raw]
+    else:
+        items = []
+    order: list[str] = []
+    for code in items:
+        if code in STATUS_SECTION_CODES and code not in order:
+            order.append(code)
+    for code in DEFAULT_STATUS_ORDER:
+        if code not in order:
+            order.append(code)
+    return order
+
+
+def normalize_status_positions(raw: Any) -> dict[str, list[int]]:
+    """Return a safe grid position for every section."""
+    source = raw if isinstance(raw, dict) else {}
+    positions: dict[str, list[int]] = {}
+    for code in STATUS_SECTION_CODES:
+        value = source.get(code)
+        x: Any = None
+        y: Any = None
+        if isinstance(value, dict):
+            x, y = value.get("x"), value.get("y")
+        elif isinstance(value, (list, tuple)) and len(value) >= 2:
+            x, y = value[0], value[1]
+        try:
+            x = int(x) if x is not None else None
+            y = int(y) if y is not None else None
+        except (TypeError, ValueError):
+            x = y = None
+        if x is None or y is None:
+            x, y = DEFAULT_STATUS_POSITIONS[code]
+        positions[code] = [
+            max(0, min(x, _STATUS_POSITION_LIMIT)),
+            max(0, min(y, _STATUS_POSITION_LIMIT)),
+        ]
+    return positions
+
+
+def normalize_status_layout(
+    source: Any, *, show_current_land_default: bool = True,
+) -> dict[str, Any]:
+    """Validate the saved status-section layout without inventing choices."""
+    source = source if isinstance(source, dict) else {}
+    layout = str(source.get("status_layout") or "row").strip().lower()
+    if layout not in STATUS_LAYOUTS:
+        layout = "row"
+    return {
+        "status_layout": layout,
+        "status_order": normalize_status_order(source.get("status_order")),
+        "status_positions": normalize_status_positions(
+            source.get("status_positions")
+        ),
+        "show_current_land": _status_bool(
+            source.get("show_current_land"), show_current_land_default
+        ),
+    }
+
+
+def status_section_label(code: str, language: str = "english") -> str:
+    """Return the small A/B/C/D label in the selected heading language."""
+    labels = STATUS_SECTION_LABELS.get(code, {})
+    language = str(language or "english").strip().lower()
+    if language == "urdu":
+        return labels.get("ur") or labels.get("en") or ""
+    if language == "both":
+        return " / ".join(
+            part for part in (labels.get("ur"), labels.get("en")) if part
+        )
+    return labels.get("en") or ""
+
+
+def visible_status_sections(settings: dict[str, Any] | None) -> list[str]:
+    """Return the enabled section codes in the saved arrangement order."""
+    settings = settings if isinstance(settings, dict) else {}
+    order = normalize_status_order(settings.get("status_order"))
+    show_previous = _status_bool(settings.get("show_previous_status"), True)
+    show_current_land = _status_bool(
+        settings.get("show_current_land"), True
+    )
+    result: list[str] = []
+    for code in order:
+        if code in ("C", "D") and not show_previous:
+            continue
+        if code == "B" and not show_current_land:
+            continue
+        result.append(code)
+    return result
 
 
 def format_row_area_in_unit(
@@ -1866,13 +2129,12 @@ def calculate_corrected_share(
             reduced = Fraction(numerator_unit) / Fraction(denominator_unit)
         stored_numerator = reduced.numerator
         stored_denominator = reduced.denominator
-        if unit == "marla":
-            # Preserve the original exact-fraction display for the default unit.
-            numerator_text = str(stored_numerator)
-            denominator_text = str(stored_denominator)
-        else:
-            numerator_text = _share_display_text(numerator_unit)
-            denominator_text = _share_display_text(denominator_unit)
+        # Show the ratio in the selected unit rather than the exact reduced
+        # fraction. Whole-foot K-M-F areas can produce huge reduced fractions
+        # (for example 1271691…/215000…) that are unreadable on screen and in
+        # print; the exact fraction is still kept in the stored fields above.
+        numerator_text = _share_display_text(numerator_unit)
+        denominator_text = _share_display_text(denominator_unit)
     legacy_text = unit == "marla"
     suffix = "" if legacy_text else f" {AREA_UNIT_LABELS[unit]}"
     share_text = f"{numerator_text}/{denominator_text}{suffix}"
@@ -2931,7 +3193,7 @@ def _overlay_saved_share_fields(
     snapshot = saved.get("share_calculation")
     if not isinstance(snapshot, dict) or not snapshot:
         return
-    text = str(saved.get("share_text_corrected") or "")
+    text = format_share_snapshot(saved)
     owner["share_text_corrected"] = text
     owner["share_numerator"] = saved.get("share_numerator")
     owner["share_denominator"] = saved.get("share_denominator")

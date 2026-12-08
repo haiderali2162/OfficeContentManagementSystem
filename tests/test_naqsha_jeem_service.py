@@ -580,6 +580,7 @@ def test_build_auto_wanda_uses_remaining_and_next_labels(naqsha_database):
         "land_row_id": 1,
         "part_label": "1/2",
         "area_text": "6-0-0",
+        "area_marla": Decimal("120"),
     }]
 
     # With nothing assigned, the whole parcel keeps its original Killa number.
@@ -702,6 +703,16 @@ def test_jeem_wanda_unit_settings_defaults_and_updates(naqsha_database):
     assert defaults["export_area_format"] == "kmf"
     assert defaults["headings"]["previous_status"]["en"] == "Previous status"
     assert defaults["headings"]["current_status"]["en"] == "Current status"
+    # v0.2.69: arrangeable status sections.
+    assert defaults["status_layout"] == "row"
+    assert defaults["status_order"] == ["C", "D", "A", "B"]
+    assert defaults["status_positions"]["C"] == [0, 0]
+    assert defaults["show_current_land"] is True
+    # v0.2.70: PDF page setup defaults keep the old landscape A4 output.
+    assert defaults["pdf_orientation"] == "landscape"
+    assert defaults["pdf_page_size"] == "A4"
+    assert defaults["pdf_custom_width_mm"] == "210"
+    assert defaults["pdf_custom_height_mm"] == "297"
 
     updated = jeem.set_jeem_settings({
         "wanda_ownership_unit": "marla",
@@ -730,6 +741,43 @@ def test_jeem_wanda_unit_settings_defaults_and_updates(naqsha_database):
     assert fallback["wanda_share_unit"] == "kmf"
     assert fallback["export_area_format"] == "kmf"
 
+    arranged = jeem.set_jeem_settings({
+        "status_layout": "free",
+        "status_order": "A, B, A, Z, C, D",
+        "status_positions": {"A": [2, 3], "B": {"x": 1, "y": 0}},
+        "show_current_land": False,
+    })
+    assert arranged["status_layout"] == "free"
+    assert arranged["status_order"] == ["A", "B", "C", "D"]
+    assert arranged["status_positions"]["A"] == [2, 3]
+    assert arranged["status_positions"]["B"] == [1, 0]
+    assert arranged["status_positions"]["C"] == [0, 0]
+    assert arranged["show_current_land"] is False
+    assert jeem.set_jeem_settings(
+        {"status_layout": "diagonal"}
+    )["status_layout"] == "row"
+
+    page_setup = jeem.set_jeem_settings({
+        "pdf_orientation": "portrait",
+        "pdf_page_size": "letter",
+        "pdf_custom_width_mm": "300",
+        "pdf_custom_height_mm": "200.5",
+    })
+    assert page_setup["pdf_orientation"] == "portrait"
+    assert page_setup["pdf_page_size"] == "LETTER"
+    assert page_setup["pdf_custom_width_mm"] == "300"
+    assert page_setup["pdf_custom_height_mm"] == "200.5"
+    fallback_setup = jeem.set_jeem_settings({
+        "pdf_orientation": "diagonal",
+        "pdf_page_size": "poster",
+        "pdf_custom_width_mm": "49",
+        "pdf_custom_height_mm": "5000",
+    })
+    assert fallback_setup["pdf_orientation"] == "landscape"
+    assert fallback_setup["pdf_page_size"] == "A4"
+    assert fallback_setup["pdf_custom_width_mm"] == "210"
+    assert fallback_setup["pdf_custom_height_mm"] == "297"
+
 
 def test_jeem_format_owner_share_in_each_unit(naqsha_database):
     owner = {
@@ -742,18 +790,20 @@ def test_jeem_format_owner_share_in_each_unit(naqsha_database):
     assert jeem.format_owner_share(
         owner, {"wanda_share_unit": "kmf"}
     ) == "1/2"
+    # The saved share is already short, so the saved unit and K-M-F keep it
+    # unchanged. Other units re-render the ratio with the converted values.
     assert jeem.format_owner_share(
         owner, {"wanda_share_unit": "marla"}
-    ) == "1600/3200"
+    ) == "1/2"
     assert jeem.format_owner_share(
         owner, {"wanda_share_unit": "square_feet"}
-    ) == "435200/870400 sq ft"
+    ) == "21760/43520 sq ft"
     assert jeem.format_owner_share(
         owner, {"wanda_share_unit": "kanal"}
-    ) == "80/160 kanal"
+    ) == "4/8 kanal"
     assert jeem.format_owner_share(
         owner, {"wanda_share_unit": "sarsahi"}
-    ) == "14400/28800 sarsahi"
+    ) == "720/1440 sarsahi"
     # Without a stored ratio the saved share text is kept unchanged.
     assert jeem.format_owner_share(
         {"share_text_corrected": "1/3"}, {"wanda_share_unit": "marla"}

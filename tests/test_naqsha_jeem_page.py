@@ -52,6 +52,20 @@ def _find(root, predicate):
     return next((control for control in _walk(root) if predicate(control)), None)
 
 
+def _find_all(root, predicate):
+    return [control for control in _walk(root) if predicate(control)]
+
+
+def _icon_button_by_tooltip(root, tooltip, index=0):
+    controls = _find_all(
+        root,
+        lambda item: isinstance(item, ft.IconButton)
+        and getattr(item, "tooltip", None) == tooltip,
+    )
+    assert len(controls) > index, f"Icon button '{tooltip}' was not found"
+    return controls[index]
+
+
 def _label(control):
     label = getattr(control, "text", None)
     if label is None:
@@ -1013,7 +1027,7 @@ def test_jeem_wanda_units_share_display_and_export_unit(monkeypatch):
     share = _control_by_key(
         page.dialogs[-1], "jeem_owner_share_0_0", ft.Text,
     )
-    assert share.value == "Share: 1600/3200"
+    assert share.value == "Share: 1/2"
 
     # The ownership unit controls owner area entry and auto-generation.
     ownership_unit = _dropdown_by_label(
@@ -1104,3 +1118,92 @@ def test_jeem_live_totals_compare_display_values(monkeypatch):
     assert "4-0-0" in live.value
     assert "OK" in live.value
     assert "Mismatch" not in live.value
+
+
+def test_jeem_pdf_page_setup_dialog_saves_standard_size(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+    _button(dialog, "PDF page setup…").on_click(object())
+    setup = page.dialogs[-1]
+
+    orientation = _dropdown_by_label(setup, "PDF orientation")
+    page_size = _dropdown_by_label(setup, "PDF page size")
+    assert orientation.value == "landscape"
+    assert page_size.value == "A4"
+
+    orientation.value = "portrait"
+    page_size.value = "LEGAL"
+    _button(setup, "Save page setup").on_click(object())
+
+    assert state["settings"]["pdf_orientation"] == "portrait"
+    assert state["settings"]["pdf_page_size"] == "LEGAL"
+    # Switching back to a standard size keeps the stored custom dimensions.
+    assert state["settings"]["pdf_custom_width_mm"] == "210"
+    assert state["settings"]["pdf_custom_height_mm"] == "297"
+
+
+def test_jeem_status_layout_and_current_land_toggle(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    # Jeem has a current-land plan, so section B starts visible.
+    assert naqsha.visible_status_sections(state["settings"]) == [
+        "C", "D", "A", "B",
+    ]
+    layout = _dropdown_by_label(dialog, "Status layout")
+    assert layout.value == "row"
+    layout.value = "column"
+    layout.on_select(SimpleNamespace(control=layout))
+    assert state["settings"]["status_layout"] == "column"
+
+    checkbox = _checkbox_by_label(
+        page.dialogs[-1], "Show current land section"
+    )
+    assert checkbox.value is True
+    checkbox.value = False
+    checkbox.on_change(SimpleNamespace(control=checkbox))
+    assert state["settings"]["show_current_land"] is False
+    assert naqsha.visible_status_sections(state["settings"]) == [
+        "C", "D", "A",
+    ]
+    assert "B" not in _all_texts(page.dialogs[-1])
+
+
+def test_jeem_status_arrange_dialog_saves_order_positions_and_free_layout(
+    monkeypatch,
+):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+    _button(dialog, "Arrange status sections…").on_click(object())
+    arrange = page.dialogs[-1]
+    assert "Arrange status sections" in _all_texts(arrange)
+    assert state["settings"]["show_current_land"] is True
+
+    layout = _dropdown_by_label(arrange, "Status layout")
+    layout.value = "free"
+    current = _checkbox_by_label(arrange, "Show current land section")
+    current.value = False
+
+    x_fields = _find_all(
+        arrange,
+        lambda item: isinstance(item, ft.TextField)
+        and getattr(item, "label", None) == "X",
+    )
+    y_fields = _find_all(
+        arrange,
+        lambda item: isinstance(item, ft.TextField)
+        and getattr(item, "label", None) == "Y",
+    )
+    # The first row is section C in the default C, D, A, B order.
+    x_fields[0].value = "3"
+    y_fields[0].value = "2"
+
+    _icon_button_by_tooltip(arrange, "Move down", 0).on_click(object())
+    _button(arrange, "Save arrangement").on_click(object())
+
+    assert state["settings"]["status_layout"] == "free"
+    assert state["settings"]["status_order"] == ["D", "C", "A", "B"]
+    assert state["settings"]["status_positions"]["C"] == [3, 2]
+    assert state["settings"]["show_current_land"] is False
+    parent = page.dialogs[-1]
+    assert any(isinstance(item, ft.Stack) for item in _walk(parent))

@@ -31,7 +31,6 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
@@ -48,6 +47,7 @@ from services.naqsha_layout_service import (
     print_naqsha_pdf,
     shape_pdf_text,
 )
+from services import naqsha_pdf_service
 from services import naqsha_service
 
 JEEM_EXPORT_DISCLAIMER = (
@@ -173,6 +173,83 @@ def jeem_previous_tables(
         for row in previous.get("land") or []
     ]
     return (owner_headers, owner_rows), (land_headers, land_rows)
+
+
+_STATUS_SECTION_GROUPS = {
+    "A": ("current_status", "Current status"),
+    "B": ("current_status", "Current status"),
+    "C": ("previous_status", "Previous status"),
+    "D": ("previous_status", "Previous status"),
+}
+
+
+def status_section_caption(
+    document: dict[str, Any], code: str,
+) -> str:
+    """Return the printed caption for one status section."""
+    headings = document.get("headings") or {}
+    settings = document.get("settings") or {}
+    group_key, fallback = _STATUS_SECTION_GROUPS.get(
+        code, ("current_status", "Current status"),
+    )
+    group = _heading(headings, group_key, fallback)
+    label = naqsha_service.status_section_label(
+        code, _text(settings.get("heading_language")).strip() or "english",
+    )
+    return f"{code} · {group} · {label}"
+
+
+def jeem_status_blocks(
+    document: dict[str, Any],
+) -> dict[str, tuple[list[str], list[list[str]]]]:
+    """Return the read-only A/B/C/D summary tables for Jeem exports."""
+    headings = document.get("headings") or {}
+    current_owner_headers = [
+        _heading(headings, "wanda_no", "Wanda no."),
+        _heading(headings, "owner_name", "Owner name"),
+        _heading(headings, "share", "Share"),
+        _heading(headings, "ownership_area", "Ownership area"),
+    ]
+    current_land_headers = [
+        _heading(headings, "wanda_no", "Wanda no."),
+        _heading(headings, "square_no", "Square no."),
+        _heading(headings, "killa_no", "Killa no."),
+        _heading(headings, "part_label", "Part"),
+        _heading(headings, "land_area", "Land area"),
+    ]
+    current_owner_rows: list[list[str]] = []
+    current_land_rows: list[list[str]] = []
+    for wanda in document.get("wandas") or []:
+        wanda_no = _text(wanda.get("wanda_no"))
+        for owner in wanda.get("owners") or []:
+            current_owner_rows.append([
+                wanda_no,
+                _text(owner.get("owner_name")),
+                _text(owner.get("share_text")),
+                _area(document, owner.get("ownership_marla")),
+            ])
+        for part in wanda.get("land_parts") or []:
+            current_land_rows.append([
+                wanda_no,
+                _text(part.get("square_no")),
+                _text(part.get("killa_no")),
+                _text(part.get("part_label") or part.get("killa_display")),
+                _area(document, part.get("area_marla")),
+            ])
+    previous_owner, previous_land = jeem_previous_tables(document)
+    return {
+        "A": (current_owner_headers, current_owner_rows),
+        "B": (current_land_headers, current_land_rows),
+        "C": previous_owner,
+        "D": previous_land,
+    }
+
+
+def jeem_visible_status_sections(document: dict[str, Any]) -> list[str]:
+    """Return enabled status sections in the saved arrangement order."""
+    settings = document.get("settings") or {}
+    visible = naqsha_service.visible_status_sections(settings)
+    return visible or ["A"]
 
 
 def _summary_text(document: dict[str, Any]) -> str:
@@ -338,10 +415,17 @@ def _pdf_block(
     return table
 
 
+def jeem_pdf_page_size(document: dict[str, Any]) -> tuple[float, float]:
+    """Return the PDF media box saved with this Jeem document."""
+    return naqsha_pdf_service.resolve_pdf_page_size(
+        (document or {}).get("settings"),
+    )
+
+
 def build_jeem_pdf(document: dict[str, Any]) -> bytes:
     """Render one frozen Jeem document as a print-ready PDF."""
     output = BytesIO()
-    page_size = landscape(A4)
+    page_size = jeem_pdf_page_size(document)
     pdf = SimpleDocTemplate(
         output,
         pagesize=page_size,
@@ -442,67 +526,72 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
 
     headings = document.get("headings") or {}
     table_width = page_size[0] - 20 * mm
-    if _show_previous(document):
-        story.append(Paragraph(
-            escape(shape_pdf_text(_heading(
-                headings, "previous_status", "Previous status",
-            ))),
-            wanda_style,
-        ))
-        owner_table, land_table = jeem_previous_tables(document)
-        for headers_block, rows_block in (owner_table, land_table):
-            if rows_block:
+    blocks = jeem_status_blocks(document)
+    for code in jeem_visible_status_sections(document):
+        caption = status_section_caption(document, code)
+        if code == "A":
+            story.append(Paragraph(
+                escape(shape_pdf_text(caption)), wanda_style,
+            ))
+            wandas = document.get("wandas") or []
+            if not wandas:
+                story.append(Paragraph(
+                    "No Jeem Wandas are available.", body,
+                ))
+            for wanda in wandas:
+                wanda_no = _text(wanda.get("wanda_no")).strip()
+                name = _text(wanda.get("name")).strip()
+                label = f"{_heading(headings, 'wanda_no', 'Wanda')} {wanda_no}"
+                if name:
+                    label += f" — {name}"
+                story.append(Paragraph(
+                    escape(shape_pdf_text(label)), wanda_style,
+                ))
+
+                owner_headers, owner_rows, owner_total = jeem_owner_table(
+                    document, wanda,
+                )
                 story.append(_pdf_block(
-                    headers_block, rows_block, None,
+                    owner_headers, owner_rows, owner_total,
                     width=table_width, font_name=font_name,
                     header_style=header_style, cell_style=cell_style,
                 ))
                 story.append(Spacer(1, 1.5 * mm))
-        story.append(Paragraph(
-            escape(shape_pdf_text(_heading(
-                headings, "current_status", "Current status",
-            ))),
-            wanda_style,
-        ))
-    wandas = document.get("wandas") or []
-    if not wandas:
-        story.append(Paragraph("No Jeem Wandas are available.", body))
-    for wanda in wandas:
-        wanda_no = _text(wanda.get("wanda_no")).strip()
-        name = _text(wanda.get("name")).strip()
-        label = f"{_heading(headings, 'wanda_no', 'Wanda')} {wanda_no}"
-        if name:
-            label += f" — {name}"
-        story.append(Paragraph(escape(shape_pdf_text(label)), wanda_style))
 
-        owner_headers, owner_rows, owner_total = jeem_owner_table(
-            document, wanda,
-        )
+                land_headers, land_rows, land_total = jeem_land_table(
+                    document, wanda,
+                )
+                story.append(_pdf_block(
+                    land_headers, land_rows, land_total,
+                    width=table_width, font_name=font_name,
+                    header_style=header_style, cell_style=cell_style,
+                ))
+                difference = (
+                    _area(document, wanda.get("difference_marla")) or "0"
+                )
+                status = _status_text(wanda.get("status")) or "—"
+                story.append(Paragraph(
+                    escape(shape_pdf_text(
+                        f"{_heading(headings, 'difference', 'Difference')}: "
+                        f"{difference} · "
+                        f"{_heading(headings, 'checkage', 'Checkage')}: "
+                        f"{status}"
+                    )),
+                    body,
+                ))
+            continue
+        headers_block, rows_block = blocks.get(code, ([], []))
+        if not rows_block:
+            continue
+        story.append(Paragraph(
+            escape(shape_pdf_text(caption)), wanda_style,
+        ))
         story.append(_pdf_block(
-            owner_headers, owner_rows, owner_total,
+            headers_block, rows_block, None,
             width=table_width, font_name=font_name,
             header_style=header_style, cell_style=cell_style,
         ))
         story.append(Spacer(1, 1.5 * mm))
-
-        land_headers, land_rows, land_total = jeem_land_table(
-            document, wanda,
-        )
-        story.append(_pdf_block(
-            land_headers, land_rows, land_total,
-            width=table_width, font_name=font_name,
-            header_style=header_style, cell_style=cell_style,
-        ))
-        difference = _area(document, wanda.get("difference_marla")) or "0"
-        status = _status_text(wanda.get("status")) or "—"
-        story.append(Paragraph(
-            escape(shape_pdf_text(
-                f"{_heading(headings, 'difference', 'Difference')}: "
-                f"{difference} · {_heading(headings, 'checkage', 'Checkage')}: "
-                f"{status}"
-            )),
-            body,
-        ))
 
     story.append(Spacer(1, 2 * mm))
     story.append(Paragraph(
@@ -769,6 +858,29 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
 
     for column in range(1, columns + 1):
         sheet.column_dimensions[get_column_letter(column)].width = (
+            28 if column == 1 else 18
+        )
+
+    status_sheet = _worksheet_title(workbook, "Status sections")
+    status_sheet["A1"] = "Status sections"
+    status_sheet["A1"].font = _TITLE_FONT
+    status_row = 3
+    blocks = jeem_status_blocks(document)
+    for code in jeem_visible_status_sections(document):
+        headers_block, rows_block = blocks.get(code, ([], []))
+        if not rows_block:
+            continue
+        caption_cell = status_sheet.cell(
+            row=status_row, column=1,
+            value=status_section_caption(document, code),
+        )
+        caption_cell.font = _LABEL_FONT
+        status_row += 1
+        status_row = _write_block(
+            status_sheet, status_row, headers_block, rows_block,
+        )
+    for column in range(1, 6):
+        status_sheet.column_dimensions[get_column_letter(column)].width = (
             28 if column == 1 else 18
         )
 

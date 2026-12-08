@@ -52,6 +52,20 @@ def _find(root, predicate):
     return next((control for control in _walk(root) if predicate(control)), None)
 
 
+def _find_all(root, predicate):
+    return [control for control in _walk(root) if predicate(control)]
+
+
+def _icon_button_by_tooltip(root, tooltip, index=0):
+    controls = _find_all(
+        root,
+        lambda item: isinstance(item, ft.IconButton)
+        and getattr(item, "tooltip", None) == tooltip,
+    )
+    assert len(controls) > index, f"Icon button '{tooltip}' was not found"
+    return controls[index]
+
+
 def _label(control):
     label = getattr(control, "text", None)
     if label is None:
@@ -277,13 +291,17 @@ def _build_page(monkeypatch, record, state):
         saved = {}
         for owner_id, entry in entries.items():
             text = str(entry.get("possession_text") or "").strip()
+            hidden = entry.get("possession_marla")
             saved[int(owner_id)] = {
                 "id": int(owner_id),
                 "record_id": record_id,
                 "owner_row_id": int(owner_id),
                 "possession_text": text,
+                # Mirror the real service: a hidden exact value wins over the
+                # rounded text box (for example ``1-5-118`` for 25.4338).
                 "possession_marla": (
-                    naqsha.parse_area_marla(text) if text else None
+                    hidden if hidden is not None
+                    else (naqsha.parse_area_marla(text) if text else None)
                 ),
                 "custom_values": dict(
                     entry.get("custom_values") or {}
@@ -573,14 +591,136 @@ def test_bay_same_as_ownership_checkbox_fills_exact_area(monkeypatch):
     checkbox.on_change(SimpleNamespace(control=checkbox))
 
     field = _field_by_key(page.dialogs[-1], "bay_possession_1")
-    # A fractional ownership area uses the exact marla form so the copied
-    # possession is not rounded through K-M-F.
-    assert field.value == "25.4338m"
+    # A fractional ownership area still shows the K-M-F box; the exact marla
+    # value is carried separately so the copied possession is not rounded.
+    assert field.value == "1-5-118"
     assert field.read_only is True
 
     asyncio.run(
         _button(page.dialogs[-1], "Save possession").on_click(object())
     )
-    assert state["save_calls"][0][1]["possession_text"] == "25.4338m"
+    assert state["save_calls"][0][1]["possession_text"] == "1-5-118"
+    assert state["save_calls"][0][1]["possession_marla"] == Decimal("25.4338")
     assert state["possessions"][1]["possession_marla"] == Decimal("25.4338")
     assert "Barabar" in _all_texts(page.dialogs[-1])
+
+
+def test_bay_pdf_page_setup_dialog_saves_orientation_and_custom_size(
+    monkeypatch,
+):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "PDF page setup…").on_click(object())
+    setup = page.dialogs[-1]
+
+    orientation = _dropdown_by_label(setup, "PDF orientation")
+    page_size = _dropdown_by_label(setup, "PDF page size")
+    width = _field_by_label(setup, "Custom width (mm)")
+    height = _field_by_label(setup, "Custom height (mm)")
+    assert orientation.value == "landscape"
+    assert page_size.value == "A4"
+    assert width.disabled is True
+    assert height.disabled is True
+
+    page_size.value = "custom"
+    page_size.on_select(SimpleNamespace(control=page_size))
+    assert width.disabled is False
+    assert height.disabled is False
+
+    orientation.value = "portrait"
+    width.value = "20"
+    height.value = "300"
+    _button(setup, "Save page setup").on_click(object())
+    assert state["settings"]["pdf_orientation"] == "landscape"
+    assert any(
+        "must both be between" in text for text in _all_texts(setup)
+    )
+
+    width.value = "300"
+    height.value = "200"
+    _button(setup, "Save page setup").on_click(object())
+    assert state["settings"]["pdf_orientation"] == "portrait"
+    assert state["settings"]["pdf_page_size"] == "custom"
+    assert state["settings"]["pdf_custom_width_mm"] == "300"
+    assert state["settings"]["pdf_custom_height_mm"] == "200"
+
+
+def test_bay_status_layout_and_current_land_toggle(monkeypatch):
+    state = _state()
+    state["settings"] = bay.normalize_bay_settings({
+        "heading_language": "english",
+        "show_previous_status": True,
+    })
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    # Bay has no separate current-land entry, so section B starts hidden.
+    assert naqsha.visible_status_sections(state["settings"]) == [
+        "C", "D", "A",
+    ]
+    layout = _dropdown_by_label(dialog, "Status layout")
+    assert layout.value == "row"
+    layout.value = "grid"
+    layout.on_select(SimpleNamespace(control=layout))
+    assert state["settings"]["status_layout"] == "grid"
+
+    checkbox = _checkbox_by_label(
+        page.dialogs[-1], "Show current land section"
+    )
+    assert checkbox.value is False
+    checkbox.value = True
+    checkbox.on_change(SimpleNamespace(control=checkbox))
+    assert state["settings"]["show_current_land"] is True
+    assert naqsha.visible_status_sections(state["settings"]) == [
+        "C", "D", "A", "B",
+    ]
+    assert "B" in _all_texts(page.dialogs[-1])
+
+
+def test_bay_status_arrange_dialog_saves_order_positions_and_free_layout(
+    monkeypatch,
+):
+    state = _state()
+    state["settings"] = bay.normalize_bay_settings({
+        "heading_language": "english",
+        "show_previous_status": True,
+    })
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    _button(
+        page.dialogs[-1], "Arrange status sections…"
+    ).on_click(object())
+    arrange = page.dialogs[-1]
+    assert "Arrange status sections" in _all_texts(arrange)
+    assert state["settings"]["show_current_land"] is False
+
+    layout = _dropdown_by_label(arrange, "Status layout")
+    layout.value = "free"
+    current = _checkbox_by_label(arrange, "Show current land section")
+    current.value = True
+
+    x_fields = _find_all(
+        arrange,
+        lambda item: isinstance(item, ft.TextField)
+        and getattr(item, "label", None) == "X",
+    )
+    y_fields = _find_all(
+        arrange,
+        lambda item: isinstance(item, ft.TextField)
+        and getattr(item, "label", None) == "Y",
+    )
+    # The first row is section C in the default C, D, A, B order.
+    x_fields[0].value = "2"
+    y_fields[0].value = "1"
+
+    _icon_button_by_tooltip(arrange, "Move down", 0).on_click(object())
+    _button(arrange, "Save arrangement").on_click(object())
+
+    assert state["settings"]["status_layout"] == "free"
+    assert state["settings"]["status_order"] == ["D", "C", "A", "B"]
+    assert state["settings"]["status_positions"]["C"] == [2, 1]
+    assert state["settings"]["show_current_land"] is True
+    parent = page.dialogs[-1]
+    assert any(isinstance(item, ft.Stack) for item in _walk(parent))

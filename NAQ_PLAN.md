@@ -1,10 +1,10 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
 **Last updated:** 2026-12-08
-**Current authorized stage:** v0.2.67 previous/current status, editable status
-headings, optional previous status, Wanda ownership/share units, and area
-correction are implemented on top of Stage 9E (Jeem land-area improvements) at
-v0.2.66. Stage 9D (remaining-area/live-totals) is at v0.2.65, Stage 9C (Jeem
+**Current authorized stage:** v0.2.70 configurable PDF page orientation and size
+is implemented on top of v0.2.69, completing the four new Naqsha upgrades from
+`improvements.txt`. Stage 9E (Jeem land-area improvements) is at v0.2.66,
+Stage 9D (remaining-area/live-totals) is at v0.2.65, Stage 9C (Jeem
 screen/outputs) is at v0.2.64, Stage 9B (Bay screen/outputs) is at v0.2.63, and
 Stage 9A (schema/services) is at v0.2.62. Permanent Urdu heading integration and
 full manual GUI regression remain deferred.
@@ -14,6 +14,85 @@ explicitly approves it and supplies the required field/rule definitions.
 This file is a reminder of what has already been decided and what remains. The
 current work request is the eight issues written by the developer in
 `improvements.txt`; that file must be preserved exactly as written.
+
+## v0.2.70 — Configurable PDF page orientation and size
+
+Implemented the fourth and final of the new Naqsha upgrades:
+
+- Added a shared `services/naqsha_pdf_service.py` that owns the accepted
+  orientation names, the standard page-size list, normalization, and
+  point-size resolution. Both Bay and Jeem use it.
+- Added a **PDF page setup…** button to the Bay and Jeem settings rows. The
+  dialog chooses portrait/landscape, a standard size (A0–A6, B0–B6, C0–C6,
+  Letter, Legal, Tabloid, Ledger, Government Letter/Legal, Junior Legal, Half
+  Letter, 11×17), or a custom width and height in millimetres.
+- Custom dimensions are validated between 50 and 2000 mm. Invalid values keep
+  the previous saved dimensions and show a clear inline message rather than
+  saving partial data.
+- Defaults preserve the old output exactly: landscape A4 (custom fallback
+  `210 × 297` mm). Orientation decides which side is the width, including for
+  custom sizes.
+- The chosen setup is saved per form in the existing `app_settings` JSON. It
+  applies to PDF output only; the on-screen tables and Excel workbooks keep
+  their current layout.
+- No database schema change or migration was needed. No saved data was
+  rewritten and no official rate or legal rule was added.
+
+- Tests: `93 passed` for the targeted PDF/page/service output files;
+  `212 passed` for the full `test_naqsha*.py` set; `775 passed, 4 pre-existing
+  warnings` for the full suite. The MediaBox is parsed from generated Bay/Jeem
+  PDFs to prove the configured size is used.
+
+## v0.2.69 — Arrangeable A/B/C/D status sections
+
+Implemented the third of the four new Naqsha upgrades:
+
+- Bay and Jeem now split the previous/current summaries into four read-only
+  sections: **A** current owners, **B** current land, **C** previous owners, and
+  **D** previous land. The editable working table/Wanda plan stays in its own
+  panel, so arranging the summaries never rewrites saved Alif/Bay/Jeem data.
+- Added a **Status layout** selector with row, column, 2×2 grid, and free
+  placement. Free placement uses a `ft.Stack` grid; sections can be dragged
+  onto another section to swap their saved X/Y grid cells.
+- Added **Arrange status sections…** with up/down ordering, X/Y position fields,
+  and the previous-status/current-land visibility toggles. The order and
+  positions are saved per form in `app_settings` alongside the existing
+  headings.
+- Default order is `C, D, A, B` to keep the previous-before-current reading
+  order. Bay has no separate current-land entry, so section B reuses the saved
+  land rows and starts hidden; Jeem section B is the current Wanda land plan and
+  starts visible.
+- PDF renders the visible sections in the saved order. Bay section A is the
+  existing main table; Jeem section A is the main Wanda plan. Excel adds an
+  ordered **Status sections** sheet while keeping the existing **Previous
+  status** sheet.
+- No schema change was needed. Existing rows, snapshots, and user data were not
+  rewritten, and no official rate or legal rule was added.
+
+## v0.2.68 — Readable corrected shares and K-M-F ownership display
+
+Implemented the first two of the four new Naqsha upgrades:
+
+- Corrected shares now display a compact, readable ratio in the chosen unit
+  (for example `25.433824/43` marla, `6918/11696 sq ft`, `1-5-118/2-3-0` in
+  K-M-F) instead of the huge exact reduced fraction. The exact reduced numerator
+  and denominator are still stored in `share_numerator`/`share_denominator`.
+- Legacy rows that already stored an unreadable exact fraction are re-rendered
+  compactly from the saved `share_calculation` snapshot. Stored share text and
+  historical snapshots are not rewritten.
+- Already-short saved shares (for example `1/2`) are kept unchanged for their
+  saved unit and for K-M-F.
+- K-M-F ownership boxes always show K-M-F (for example `1-5-118`) instead of
+  `25.4338m`. The exact marla value is carried separately in the editor and is
+  only re-parsed when the user edits the text, so totals and saved data keep
+  full precision.
+- The same hidden exact value is carried through Bay possession entry, Jeem
+  ownership and land-part entry, auto-generated Wandas, area-unit correction,
+  and save handlers.
+- Land-part boxes keep their stored text (K-M-F by default, or the unit chosen
+  with **Correct area units**); only ownership/possession boxes follow the
+  selected K-M-F display rule.
+- No schema change was needed and no data was rewritten.
 
 ## v0.2.67 — Status blocks, editable headings, and Wanda units
 

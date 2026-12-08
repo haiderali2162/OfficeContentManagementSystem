@@ -34,6 +34,7 @@ from core.models import (
     NaqshaBaySnapshot,
     utc_now,
 )
+from services import naqsha_pdf_service
 from services import naqsha_service
 from services.naqsha_formula_service import (
     NaqshaFormulaError,
@@ -91,6 +92,18 @@ DEFAULT_BAY_SETTINGS = {
     # Printed/exported work uses the standard K-M-F notation unless the
     # developer explicitly selects another export unit.
     "export_area_format": "kmf",
+    # v0.2.70: PDF orientation and paper size (standard or custom mm).
+    **naqsha_pdf_service.DEFAULT_PDF_PAGE_SETUP,
+    # v0.2.69: arrangeable A/B/C/D status sections. The current-land section
+    # (B) is optional for Bay and hidden by default because Bay has no separate
+    # current land entry; when enabled it shows the saved land rows read-only.
+    "status_layout": "row",
+    "status_order": list(naqsha_service.DEFAULT_STATUS_ORDER),
+    "status_positions": {
+        code: list(position)
+        for code, position in naqsha_service.DEFAULT_STATUS_POSITIONS.items()
+    },
+    "show_current_land": False,
     "headings": BAY_HEADING_DEFAULTS,
 }
 HEADING_LANGUAGES = ("urdu", "english", "both")
@@ -190,6 +203,11 @@ def normalize_bay_settings(raw: Any = None) -> dict[str, Any]:
     ).strip().lower()
     if export_area_format not in BAY_EXPORT_AREA_FORMATS:
         export_area_format = defaults["export_area_format"]
+    status_layout = naqsha_service.normalize_status_layout(
+        source, show_current_land_default=bool(
+            defaults["show_current_land"]
+        ),
+    )
     return {
         "show_negative_sign": _as_bool(
             source.get("show_negative_sign"),
@@ -202,6 +220,8 @@ def normalize_bay_settings(raw: Any = None) -> dict[str, Any]:
         "heading_language": language,
         "area_format": area_format,
         "export_area_format": export_area_format,
+        **naqsha_pdf_service.normalize_pdf_page_setup(source),
+        **status_layout,
         "headings": _normalize_headings(source.get("headings")),
     }
 
@@ -540,7 +560,17 @@ def save_bay_possessions(
                 f"Owner row {owner_row_id} does not belong to this khewat."
             )
         text = str(entry.get("possession_text") or "").strip()
-        area = _parse_area_entry(text, "Possession area")
+        area = None
+        raw_hidden = entry.get("possession_marla")
+        if raw_hidden is not None and raw_hidden != "":
+            try:
+                area = _to_decimal(raw_hidden)
+            except NaqshaBayError:
+                area = None
+            if area is not None and area < 0:
+                raise NaqshaBayError("Possession area cannot be negative.")
+        if area is None:
+            area = _parse_area_entry(text, "Possession area")
         custom_values = _encode_custom_values(entry.get("custom_values"))
         prepared[owner_row_id] = {
             "possession_text": text,
@@ -559,7 +589,11 @@ def save_bay_possessions(
         }
         for owner_row_id, values in prepared.items():
             row = existing.get(owner_row_id)
-            if not values["possession_text"] and values["custom_values_json"] == "{}":
+            if (
+                not values["possession_text"]
+                and values["possession_marla"] is None
+                and values["custom_values_json"] == "{}"
+            ):
                 if row is not None:
                     session.delete(row)
                 continue

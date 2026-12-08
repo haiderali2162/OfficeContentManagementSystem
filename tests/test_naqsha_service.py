@@ -248,12 +248,12 @@ def test_area_normalization_and_share_examples():
     # Owner 1 kanal (20 marla) of a 4 kanal (80 marla) khewat -> 20/80.
     share, num, den = naqsha_service.corrected_share_text(20, 80)
     assert (share, num, den) == ("20/80", 20, 80)
-    # Sarsahi fallback for fractional marlas (20.5 marla = 184.5 sarsahi,
-    # not whole, so the exact reduced fraction is shown).
+    # Fractional marlas keep the exact fraction for storage but display the
+    # compact ratio in the selected unit (20.5 / 80 marla).
     share, num, den = naqsha_service.corrected_share_text(
         __import__("decimal").Decimal("20.5"), 80,
     )
-    assert (share, num, den) == ("41/160", 41, 160)
+    assert (share, num, den) == ("20.5/80", 41, 160)
     # Zero total yields no share.
     assert naqsha_service.corrected_share_text(20, 0) == ("", None, None)
 

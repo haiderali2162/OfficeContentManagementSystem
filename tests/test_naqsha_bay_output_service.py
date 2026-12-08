@@ -1,5 +1,6 @@
 """Naqsha Bay PDF/Excel output tests (NAQ-9B)."""
 
+import re
 from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
@@ -14,6 +15,7 @@ from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord
 from services import (
     naqsha_bay_service as bay,
     naqsha_bay_output_service as output,
+    naqsha_pdf_service as pdf,
     naqsha_service,
     settings_service,
 )
@@ -179,11 +181,53 @@ def test_bay_kmf_area_format_in_table(naqsha_database):
     assert total_row[headers.index("Difference")] == "0-0-0"
 
 
+def _pdf_mediabox(payload):
+    match = re.search(
+        rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]", payload,
+    )
+    assert match, "PDF is missing a MediaBox"
+    return float(match.group(1)), float(match.group(2))
+
+
 def test_bay_pdf_is_generated(naqsha_database):
     document = _document(naqsha_database)
     payload = output.build_bay_pdf(document)
     assert payload.startswith(b"%PDF")
     assert len(payload) > 1000
+
+
+def test_bay_pdf_uses_configured_custom_page_size(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "pdf_orientation": "landscape",
+            "pdf_page_size": "custom",
+            "pdf_custom_width_mm": "300",
+            "pdf_custom_height_mm": "200",
+        },
+        custom_columns=False,
+    )
+    expected = pdf.resolve_pdf_page_size(document["settings"])
+    width, height = _pdf_mediabox(output.build_bay_pdf(document))
+    assert width == pytest.approx(expected[0], abs=0.01)
+    assert height == pytest.approx(expected[1], abs=0.01)
+    assert width > height
+
+
+def test_bay_pdf_uses_configured_standard_portrait_size(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "pdf_orientation": "portrait",
+            "pdf_page_size": "LEGAL",
+        },
+        custom_columns=False,
+    )
+    expected = pdf.resolve_pdf_page_size(document["settings"])
+    width, height = _pdf_mediabox(output.build_bay_pdf(document))
+    assert width == pytest.approx(expected[0], abs=0.01)
+    assert height == pytest.approx(expected[1], abs=0.01)
+    assert height > width
 
 
 def test_bay_excel_contains_rows_and_warnings(naqsha_database):
@@ -193,7 +237,7 @@ def test_bay_excel_contains_rows_and_warnings(naqsha_database):
     workbook = load_workbook(BytesIO(payload))
 
     assert workbook.sheetnames == [
-        "Bay", "Previous status", "Warnings", "Notes",
+        "Bay", "Status sections", "Previous status", "Warnings", "Notes",
     ]
     sheet = workbook["Bay"]
     values = [
@@ -214,6 +258,16 @@ def test_bay_excel_contains_rows_and_warnings(naqsha_database):
         if cell.value is not None
     ]
     assert "Ali: possession is below ownership." in warning_values
+    status_values = [
+        cell.value
+        for row in workbook["Status sections"].iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert any(
+        isinstance(value, str) and value.startswith("A ·")
+        for value in status_values
+    )
 
 
 def test_bay_difference_column_is_optional(naqsha_database):
@@ -263,13 +317,43 @@ def test_bay_previous_status_can_be_hidden_from_exports(naqsha_database):
     )
     payload = output.build_bay_excel(document)
     workbook = load_workbook(BytesIO(payload))
-    assert workbook.sheetnames == ["Bay", "Notes"]
+    assert workbook.sheetnames == ["Bay", "Status sections", "Notes"]
     assert "Previous status" not in workbook.sheetnames
 
     # The PDF still generates without the previous-status section.
     pdf = output.build_bay_pdf(document)
     assert pdf.startswith(b"%PDF")
     assert len(pdf) > 1000
+
+
+def test_bay_status_sections_follow_saved_order(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": True,
+            "show_current_land": True,
+            "status_order": ["D", "C", "B", "A"],
+        },
+        custom_columns=False,
+    )
+    assert output.bay_visible_status_sections(document) == [
+        "D", "C", "B", "A",
+    ]
+
+    payload = output.build_bay_excel(document)
+    workbook = load_workbook(BytesIO(payload))
+    captions = [
+        cell.value
+        for row in workbook["Status sections"].iter_rows()
+        for cell in row
+        if (
+            isinstance(cell.value, str)
+            and " · " in cell.value
+            and cell.value[:1] in {"A", "B", "C", "D"}
+        )
+    ]
+    assert [value[0] for value in captions] == ["D", "C", "B", "A"]
 
 
 def test_print_bay_pdf_forwards_to_shared_printer(monkeypatch):

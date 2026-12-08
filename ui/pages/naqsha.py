@@ -156,6 +156,9 @@ from services.naqsha_service import (
     ROUNDING_COLUMNS,
     ROUNDING_METHOD_LABELS,
     ROUNDING_SCOPE_LABELS,
+    STATUS_LAYOUTS,
+    STATUS_SECTION_CODES,
+    DEFAULT_STATUS_POSITIONS,
     NaqshaError,
     add_custom_field,
     apply_naqsha_corrections,
@@ -183,6 +186,9 @@ from services.naqsha_service import (
     list_naqsha_records,
     mapping_to_column_fields,
     normalize_rounding_options,
+    normalize_status_layout,
+    normalize_status_order,
+    normalize_status_positions,
     number_preview_issues,
     parse_area_marla,
     parse_pasted_table,
@@ -192,6 +198,15 @@ from services.naqsha_service import (
     suggest_column_mapping,
     suggest_sheet_index,
     summarize_naqsha_record,
+    status_section_label,
+    visible_status_sections,
+)
+from services.naqsha_pdf_service import (
+    PDF_PAGE_SIZE_CUSTOM,
+    PDF_PAGE_SIZE_LABELS,
+    PDF_PAGE_SIZE_NAMES,
+    normalize_custom_mm,
+    normalize_pdf_page_setup,
 )
 from services.dc_rate_service import is_signal_race_error
 from services.settings_service import get_default_file_location
@@ -239,6 +254,524 @@ def _collapsible_card(
         border_radius=10,
         visible=visible,
     )
+
+
+# ---------------------------------------------------------------------------
+# v0.2.69: arrangeable A/B/C/D status sections
+# ---------------------------------------------------------------------------
+#
+# A = current owners, B = current land, C = previous owners, D = previous land.
+# The page keeps its editable table/Wanda plan separate from these read-only
+# sections so arranging the summaries never changes saved Alif/Bay/Jeem data.
+_STATUS_SECTION_GROUP_KEYS = {
+    "A": "current_status",
+    "B": "current_status",
+    "C": "previous_status",
+    "D": "previous_status",
+}
+_STATUS_SECTION_GROUP_FALLBACKS = {
+    "current_status": "Current status",
+    "previous_status": "Previous status",
+}
+
+
+def _status_section_shell(
+    code: str,
+    group_heading: str,
+    label: str,
+    body: ft.Control,
+    *,
+    page_rtl: bool = False,
+) -> ft.Container:
+    """Wrap one read-only status section with its A/B/C/D heading."""
+    return ft.Container(
+        ft.Column([
+            ft.Row([
+                ft.Container(
+                    ft.Text(
+                        code, size=11, weight=ft.FontWeight.BOLD,
+                        color="#FFFFFF",
+                    ),
+                    bgcolor="#1F4E78",
+                    border_radius=4,
+                    padding=ft.Padding(7, 2, 7, 2),
+                ),
+                ft.Text(
+                    group_heading, size=12, weight=ft.FontWeight.BOLD,
+                    color="#1F4E78",
+                ),
+                ft.Text(label, size=11, color="#475569"),
+            ], spacing=6, wrap=True, rtl=page_rtl,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            body,
+        ], spacing=4),
+        padding=10,
+        border=ft.Border.all(1, "#CBD5E1"),
+        border_radius=8,
+        bgcolor="#FFFFFF",
+    )
+
+
+def _free_status_sections(
+    *,
+    settings: dict[str, Any],
+    sections: dict[str, ft.Control],
+    visible: list[str],
+    page_rtl: bool,
+    on_change,
+    section_width: int,
+) -> ft.Control:
+    """Free-placement grid with drag-and-drop position swapping."""
+    positions = normalize_status_positions(settings.get("status_positions"))
+    cell_width = section_width + 20
+    cell_height = 460
+
+    def swap_positions(source_code: Any, target_code: str) -> None:
+        if not source_code or source_code == target_code:
+            return
+        if source_code not in visible or target_code not in visible:
+            return
+        updated = {
+            code: list(value) for code, value in positions.items()
+        }
+        updated[source_code], updated[target_code] = (
+            list(positions[target_code]), list(positions[source_code])
+        )
+        on_change(status_positions=updated)
+
+    def accept_handler(target_code: str):
+        def accept(event) -> None:
+            source_code = getattr(
+                getattr(event, "src", None), "data", None,
+            )
+            swap_positions(source_code, target_code)
+        return accept
+
+    max_x = max(positions[code][0] for code in visible)
+    max_y = max(positions[code][1] for code in visible)
+    stack_controls: list[ft.Control] = []
+    for code in visible:
+        x, y = positions[code]
+        draggable = ft.Draggable(
+            content=sections[code],
+            group="naqsha_status_sections",
+            data=code,
+            content_feedback=ft.Container(
+                ft.Text(
+                    f"Move section {code}", size=11, color="#FFFFFF",
+                ),
+                bgcolor="#1F4E78", padding=8, border_radius=6,
+            ),
+        )
+        target = ft.DragTarget(
+            content=draggable,
+            group="naqsha_status_sections",
+            on_accept=accept_handler(code),
+        )
+        stack_controls.append(ft.Container(
+            target,
+            left=x * cell_width,
+            top=y * cell_height,
+            width=section_width,
+        ))
+    return ft.Column([
+        ft.Text(
+            "Free placement is a screen arrangement only. Drag a section "
+            "onto another to swap their grid positions. PDF and Excel follow "
+            "the saved order.",
+            size=10, color="#64748B",
+        ),
+        ft.Container(
+            ft.Stack(
+                stack_controls,
+                width=(max_x + 1) * cell_width,
+                height=(max_y + 1) * cell_height,
+            ),
+            height=(max_y + 1) * cell_height,
+            alignment=ft.Alignment.TOP_LEFT,
+        ),
+    ], spacing=4)
+
+
+def _status_sections_area(
+    *,
+    settings: dict[str, Any],
+    sections: dict[str, ft.Control],
+    page_rtl: bool,
+    on_change,
+    on_open_arrange,
+    section_width: int = 420,
+) -> ft.Control:
+    """Render the saved A/B/C/D layout plus its layout controls."""
+    layout = normalize_status_layout(settings)["status_layout"]
+    visible = [
+        code for code in visible_status_sections(settings)
+        if code in sections
+    ]
+
+    def change_layout(event) -> None:
+        on_change(status_layout=str(event.control.value or "row"))
+
+    def toggle_current_land(event) -> None:
+        on_change(show_current_land=bool(event.control.value))
+
+    toolbar = ft.Row([
+        ft.Dropdown(
+            label="Status layout",
+            value=layout,
+            width=180,
+            options=[
+                ft.dropdown.Option("row", "Row"),
+                ft.dropdown.Option("column", "Column"),
+                ft.dropdown.Option("grid", "2 x 2 grid"),
+                ft.dropdown.Option("free", "Free placement"),
+            ],
+            on_select=change_layout,
+        ),
+        ft.Checkbox(
+            label="Show current land section",
+            value=bool(settings.get("show_current_land", True)),
+            on_change=toggle_current_land,
+        ),
+        ft.OutlinedButton(
+            "Arrange status sections…", on_click=on_open_arrange,
+        ),
+    ], wrap=True, spacing=8,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+    if not visible:
+        body: ft.Control = ft.Text(
+            "No status sections are visible. Enable previous status or the "
+            "current land section to show them.",
+            size=11, color="#64748B",
+        )
+    elif layout == "column":
+        body = ft.Column(
+            [sections[code] for code in visible], spacing=12,
+        )
+    elif layout == "grid":
+        grid_rows: list[ft.Control] = []
+        for index in range(0, len(visible), 2):
+            pair = visible[index:index + 2]
+            grid_rows.append(ft.Row(
+                [
+                    ft.Container(sections[code], expand=True)
+                    for code in pair
+                ],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            ))
+        body = ft.Column(grid_rows, spacing=12)
+    elif layout == "free":
+        body = _free_status_sections(
+            settings=settings,
+            sections=sections,
+            visible=visible,
+            page_rtl=page_rtl,
+            on_change=on_change,
+            section_width=section_width,
+        )
+    else:
+        body = ft.Row(
+            [sections[code] for code in visible],
+            spacing=12,
+            wrap=True,
+            rtl=page_rtl,
+            vertical_alignment=ft.CrossAxisAlignment.START,
+        )
+    return ft.Column([toolbar, body], spacing=8)
+
+
+def _open_status_arrange_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    page_rtl: bool = False,
+) -> None:
+    """Open the order/layout editor for the four status sections."""
+    settings = get_settings() or {}
+    normalized = normalize_status_layout(settings)
+    order_state = {
+        "value": normalize_status_order(settings.get("status_order")),
+    }
+    positions_state = {
+        code: list(value)
+        for code, value in normalize_status_positions(
+            settings.get("status_positions")
+        ).items()
+    }
+    language = str(settings.get("heading_language") or "english")
+
+    layout_dropdown = ft.Dropdown(
+        label="Status layout",
+        width=200,
+        value=normalized["status_layout"],
+        options=[
+            ft.dropdown.Option("row", "Row"),
+            ft.dropdown.Option("column", "Column"),
+            ft.dropdown.Option("grid", "2 x 2 grid"),
+            ft.dropdown.Option("free", "Free placement"),
+        ],
+    )
+    previous_checkbox = ft.Checkbox(
+        label="Show previous status",
+        value=bool(settings.get("show_previous_status", True)),
+    )
+    current_land_checkbox = ft.Checkbox(
+        label="Show current land section",
+        value=bool(settings.get("show_current_land", True)),
+    )
+    order_column = ft.Column(spacing=6)
+    position_fields: dict[str, tuple[ft.TextField, ft.TextField]] = {}
+    rows_by_code: dict[str, ft.Control] = {}
+
+    def move(code: str, delta: int) -> None:
+        order = order_state["value"]
+        try:
+            index = order.index(code)
+        except ValueError:
+            return
+        new_index = index + delta
+        if not (0 <= new_index < len(order)):
+            return
+        order[index], order[new_index] = order[new_index], order[index]
+        order_column.controls = [rows_by_code[item] for item in order]
+        page.update()
+
+    def move_handler(code: str, delta: int):
+        return lambda _: move(code, delta)
+
+    for code in STATUS_SECTION_CODES:
+        x_field = ft.TextField(
+            label="X", width=68, text_size=11,
+            value=str(positions_state[code][0]),
+        )
+        y_field = ft.TextField(
+            label="Y", width=68, text_size=11,
+            value=str(positions_state[code][1]),
+        )
+        position_fields[code] = (x_field, y_field)
+        group_key = _STATUS_SECTION_GROUP_KEYS[code]
+        group_heading = _STATUS_SECTION_GROUP_FALLBACKS[group_key]
+        description = (
+            f"{group_heading} · {status_section_label(code, language)}"
+        )
+        rows_by_code[code] = ft.Container(
+            ft.Row([
+                ft.Container(
+                    ft.Text(
+                        code, size=11, weight=ft.FontWeight.BOLD,
+                        color="#FFFFFF",
+                    ),
+                    bgcolor="#1F4E78",
+                    border_radius=4,
+                    padding=ft.Padding(7, 2, 7, 2),
+                ),
+                ft.Text(description, size=11, expand=True),
+                ft.IconButton(
+                    icon=ft.Icons.ARROW_UPWARD, tooltip="Move up",
+                    on_click=move_handler(code, -1),
+                ),
+                ft.IconButton(
+                    icon=ft.Icons.ARROW_DOWNWARD, tooltip="Move down",
+                    on_click=move_handler(code, 1),
+                ),
+                x_field,
+                y_field,
+            ], spacing=6, rtl=page_rtl,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=6,
+            border=ft.Border.all(1, "#E2E8F0"),
+            border_radius=6,
+        )
+    order_column.controls = [
+        rows_by_code[code] for code in order_state["value"]
+    ]
+
+    def save_arrangement(_=None) -> None:
+        raw_positions = {
+            code: [x_field.value, y_field.value]
+            for code, (x_field, y_field) in position_fields.items()
+        }
+        saved = on_save(
+            status_layout=str(layout_dropdown.value or "row"),
+            status_order=list(order_state["value"]),
+            status_positions=normalize_status_positions(raw_positions),
+            show_previous_status=bool(previous_checkbox.value),
+            show_current_land=bool(current_land_checkbox.value),
+        )
+        if saved:
+            page.pop_dialog()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text("Arrange status sections"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text(
+                    "A/B are the current owners and land; C/D are the "
+                    "previous owners and land. Use the arrows to change the "
+                    "order. X/Y set the grid column and row used when the "
+                    "layout is Free placement.",
+                    size=11, color="#64748B",
+                ),
+                layout_dropdown,
+                ft.Row(
+                    [previous_checkbox, current_land_checkbox],
+                    wrap=True, spacing=12,
+                ),
+                order_column,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO),
+            width=560,
+        ),
+        actions=[
+            ft.TextButton(
+                "Cancel", on_click=lambda _: page.pop_dialog(),
+            ),
+            ft.FilledButton(
+                "Save arrangement", on_click=save_arrangement,
+            ),
+        ],
+    ))
+
+
+def _open_pdf_page_setup_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    form_label: str,
+    page_rtl: bool = False,
+) -> None:
+    """Open the PDF orientation/page-size editor for one Naqsha form."""
+    settings = get_settings() or {}
+    setup = normalize_pdf_page_setup(settings)
+
+    orientation = ft.Dropdown(
+        label="PDF orientation",
+        width=200,
+        value=setup["pdf_orientation"],
+        options=[
+            ft.dropdown.Option("portrait", "Portrait"),
+            ft.dropdown.Option("landscape", "Landscape"),
+        ],
+    )
+    page_size = ft.Dropdown(
+        label="PDF page size",
+        width=260,
+        value=setup["pdf_page_size"],
+        options=[
+            ft.dropdown.Option(
+                name, PDF_PAGE_SIZE_LABELS.get(name, name),
+            )
+            for name in PDF_PAGE_SIZE_NAMES
+        ] + [
+            ft.dropdown.Option(
+                PDF_PAGE_SIZE_CUSTOM, "Custom size (mm)",
+            ),
+        ],
+    )
+    width_field = ft.TextField(
+        label="Custom width (mm)", width=170, text_size=12,
+        value=setup["pdf_custom_width_mm"],
+    )
+    height_field = ft.TextField(
+        label="Custom height (mm)", width=170, text_size=12,
+        value=setup["pdf_custom_height_mm"],
+    )
+    custom_hint = ft.Text(
+        "", size=11, color="#64748B",
+    )
+    setup_status = ft.Text(
+        "", size=11, color="#B91C1C", selectable=True,
+    )
+
+    def is_custom() -> bool:
+        return (
+            str(page_size.value or "").strip().lower()
+            == PDF_PAGE_SIZE_CUSTOM
+        )
+
+    def refresh_custom(_=None) -> None:
+        custom = is_custom()
+        width_field.disabled = not custom
+        height_field.disabled = not custom
+        custom_hint.value = (
+            "Enter a width and height between 50 and 2000 mm. "
+            "Orientation still decides which side is the width."
+            if custom else
+            "Choose Custom size to enter your own width and height."
+        )
+        page.update()
+
+    width_field.disabled = not is_custom()
+    height_field.disabled = not is_custom()
+    custom_hint.value = (
+        "Enter a width and height between 50 and 2000 mm. "
+        "Orientation still decides which side is the width."
+        if is_custom() else
+        "Choose Custom size to enter your own width and height."
+    )
+    page_size.on_select = refresh_custom
+
+    def save_setup(_=None) -> None:
+        custom = is_custom()
+        width_text = setup["pdf_custom_width_mm"]
+        height_text = setup["pdf_custom_height_mm"]
+        if custom:
+            normalized_width = normalize_custom_mm(width_field.value)
+            normalized_height = normalize_custom_mm(height_field.value)
+            if normalized_width is None or normalized_height is None:
+                setup_status.value = (
+                    "Custom width and height must both be between "
+                    "50 and 2000 mm."
+                )
+                page.update()
+                return
+            width_text = normalized_width
+            height_text = normalized_height
+        saved = on_save(
+            pdf_orientation=str(orientation.value or "landscape"),
+            pdf_page_size=str(page_size.value or "A4"),
+            pdf_custom_width_mm=width_text,
+            pdf_custom_height_mm=height_text,
+        )
+        if saved:
+            page.pop_dialog()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"PDF page setup — {form_label}"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text(
+                    "This applies to PDF output only. The on-screen tables "
+                    "and Excel workbooks keep their current layout.",
+                    size=11, color="#64748B",
+                ),
+                ft.Row(
+                    [orientation, page_size], wrap=True, spacing=12,
+                    rtl=page_rtl,
+                ),
+                ft.Row(
+                    [width_field, height_field], wrap=True, spacing=12,
+                    rtl=page_rtl,
+                ),
+                custom_hint,
+                setup_status,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO),
+            width=560,
+        ),
+        actions=[
+            ft.TextButton(
+                "Cancel", on_click=lambda _: page.pop_dialog(),
+            ),
+            ft.FilledButton(
+                "Save page setup", on_click=save_setup,
+            ),
+        ],
+    ))
 
 
 def _data_table(
@@ -3105,17 +3638,33 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             """The selected on-screen entry unit for Bay areas."""
             return str(settings_state["value"].get("area_format") or "kmf")
 
+        def _exact_area(value: Any) -> Decimal | None:
+            """Read a hidden exact marla value without the area parser."""
+            if value is None or value == "":
+                return None
+            try:
+                return Decimal(str(value))
+            except Exception:
+                return None
+
         def _drafts_from_saved() -> None:
             drafts.clear()
             for owner in record.get("owner_rows") or []:
                 saved = possessions_state["value"].get(owner["id"]) or {}
                 same_as_ownership = possession_equals_ownership(saved, owner)
-                drafts[owner["id"]] = {
-                    "possession_text": (
-                        area_entry_text(owner.get("area_marla"), _unit())
-                        if same_as_ownership
+                if same_as_ownership:
+                    exact = _exact_area(owner.get("area_marla"))
+                    text = area_entry_text(exact, _unit())
+                else:
+                    exact = _exact_area(saved.get("possession_marla"))
+                    text = (
+                        area_entry_text(exact, _unit())
+                        if exact is not None
                         else str(saved.get("possession_text") or "")
-                    ),
+                    )
+                drafts[owner["id"]] = {
+                    "possession_text": text,
+                    "possession_marla": exact,
                     "same_as_ownership": same_as_ownership,
                     "custom_values": {
                         str(key): str(value)
@@ -3133,17 +3682,18 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             for owner in record.get("owner_rows") or []:
                 draft = drafts.get(owner["id"]) or {}
                 if draft.get("same_as_ownership"):
-                    text = area_entry_text(owner.get("area_marla"), _unit())
+                    area = _exact_area(owner.get("area_marla"))
+                    text = area_entry_text(area, _unit())
                 else:
                     text = str(draft.get("possession_text") or "").strip()
-                area = None
-                if text:
-                    try:
-                        area = parse_area_marla(text)
-                    except NaqshaError as exc:
-                        errors.append(
-                            f"{owner.get('owner_name') or 'Owner'}: {exc}"
-                        )
+                    area = _exact_area(draft.get("possession_marla"))
+                    if area is None and text:
+                        try:
+                            area = parse_area_marla(text)
+                        except NaqshaError as exc:
+                            errors.append(
+                                f"{owner.get('owner_name') or 'Owner'}: {exc}"
+                            )
                 entries[owner["id"]] = {
                     "possession_text": text,
                     "possession_marla": area,
@@ -3154,7 +3704,15 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             return entries, errors
 
         def _set_possession(owner_row_id: int, value: str) -> None:
-            drafts.setdefault(owner_row_id, {})["possession_text"] = value
+            draft = drafts.setdefault(owner_row_id, {})
+            draft["possession_text"] = value
+            text = str(value or "").strip()
+            draft["possession_marla"] = None
+            if text:
+                try:
+                    draft["possession_marla"] = parse_area_marla(text)
+                except NaqshaError:
+                    pass
 
         def _toggle_same_possession(
             owner_row_id: int, checked: bool,
@@ -3163,9 +3721,9 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             draft["same_as_ownership"] = checked
             if checked:
                 owner = owner_by_id.get(owner_row_id) or {}
-                draft["possession_text"] = area_entry_text(
-                    owner.get("area_marla"), _unit()
-                )
+                exact = _exact_area(owner.get("area_marla"))
+                draft["possession_marla"] = exact
+                draft["possession_text"] = area_entry_text(exact, _unit())
             render_ui()
             page.update()
 
@@ -3221,8 +3779,18 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             draft = drafts.get(owner_id) or {}
             same_as_ownership = bool(draft.get("same_as_ownership"))
             ownership_available = owner.get("area_marla") is not None
+            exact = (
+                _exact_area(owner.get("area_marla"))
+                if same_as_ownership
+                else _exact_area(draft.get("possession_marla"))
+            )
+            display_value = (
+                area_entry_text(exact, _unit())
+                if exact is not None
+                else draft.get("possession_text") or ""
+            )
             field = ft.TextField(
-                value=draft.get("possession_text") or "",
+                value=display_value,
                 hint_text="e.g. 2-0-0",
                 text_size=11,
                 dense=True,
@@ -3306,10 +3874,67 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     border_radius=3))
             return ft.Column(controls, spacing=1)
 
-        def _previous_panel() -> ft.Container:
-            """The saved Alif rows, shown as the read-only previous status."""
+        def _editor_panel(rows_controls: list[ft.Control]) -> ft.Container:
+            """The editable Bay working table (kept outside the A/B/C/D area)."""
             settings = settings_state["value"]
-            owner_rows = [
+            return ft.Container(
+                ft.Column([
+                    ft.Text(
+                        heading_for("current_status", settings),
+                        size=12, weight=ft.FontWeight.BOLD,
+                        color="#1F4E78",
+                    ),
+                    ft.Text(
+                        "Editable Bay working table", size=10,
+                        color="#64748B",
+                    ),
+                    ft.Column(rows_controls, spacing=1),
+                ], spacing=4),
+                padding=10,
+                border=ft.Border.all(1, "#CBD5E1"),
+                border_radius=8,
+            )
+
+        def _status_sections(
+            result: dict[str, Any],
+        ) -> ft.Control:
+            """Build the read-only A/B/C/D summary sections."""
+            settings = settings_state["value"]
+            language = settings.get("heading_language") or "english"
+            current_heading = heading_for("current_status", settings)
+            previous_heading = heading_for("previous_status", settings)
+
+            current_owner_rows = [
+                [
+                    row.get("owner_name"),
+                    row.get("share_text"),
+                    row.get("ownership_text"),
+                    row.get("possession_text"),
+                ]
+                for row in result.get("rows") or []
+            ]
+            totals = result.get("totals") or {}
+            current_owner_body = ft.Column([
+                _mini_table(
+                    heading_for("owner_name", settings),
+                    [
+                        heading_for("owner_name", settings),
+                        heading_for("share", settings),
+                        heading_for("ownership_area", settings),
+                        heading_for("possession_area", settings),
+                    ],
+                    current_owner_rows, [150, 60, 95, 95],
+                ),
+                ft.Text(
+                    f"{heading_for('total_ownership', settings)}: "
+                    f"{totals.get('ownership_total_text') or '—'} · "
+                    f"{heading_for('total_possession', settings)}: "
+                    f"{totals.get('possession_total_text') or '—'}",
+                    size=10, color="#475569", selectable=True,
+                ),
+            ], spacing=6)
+
+            previous_owner_rows = [
                 [
                     owner.get("owner_name"),
                     owner.get("share_text_corrected")
@@ -3343,22 +3968,26 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ),
                 Decimal("0"),
             )
-            return ft.Container(
-                ft.Column([
-                    ft.Text(
-                        heading_for("previous_status", settings),
-                        size=12, weight=ft.FontWeight.BOLD,
-                        color="#1F4E78",
-                    ),
-                    _mini_table(
+            previous_owner_body = ft.Column([
+                _mini_table(
+                    heading_for("owner_name", settings),
+                    [
                         heading_for("owner_name", settings),
-                        [
-                            heading_for("owner_name", settings),
-                            heading_for("share", settings),
-                            heading_for("ownership_area", settings),
-                        ],
-                        owner_rows, [160, 70, 100],
-                    ),
+                        heading_for("share", settings),
+                        heading_for("ownership_area", settings),
+                    ],
+                    previous_owner_rows, [160, 70, 100],
+                ),
+                ft.Text(
+                    f"{heading_for('total_ownership', settings)}: "
+                    f"{area_entry_text(owner_total, _unit()) or '—'}",
+                    size=10, color="#475569", selectable=True,
+                ),
+            ], spacing=6)
+            def _land_body() -> ft.Column:
+                # Build a fresh control per section: a Flet control can only
+                # belong to one parent, and B/D both show the saved land rows.
+                return ft.Column([
                     _mini_table(
                         heading_for("land_area", settings),
                         [
@@ -3370,46 +3999,45 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         land_rows, [55, 55, 90, 100],
                     ),
                     ft.Text(
-                        f"{heading_for('total_ownership', settings)}: "
-                        f"{area_entry_text(owner_total, _unit()) or '—'} · "
                         f"{heading_for('total_possession', settings)}: "
                         f"{area_entry_text(land_total, _unit()) or '—'}",
                         size=10, color="#475569", selectable=True,
                     ),
-                ], spacing=6),
-                width=420,
-                padding=10,
-                border=ft.Border.all(1, "#CBD5E1"),
-                border_radius=8,
-                bgcolor="#F8FAFC",
-            )
+                ], spacing=6)
 
-        def _current_panel(rows_controls: list[ft.Control]) -> ft.Container:
-            settings = settings_state["value"]
-            return ft.Container(
-                ft.Column([
-                    ft.Text(
-                        heading_for("current_status", settings),
-                        size=12, weight=ft.FontWeight.BOLD,
-                        color="#1F4E78",
-                    ),
-                    ft.Column(rows_controls, spacing=1),
-                ], spacing=4),
-                padding=10,
-                border=ft.Border.all(1, "#CBD5E1"),
-                border_radius=8,
-            )
-
-        def _status_panels(rows_controls: list[ft.Control]) -> ft.Row:
-            settings = settings_state["value"]
-            panels: list[ft.Control] = []
-            if bool(settings.get("show_previous_status")):
-                panels.append(_previous_panel())
-            panels.append(_current_panel(rows_controls))
-            return ft.Row(
-                panels, spacing=12, scroll=ft.ScrollMode.AUTO,
-                rtl=page_rtl,
-                vertical_alignment=ft.CrossAxisAlignment.START,
+            sections = {
+                "A": _status_section_shell(
+                    "A", current_heading,
+                    status_section_label("A", language),
+                    current_owner_body, page_rtl=page_rtl,
+                ),
+                "B": _status_section_shell(
+                    "B", current_heading,
+                    status_section_label("B", language),
+                    _land_body(), page_rtl=page_rtl,
+                ),
+                "C": _status_section_shell(
+                    "C", previous_heading,
+                    status_section_label("C", language),
+                    previous_owner_body, page_rtl=page_rtl,
+                ),
+                "D": _status_section_shell(
+                    "D", previous_heading,
+                    status_section_label("D", language),
+                    _land_body(), page_rtl=page_rtl,
+                ),
+            }
+            return _status_sections_area(
+                settings=settings,
+                sections=sections,
+                page_rtl=page_rtl,
+                on_change=_persist_settings,
+                on_open_arrange=lambda _=None: _open_status_arrange_dialog(
+                    page,
+                    get_settings=lambda: settings_state["value"],
+                    on_save=_persist_settings,
+                    page_rtl=page_rtl,
+                ),
             )
 
         def render_ui() -> None:
@@ -3669,6 +4297,16 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     on_click=open_status_headings_dialog,
                 ),
                 ft.OutlinedButton(
+                    "PDF page setup…",
+                    on_click=lambda _=None: _open_pdf_page_setup_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Bay",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
                     "Manage Bay columns…",
                     on_click=lambda _: open_columns_dialog(),
                 ),
@@ -3721,7 +4359,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 settings_row,
                 action_row,
                 summary,
-                _status_panels(rows_controls),
+                _editor_panel(rows_controls),
+                _status_sections(result),
                 *warning_controls,
                 snapshot_text,
             ]
@@ -3775,19 +4414,20 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             for owner in record.get("owner_rows") or []:
                 draft = drafts.setdefault(owner["id"], {})
                 if draft.get("same_as_ownership"):
-                    value = owner.get("area_marla")
+                    value = _exact_area(owner.get("area_marla"))
                 else:
                     text = str(draft.get("possession_text") or "").strip()
-                    if not text:
-                        continue
-                    try:
-                        value = parse_area_marla(text)
-                    except NaqshaError:
-                        skipped += 1
-                        continue
+                    value = _exact_area(draft.get("possession_marla"))
+                    if value is None and text:
+                        try:
+                            value = parse_area_marla(text)
+                        except NaqshaError:
+                            skipped += 1
+                            continue
                 if value is None:
                     continue
                 draft["possession_text"] = area_entry_text(value, unit)
+                draft["possession_marla"] = value
                 corrected += 1
             render_ui()
             dialog_status.value = (
@@ -3872,24 +4512,13 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             page.update()
 
         async def save_possessions(_=None) -> None:
-            entries = {
-                owner_id: {
-                    "possession_text": (
-                        area_entry_text(
-                            (owner_by_id.get(owner_id) or {}).get(
-                                "area_marla"
-                            ),
-                            _unit(),
-                        )
-                        if draft.get("same_as_ownership")
-                        else draft.get("possession_text") or ""
-                    ),
-                    "custom_values": dict(
-                        draft.get("custom_values") or {}
-                    ),
-                }
-                for owner_id, draft in drafts.items()
-            }
+            entries, errors = _draft_possessions()
+            if errors:
+                dialog_status.value = (
+                    "Could not save Bay possession: " + "; ".join(errors)
+                )
+                page.update()
+                return
             try:
                 saved = await asyncio.to_thread(
                     save_bay_possessions, record["id"], entries,
@@ -4382,11 +5011,15 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             return {
                 "owner_row_id": None,
                 "ownership_text": "",
+                "ownership_marla": None,
                 "allow_exceed_ownership": False,
             }
 
         def _empty_part() -> dict[str, Any]:
-            return {"land_row_id": None, "part_label": "", "area_text": ""}
+            return {
+                "land_row_id": None, "part_label": "", "area_text": "",
+                "area_marla": None,
+            }
 
         def _default_draft() -> dict[str, Any]:
             return {
@@ -4415,6 +5048,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                                 "ownership_text": str(
                                     owner.get("ownership_text") or ""
                                 ),
+                                "ownership_marla": owner.get("ownership_marla"),
                                 "allow_exceed_ownership": bool(
                                     owner.get("allow_exceed_ownership")
                                 ),
@@ -4428,6 +5062,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                                     part.get("part_label") or ""
                                 ),
                                 "area_text": str(part.get("area_text") or ""),
+                                "area_marla": part.get("area_marla"),
                             }
                             for part in wanda.get("land_parts") or []
                         ],
@@ -4449,6 +5084,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     owners.append({
                         "owner_row_id": owner_id,
                         "ownership_text": text,
+                        "ownership_marla": owner.get("ownership_marla"),
                         "allow_exceed_ownership": bool(
                             owner.get("allow_exceed_ownership")
                         ),
@@ -4464,6 +5100,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         "land_row_id": land_id,
                         "part_label": label,
                         "area_text": area,
+                        "area_marla": part.get("area_marla"),
                     })
                 wandas.append({
                     "wanda_no": str(wanda.get("wanda_no") or "").strip(),
@@ -4488,6 +5125,35 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             except NaqshaError:
                 return None
 
+        def _exact_area(value: Any) -> Decimal | None:
+            """Read a hidden exact marla value without the area parser."""
+            if value is None or value == "":
+                return None
+            try:
+                return Decimal(str(value))
+            except Exception:
+                return None
+
+        def _owner_area(owner: dict[str, Any]) -> Decimal | None:
+            hidden = _exact_area(owner.get("ownership_marla"))
+            return (
+                hidden if hidden is not None
+                else _draft_area(owner.get("ownership_text"))
+            )
+
+        def _part_area(part: dict[str, Any]) -> Decimal | None:
+            hidden = _exact_area(part.get("area_marla"))
+            return (
+                hidden if hidden is not None
+                else _draft_area(part.get("area_text"))
+            )
+
+        def _area_box_text(value: Decimal | None, text: str, unit: str) -> str:
+            """Show the selected unit in an editable box, keeping exact values."""
+            if value is None:
+                return str(text or "").strip()
+            return area_entry_text(value, unit)
+
         def _input_area_text(row: dict[str, Any], unit: str | None = None) -> str:
             """Return parseable area text for a newly selected saved row.
 
@@ -4511,12 +5177,12 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             for wanda in (draft_state["value"] or {}).get("wandas", []):
                 owner_total = Decimal("0")
                 for owner in wanda.get("owners") or []:
-                    value = _draft_area(owner.get("ownership_text"))
+                    value = _owner_area(owner)
                     if value is not None:
                         owner_total += value
                 land_total = Decimal("0")
                 for part in wanda.get("land_parts") or []:
-                    value = _draft_area(part.get("area_text"))
+                    value = _part_area(part)
                     if value is not None:
                         land_total += value
                 wanda_totals.append((owner_total, land_total))
@@ -4771,6 +5437,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         or "kmf"
                     ),
                 )
+                owner["ownership_marla"] = _exact_area(
+                    saved.get("area_marla")
+                )
+            else:
+                owner["ownership_marla"] = None
             calc_mode.discard(("owner", wanda_index, owner_index))
             calc_state.pop(("owner", wanda_index, owner_index), None)
             _mark_dirty()
@@ -4780,9 +5451,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         def _set_owner_text(
             wanda_index: int, owner_index: int, value: str,
         ) -> None:
-            draft_state["value"]["wandas"][wanda_index][
+            owner = draft_state["value"]["wandas"][wanda_index][
                 "owners"
-            ][owner_index]["ownership_text"] = value
+            ][owner_index]
+            owner["ownership_text"] = value
+            owner["ownership_marla"] = _draft_area(value)
             _mark_dirty()
             _refresh_live_totals()
             page.update()
@@ -4817,6 +5490,9 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         or "kmf"
                     ),
                 )
+                part["area_marla"] = _exact_area(saved.get("area_marla"))
+            else:
+                part["area_marla"] = None
             calc_mode.discard(("land", wanda_index, part_index))
             calc_state.pop(("land", wanda_index, part_index), None)
             _mark_dirty()
@@ -4826,9 +5502,12 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         def _set_part_text(
             wanda_index: int, part_index: int, field: str, value: str,
         ) -> None:
-            draft_state["value"]["wandas"][wanda_index][
+            part = draft_state["value"]["wandas"][wanda_index][
                 "land_parts"
-            ][part_index][field] = value
+            ][part_index]
+            part[field] = value
+            if field == "area_text":
+                part["area_marla"] = _draft_area(value)
             _mark_dirty()
             _refresh_live_totals()
             page.update()
@@ -4953,7 +5632,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             area = ft.TextField(
                 label=jeem_heading_for("ownership_area", settings),
                 width=150,
-                value=str(owner.get("ownership_text") or ""),
+                value=_area_box_text(
+                    _owner_area(owner),
+                    owner.get("ownership_text") or "",
+                    str(settings.get("wanda_ownership_unit") or "kmf"),
+                ),
                 hint_text="4-0-0, 1k10m, 10f, 1-10",
                 text_size=12,
                 dense=True,
@@ -4981,7 +5664,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             hint_color = "#64748B"
             if selected in owner_by_id:
                 remaining = remaining_now.get(selected)
-                entered = _draft_area(owner.get("ownership_text"))
+                entered = _owner_area(owner)
                 if remaining is not None and entered is not None:
                     if entered > remaining:
                         over_by = entered - remaining
@@ -5185,7 +5868,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             current_label = str(part.get("part_label") or "").strip()
             if selected in land_by_id:
                 remaining = remaining_now.get(selected)
-                entered = _draft_area(part.get("area_text"))
+                entered = _part_area(part)
                 available_for_part = None
                 if remaining is not None:
                     available_for_part = remaining - used_by_others.get(
@@ -5540,6 +6223,16 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     "Edit status headings…",
                     on_click=open_status_headings_dialog,
                 ),
+                ft.OutlinedButton(
+                    "PDF page setup…",
+                    on_click=lambda _=None: _open_pdf_page_setup_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Jeem",
+                        page_rtl=page_rtl,
+                    ),
+                ),
             ], wrap=True, spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
@@ -5614,64 +6307,10 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             except Exception:
                 return str(value)
 
-        def _previous_panel() -> ft.Container:
-            """The saved Alif rows, shown as the read-only previous status."""
-            settings = settings_state["value"]
-            owner_rows = [
-                [
-                    owner.get("owner_name"),
-                    owner.get("share_text_corrected")
-                    or owner.get("share_text"),
-                    _previous_area(owner.get("area_marla"), settings),
-                ]
-                for owner in record.get("owner_rows") or []
-            ]
-            land_rows = [
-                [
-                    row.get("square_no"),
-                    row.get("killa_no"),
-                    row.get("land_type"),
-                    _previous_area(row.get("area_marla"), settings),
-                ]
-                for row in record.get("land_rows") or []
-            ]
-            return ft.Container(
-                ft.Column([
-                    ft.Text(
-                        jeem_heading_for("previous_status", settings),
-                        size=12, weight=ft.FontWeight.BOLD,
-                        color="#1F4E78",
-                    ),
-                    _status_mini_table(
-                        jeem_heading_for("owner_name", settings),
-                        [
-                            jeem_heading_for("owner_name", settings),
-                            jeem_heading_for("share", settings),
-                            jeem_heading_for("ownership_area", settings),
-                        ],
-                        owner_rows, [160, 70, 100],
-                    ),
-                    _status_mini_table(
-                        jeem_heading_for("land_area", settings),
-                        [
-                            jeem_heading_for("square_no", settings),
-                            jeem_heading_for("killa_no", settings),
-                            jeem_heading_for("land_type", settings),
-                            jeem_heading_for("land_area", settings),
-                        ],
-                        land_rows, [55, 55, 90, 100],
-                    ),
-                ], spacing=6),
-                width=420,
-                padding=10,
-                border=ft.Border.all(1, "#CBD5E1"),
-                border_radius=8,
-                bgcolor="#F8FAFC",
-            )
-
-        def _current_plan_panel(
+        def _editor_panel(
             header_row: ft.Control, plan_column: ft.Column,
         ) -> ft.Container:
+            """The editable Wanda plan (kept outside the A/B/C/D area)."""
             settings = settings_state["value"]
             return ft.Container(
                 ft.Column([
@@ -5679,6 +6318,9 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         jeem_heading_for("current_status", settings),
                         size=12, weight=ft.FontWeight.BOLD,
                         color="#1F4E78",
+                    ),
+                    ft.Text(
+                        "Editable Wanda plan", size=10, color="#64748B",
                     ),
                     header_row,
                     plan_column,
@@ -5688,18 +6330,156 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 border_radius=8,
             )
 
-        def _status_panels(
-            header_row: ft.Control, plan_column: ft.Column,
-        ) -> ft.Row:
+        def _status_sections() -> ft.Control:
+            """Build the read-only A/B/C/D summary sections."""
             settings = settings_state["value"]
-            panels: list[ft.Control] = []
-            if bool(settings.get("show_previous_status")):
-                panels.append(_previous_panel())
-            panels.append(_current_plan_panel(header_row, plan_column))
-            return ft.Row(
-                panels, spacing=12, scroll=ft.ScrollMode.AUTO,
-                rtl=page_rtl,
-                vertical_alignment=ft.CrossAxisAlignment.START,
+            language = settings.get("heading_language") or "english"
+            current_heading = jeem_heading_for("current_status", settings)
+            previous_heading = jeem_heading_for("previous_status", settings)
+
+            current_owner_rows: list[list[Any]] = []
+            current_land_rows: list[list[Any]] = []
+            owner_total = Decimal("0")
+            land_total = Decimal("0")
+            for wanda in (draft_state["value"] or {}).get("wandas") or []:
+                wanda_no = str(wanda.get("wanda_no") or "")
+                for owner in wanda.get("owners") or []:
+                    saved = owner_by_id.get(owner.get("owner_row_id")) or {}
+                    area_value = _owner_area(owner)
+                    if area_value is not None:
+                        owner_total += area_value
+                    current_owner_rows.append([
+                        wanda_no,
+                        saved.get("owner_name")
+                        or saved.get("owner_name_raw") or "—",
+                        _previous_area(area_value, settings)
+                        or owner.get("ownership_text") or "",
+                    ])
+                for part in wanda.get("land_parts") or []:
+                    saved = land_by_id.get(part.get("land_row_id")) or {}
+                    area_value = _part_area(part)
+                    if area_value is not None:
+                        land_total += area_value
+                    current_land_rows.append([
+                        wanda_no,
+                        saved.get("square_no") or "",
+                        saved.get("killa_no") or "",
+                        part.get("part_label")
+                        or saved.get("killa_display") or "",
+                        _previous_area(area_value, settings)
+                        or part.get("area_text") or "",
+                    ])
+
+            current_owner_body = ft.Column([
+                _status_mini_table(
+                    jeem_heading_for("owner_name", settings),
+                    [
+                        jeem_heading_for("wanda_no", settings),
+                        jeem_heading_for("owner_name", settings),
+                        jeem_heading_for("ownership_area", settings),
+                    ],
+                    current_owner_rows, [55, 200, 105],
+                ),
+                ft.Text(
+                    f"{jeem_heading_for('grand_owner_total', settings)}: "
+                    f"{_previous_area(owner_total, settings) or '—'}",
+                    size=10, color="#475569", selectable=True,
+                ),
+            ], spacing=6)
+            current_land_body = ft.Column([
+                _status_mini_table(
+                    jeem_heading_for("land_area", settings),
+                    [
+                        jeem_heading_for("wanda_no", settings),
+                        jeem_heading_for("square_no", settings),
+                        jeem_heading_for("killa_no", settings),
+                        jeem_heading_for("part_label", settings),
+                        jeem_heading_for("land_area", settings),
+                    ],
+                    current_land_rows, [50, 50, 50, 75, 95],
+                ),
+                ft.Text(
+                    f"{jeem_heading_for('grand_land_total', settings)}: "
+                    f"{_previous_area(land_total, settings) or '—'}",
+                    size=10, color="#475569", selectable=True,
+                ),
+            ], spacing=6)
+
+            previous_owner_rows = [
+                [
+                    owner.get("owner_name"),
+                    owner.get("share_text_corrected")
+                    or owner.get("share_text"),
+                    _previous_area(owner.get("area_marla"), settings),
+                ]
+                for owner in record.get("owner_rows") or []
+            ]
+            previous_land_rows = [
+                [
+                    row.get("square_no"),
+                    row.get("killa_no"),
+                    row.get("land_type"),
+                    _previous_area(row.get("area_marla"), settings),
+                ]
+                for row in record.get("land_rows") or []
+            ]
+            previous_owner_body = ft.Column([
+                _status_mini_table(
+                    jeem_heading_for("owner_name", settings),
+                    [
+                        jeem_heading_for("owner_name", settings),
+                        jeem_heading_for("share", settings),
+                        jeem_heading_for("ownership_area", settings),
+                    ],
+                    previous_owner_rows, [160, 70, 100],
+                ),
+            ], spacing=6)
+            previous_land_body = ft.Column([
+                _status_mini_table(
+                    jeem_heading_for("land_area", settings),
+                    [
+                        jeem_heading_for("square_no", settings),
+                        jeem_heading_for("killa_no", settings),
+                        jeem_heading_for("land_type", settings),
+                        jeem_heading_for("land_area", settings),
+                    ],
+                    previous_land_rows, [55, 55, 90, 100],
+                ),
+            ], spacing=6)
+
+            sections = {
+                "A": _status_section_shell(
+                    "A", current_heading,
+                    status_section_label("A", language),
+                    current_owner_body, page_rtl=page_rtl,
+                ),
+                "B": _status_section_shell(
+                    "B", current_heading,
+                    status_section_label("B", language),
+                    current_land_body, page_rtl=page_rtl,
+                ),
+                "C": _status_section_shell(
+                    "C", previous_heading,
+                    status_section_label("C", language),
+                    previous_owner_body, page_rtl=page_rtl,
+                ),
+                "D": _status_section_shell(
+                    "D", previous_heading,
+                    status_section_label("D", language),
+                    previous_land_body, page_rtl=page_rtl,
+                ),
+            }
+            return _status_sections_area(
+                settings=settings,
+                sections=sections,
+                page_rtl=page_rtl,
+                on_change=_persist_settings,
+                on_open_arrange=lambda _=None: _open_status_arrange_dialog(
+                    page,
+                    get_settings=lambda: settings_state["value"],
+                    on_save=_persist_settings,
+                    page_rtl=page_rtl,
+                ),
             )
 
         def _render() -> None:
@@ -5747,7 +6527,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ),
                 _settings_row(),
                 note_field,
-                _status_panels(
+                _editor_panel(
                     ft.Row([
                         ft.Text(
                             "Wanda plan", size=13,
@@ -5768,6 +6548,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     plan_column,
                 ),
+                _status_sections(),
                 ft.Divider(),
                 ft.Text(
                     "Checks and totals", size=13,
@@ -5856,21 +6637,23 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     text = str(owner.get("ownership_text") or "").strip()
                     if not text:
                         continue
-                    value = _draft_area(text)
+                    value = _owner_area(owner)
                     if value is None:
                         skipped += 1
                         continue
                     owner["ownership_text"] = area_entry_text(value, unit)
+                    owner["ownership_marla"] = value
                     corrected += 1
                 for part in wanda.get("land_parts") or []:
                     text = str(part.get("area_text") or "").strip()
                     if not text:
                         continue
-                    value = _draft_area(text)
+                    value = _part_area(part)
                     if value is None:
                         skipped += 1
                         continue
                     part["area_text"] = area_entry_text(value, unit)
+                    part["area_marla"] = value
                     corrected += 1
             _mark_dirty()
             _render()

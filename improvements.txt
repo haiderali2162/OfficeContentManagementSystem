@@ -1,9 +1,7 @@
-there are a few things need to be updated in naqsha page:
-	1. in naqsha bay and jeem, we also have the previous status of the owners and land with the heading "previous status" and new or updated one is called "current status" or "new status".
-	2. allow user to enter and save these headings in the db.
-	3. these headings are always showed side by side for each naqsha except the alif. in our naqsha we often have direction rtl and old status is always written at the right side and new/updated status at the left side.
-	4. allow user to select whether he wants to show old status or not.
-	5. when i auto generated a wand got ownership something like this "6.80882352941176470588235294m". at the top allow user to always select the whole wanda unit type for ownership and for their share.
-	6. also show the share as it is not being shown in the wanda form.
-	7. also getting the following "All-wanda ownership: 25-1-0 · All-wanda land: 25-1-0 · Khewat total: 25-1-0 · Difference: 0-0-0 · does not equal khewat"  under the "checks and totals" below this "all jeem checks passed". i think it is happening due to point no 5.
-	8. also make a button to correct the are according to user selection. also take not that our custom format for entering and calculation is scoped to app level but in our print we have a standard which is k-m-f so unless user select explicitly, don't use our custom formats in exports or pdf.
+everything in this update of naqsha form looks goods but still need to update:
+	1. first of all look at this "1271691176470588235294117647/2150000000000000000000000000" for the area "1-5-118" of a wanda having total "2-3-0" which does not looks good. so six it.
+	2. at some places ownership area still shows like this "25.4338m" even though i selected "k-m-f" format for ownership, so fix it also.
+	3. we have two statuses, current and previous. think these like current status owners, current status land, previous status owners and previous status land. think of them as sections like A,B,C and D. Allow user to arrange these sections according to his need like if user wants A on the right then B on the left of A then D on the left of B or A then C on the left or bottom or whatever section can be placed at whatever place or location.
+	4. Also allow user to select layout for pdf like horizontal/vertical and the page size among all the standard ones and a custom one also.
+	
+	please don't mess with the any other page working code.

@@ -1,5 +1,6 @@
 """Naqsha Jeem PDF/Excel output tests (NAQ-9C)."""
 
+import re
 from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
@@ -14,6 +15,7 @@ from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord
 from services import (
     naqsha_jeem_output_service as output,
     naqsha_jeem_service as jeem,
+    naqsha_pdf_service as pdf,
     naqsha_service,
     settings_service,
 )
@@ -184,11 +186,51 @@ def test_jeem_tables_and_filenames_use_selected_headings(naqsha_database):
     ) == "jeem_Test_Mauza_12_20261206_100000.xlsx"
 
 
+def _pdf_mediabox(payload):
+    match = re.search(
+        rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]", payload,
+    )
+    assert match, "PDF is missing a MediaBox"
+    return float(match.group(1)), float(match.group(2))
+
+
 def test_jeem_pdf_is_generated(naqsha_database):
     document = _document(naqsha_database)
     payload = output.build_jeem_pdf(document)
     assert payload.startswith(b"%PDF")
     assert len(payload) > 1000
+
+
+def test_jeem_pdf_uses_configured_custom_page_size(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "pdf_orientation": "portrait",
+            "pdf_page_size": "custom",
+            "pdf_custom_width_mm": "200",
+            "pdf_custom_height_mm": "300",
+        },
+    )
+    expected = pdf.resolve_pdf_page_size(document["settings"])
+    width, height = _pdf_mediabox(output.build_jeem_pdf(document))
+    assert width == pytest.approx(expected[0], abs=0.01)
+    assert height == pytest.approx(expected[1], abs=0.01)
+    assert height > width
+
+
+def test_jeem_pdf_uses_configured_standard_landscape_size(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "pdf_orientation": "landscape",
+            "pdf_page_size": "LEGAL",
+        },
+    )
+    expected = pdf.resolve_pdf_page_size(document["settings"])
+    width, height = _pdf_mediabox(output.build_jeem_pdf(document))
+    assert width == pytest.approx(expected[0], abs=0.01)
+    assert height == pytest.approx(expected[1], abs=0.01)
+    assert width > height
 
 
 def test_jeem_excel_contains_wandas_and_issues(naqsha_database):
@@ -200,7 +242,7 @@ def test_jeem_excel_contains_wandas_and_issues(naqsha_database):
     workbook = load_workbook(BytesIO(payload))
 
     assert workbook.sheetnames == [
-        "Jeem", "Previous status", "Issues", "Notes",
+        "Jeem", "Status sections", "Previous status", "Issues", "Notes",
     ]
     sheet = workbook["Jeem"]
     values = [
@@ -234,7 +276,9 @@ def test_jeem_excel_omits_issue_sheet_when_clean(naqsha_database):
     document = _document(naqsha_database)
     payload = output.build_jeem_excel(document)
     workbook = load_workbook(BytesIO(payload))
-    assert workbook.sheetnames == ["Jeem", "Previous status", "Notes"]
+    assert workbook.sheetnames == [
+        "Jeem", "Status sections", "Previous status", "Notes",
+    ]
     assert document["checkage_ok"] is True
 
 
@@ -279,12 +323,41 @@ def test_jeem_previous_status_can_be_hidden_from_exports(naqsha_database):
     )
     payload = output.build_jeem_excel(document)
     workbook = load_workbook(BytesIO(payload))
-    assert workbook.sheetnames == ["Jeem", "Notes"]
+    assert workbook.sheetnames == ["Jeem", "Status sections", "Notes"]
     assert "Previous status" not in workbook.sheetnames
 
     pdf = output.build_jeem_pdf(document)
     assert pdf.startswith(b"%PDF")
     assert len(pdf) > 1000
+
+
+def test_jeem_status_sections_follow_saved_order(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": True,
+            "show_current_land": True,
+            "status_order": ["D", "C", "B", "A"],
+        },
+    )
+    assert output.jeem_visible_status_sections(document) == [
+        "D", "C", "B", "A",
+    ]
+
+    payload = output.build_jeem_excel(document)
+    workbook = load_workbook(BytesIO(payload))
+    captions = [
+        cell.value
+        for row in workbook["Status sections"].iter_rows()
+        for cell in row
+        if (
+            isinstance(cell.value, str)
+            and " · " in cell.value
+            and cell.value[:1] in {"A", "B", "C", "D"}
+        )
+    ]
+    assert [value[0] for value in captions] == ["D", "C", "B", "A"]
 
 
 def test_print_jeem_pdf_forwards_to_shared_printer(monkeypatch):

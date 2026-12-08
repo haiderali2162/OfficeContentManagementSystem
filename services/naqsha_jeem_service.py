@@ -24,7 +24,6 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from fractions import Fraction
 from typing import Any
 
 from sqlalchemy import select
@@ -44,6 +43,7 @@ from core.models import (
     NaqshaJeemWandaOwner,
     utc_now,
 )
+from services import naqsha_pdf_service
 from services import naqsha_service
 from services.settings_service import get_setting, set_setting
 
@@ -114,6 +114,17 @@ DEFAULT_JEEM_SETTINGS = {
     # Printed/exported work uses the standard K-M-F notation unless the
     # developer explicitly selects another export unit.
     "export_area_format": "kmf",
+    # v0.2.70: PDF orientation and paper size (standard or custom mm).
+    **naqsha_pdf_service.DEFAULT_PDF_PAGE_SETUP,
+    # v0.2.69: arrangeable A/B/C/D status sections. Jeem shows the current
+    # land summary (B) by default because the Wanda plan already tracks it.
+    "status_layout": "row",
+    "status_order": list(naqsha_service.DEFAULT_STATUS_ORDER),
+    "status_positions": {
+        code: list(position)
+        for code, position in naqsha_service.DEFAULT_STATUS_POSITIONS.items()
+    },
+    "show_current_land": True,
 }
 HEADING_LANGUAGES = ("urdu", "english", "both")
 JEEM_WANDA_UNITS = naqsha_service.AREA_DISPLAY_UNITS
@@ -192,6 +203,11 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
     ).strip().lower()
     if export_area_format not in JEEM_WANDA_UNITS:
         export_area_format = defaults["export_area_format"]
+    status_layout = naqsha_service.normalize_status_layout(
+        source, show_current_land_default=bool(
+            defaults["show_current_land"]
+        ),
+    )
     return {
         "allow_multi_wanda_owners": _as_bool(
             source.get("allow_multi_wanda_owners"),
@@ -211,6 +227,8 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
             bool(defaults["show_previous_status"]),
         ),
         "export_area_format": export_area_format,
+        **naqsha_pdf_service.normalize_pdf_page_setup(source),
+        **status_layout,
     }
 
 
@@ -284,11 +302,8 @@ def _sum_values(values: list[Decimal | None]) -> Decimal | None:
 
 
 def _ratio_text(numerator: Decimal | None, denominator: Decimal | None) -> str:
-    """Render ownership / wanda-land-total as an exact readable fraction."""
-    if numerator is None or denominator is None or denominator == 0:
-        return ""
-    ratio = Fraction(numerator) / Fraction(denominator)
-    return f"{ratio.numerator}/{ratio.denominator}"
+    """Render ownership / wanda-land-total as a compact readable fraction."""
+    return naqsha_service.format_share_ratio(numerator, denominator, "marla")
 
 
 def _parse_area(raw: Any, label: str) -> Decimal | None:
@@ -306,6 +321,29 @@ def _lenient_area(raw: Any) -> Decimal | None:
         return naqsha_service.parse_area_marla(raw)
     except naqsha_service.NaqshaError:
         return None
+
+
+def _provided_area(raw_value: Any, text: Any, label: str) -> Decimal:
+    """Prefer an exact marla value supplied by an editor box.
+
+    The Bay/Jeem entry boxes can show a rounded K-M-F label while carrying the
+    original exact marla value separately. That hidden value is authoritative
+    until the user edits the text, at which point the UI supplies the newly
+    parsed value instead. Invalid hidden values fall back to parsing the text.
+    """
+    if raw_value is not None and raw_value != "":
+        try:
+            value = _to_decimal(raw_value)
+        except NaqshaJeemError:
+            value = None
+        if value is not None:
+            if value < 0:
+                raise NaqshaJeemError(f"{label} cannot be negative.")
+            return value
+    parsed = _parse_area(text, label)
+    if parsed is not None and parsed < 0:
+        raise NaqshaJeemError(f"{label} cannot be negative.")
+    return parsed
 
 
 def format_jeem_area(
@@ -445,36 +483,17 @@ def format_owner_share(
     The corrected share and its numerator/denominator are stored with each
     Alif owner row. When that snapshot exists the ratio is re-rendered in the
     requested unit; otherwise the saved share text is returned unchanged.
-    K-M-F has no ratio notation, so the saved share text is kept for that
-    choice.
+    Already-short saved shares stay as they are, and K-M-F keeps the saved
+    ratio unless the old stored text is an unreadable exact fraction.
     """
     if not isinstance(owner_row, dict):
         return ""
-    saved_text = str(
-        owner_row.get("share_text_corrected")
-        or owner_row.get("share_text") or ""
-    ).strip()
     settings = settings or get_jeem_settings()
     unit = str(
         settings.get("wanda_share_unit")
         or DEFAULT_JEEM_SETTINGS["wanda_share_unit"]
     ).strip().lower()
-    if unit == "kmf":
-        return saved_text
-    calculation = owner_row.get("share_calculation") or {}
-    numerator_marla = _lenient_area(calculation.get("numerator_value_marla"))
-    denominator_marla = _lenient_area(calculation.get("denominator_value_marla"))
-    if numerator_marla is None or denominator_marla is None:
-        return saved_text
-    try:
-        result = naqsha_service.calculate_corrected_share(
-            owner_marla=numerator_marla,
-            land_total_marla=denominator_marla,
-            unit=unit,
-        )
-    except Exception:
-        return saved_text
-    return str(result.get("share_text_corrected") or saved_text)
+    return naqsha_service.format_share_snapshot(owner_row, unit)
 
 
 def _parent_of_part_label(label: str) -> str:
@@ -672,6 +691,7 @@ def build_auto_wanda(
         new_wanda["owners"].append({
             "owner_row_id": owner_id,
             "ownership_text": area_entry_text(remaining, ownership_unit),
+            "ownership_marla": remaining,
             "allow_exceed_ownership": False,
         })
     for land_id, row in lands.items():
@@ -687,6 +707,7 @@ def build_auto_wanda(
                 str(row.get("killa_no") or ""), labels[land_id],
             ),
             "area_text": area_entry_text(remaining),
+            "area_marla": remaining,
         })
     return new_wanda
 
@@ -762,12 +783,15 @@ def _normalize_plan_input(raw: Any) -> dict[str, Any]:
                     f"Wanda {wanda_no}: enter the ownership area for owner "
                     f"{owner_row_id}."
                 )
+            ownership_marla = _provided_area(
+                raw_owner.get("ownership_marla"),
+                ownership_text,
+                f"Wanda {wanda_no} ownership area",
+            )
             owners.append({
                 "owner_row_id": owner_row_id,
                 "ownership_text": ownership_text,
-                "ownership_marla": _parse_area(
-                    ownership_text, f"Wanda {wanda_no} ownership area"
-                ),
+                "ownership_marla": ownership_marla,
                 "allow_exceed_ownership": _as_bool(
                     raw_owner.get("allow_exceed_ownership"), False
                 ),
@@ -797,8 +821,10 @@ def _normalize_plan_input(raw: Any) -> dict[str, Any]:
                 "land_row_id": land_row_id,
                 "part_label": part_label,
                 "area_text": area_text,
-                "area_marla": _parse_area(
-                    area_text, f"Wanda {wanda_no} land area"
+                "area_marla": _provided_area(
+                    raw_part.get("area_marla"),
+                    area_text,
+                    f"Wanda {wanda_no} land area",
                 ),
             })
         wandas.append({

@@ -84,4 +84,4 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # plans, owner/land-part split checks, owner-limit and multi-Wanda settings,
 # frozen snapshot, and Jeem PDF/Excel/print output).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.67"
+APP_VERSION = "0.2.70"

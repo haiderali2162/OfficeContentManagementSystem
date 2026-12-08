@@ -24,7 +24,6 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
@@ -41,6 +40,7 @@ from services.naqsha_layout_service import (
     print_naqsha_pdf,
     shape_pdf_text,
 )
+from services import naqsha_pdf_service
 from services import naqsha_service
 
 BAY_EXPORT_DISCLAIMER = (
@@ -184,6 +184,66 @@ def bay_previous_tables(
     return (owner_headers, owner_rows), (land_headers, land_rows)
 
 
+_STATUS_SECTION_GROUPS = {
+    "A": ("current_status", "Current status"),
+    "B": ("current_status", "Current status"),
+    "C": ("previous_status", "Previous status"),
+    "D": ("previous_status", "Previous status"),
+}
+
+
+def status_section_caption(
+    document: dict[str, Any], code: str,
+) -> str:
+    """Return the printed caption for one status section."""
+    headings = document.get("headings") or {}
+    settings = document.get("settings") or {}
+    group_key, fallback = _STATUS_SECTION_GROUPS.get(
+        code, ("current_status", "Current status"),
+    )
+    group = _heading(headings, group_key, fallback)
+    label = naqsha_service.status_section_label(
+        code, _text(settings.get("heading_language")).strip() or "english",
+    )
+    return f"{code} · {group} · {label}"
+
+
+def bay_status_blocks(
+    document: dict[str, Any],
+) -> dict[str, tuple[list[str], list[list[str]]]]:
+    """Return the read-only A/B/C/D summary tables for Bay exports."""
+    headings = document.get("headings") or {}
+    previous_owner, previous_land = bay_previous_tables(document)
+    current_headers = [
+        _heading(headings, "owner_name", "Owner name"),
+        _heading(headings, "share", "Ownership share"),
+        _heading(headings, "ownership_area", "Ownership area"),
+        _heading(headings, "possession_area", "Possession area"),
+    ]
+    current_rows = [
+        [
+            _text(row.get("owner_name")),
+            _text(row.get("share_text")),
+            _area(document, row.get("ownership_marla")),
+            _area(document, row.get("possession_marla")),
+        ]
+        for row in document.get("rows") or []
+    ]
+    return {
+        "A": (current_headers, current_rows),
+        "B": previous_land,
+        "C": previous_owner,
+        "D": previous_land,
+    }
+
+
+def bay_visible_status_sections(document: dict[str, Any]) -> list[str]:
+    """Return enabled status sections in the saved arrangement order."""
+    settings = document.get("settings") or {}
+    visible = naqsha_service.visible_status_sections(settings)
+    return visible or ["A"]
+
+
 def bay_table(
     document: dict[str, Any],
 ) -> tuple[list[str], list[list[str]], list[str]]:
@@ -324,10 +384,60 @@ def _pdf_block(
     return table
 
 
+def _bay_pdf_main_table(
+    document: dict[str, Any],
+    *,
+    width: float,
+    font_name: str,
+    header_style: ParagraphStyle,
+    cell_style: ParagraphStyle,
+) -> LongTable | None:
+    """Build the full editable-table equivalent used as section A."""
+    headers, rows, total_row = bay_table(document)
+    if not rows:
+        return None
+    column_count = max(1, len(headers))
+    column_width = width / column_count
+    data = [[_pdf_cell(header, header_style) for header in headers]]
+    data.extend([_pdf_cell(value, cell_style) for value in row] for row in rows)
+    data.append([_pdf_cell(value, cell_style) for value in total_row])
+    table = LongTable(
+        data, colWidths=[column_width] * column_count, repeatRows=1,
+    )
+    style = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, -1), font_name),
+        ("FONTSIZE", (0, 0), (-1, -1), 6.1),
+        ("LEADING", (0, 0), (-1, -1), 7.6),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#E2E8F0")),
+    ]
+    if len(data) > 2:
+        style.append((
+            "ROWBACKGROUNDS", (0, 1), (-1, -2),
+            [colors.white, colors.HexColor("#F8FAFC")],
+        ))
+    table.setStyle(TableStyle(style))
+    return table
+
+
+def bay_pdf_page_size(document: dict[str, Any]) -> tuple[float, float]:
+    """Return the PDF media box saved with this Bay document."""
+    return naqsha_pdf_service.resolve_pdf_page_size(
+        (document or {}).get("settings"),
+    )
+
+
 def build_bay_pdf(document: dict[str, Any]) -> bytes:
     """Render one frozen Bay document as a print-ready PDF."""
     output = BytesIO()
-    page_size = landscape(A4)
+    page_size = bay_pdf_page_size(document)
     pdf = SimpleDocTemplate(
         output,
         pagesize=page_size,
@@ -415,71 +525,37 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
     ))
     story.append(Spacer(1, 3 * mm))
 
-    headings = document.get("headings") or {}
-    if _show_previous(document):
-        previous = document.get("previous_status") or {}
-        story.append(Paragraph(
-            escape(shape_pdf_text(_heading(
-                headings, "previous_status", "Previous status",
-            ))),
-            wanda_style,
-        ))
-        owner_table, land_table = bay_previous_tables(document)
-        for headers, rows in (owner_table, land_table):
-            if rows:
-                story.append(_pdf_block(
-                    headers, rows, None,
-                    width=page_size[0] - 20 * mm, font_name=font_name,
-                    header_style=header_style, cell_style=cell_style,
-                ))
-                story.append(Spacer(1, 1.5 * mm))
-        story.append(Paragraph(
-            escape(shape_pdf_text(_heading(
-                headings, "current_status", "Current status",
-            ))),
-            wanda_style,
-        ))
-
-    headers, rows, total_row = bay_table(document)
-    if not rows:
-        story.append(Paragraph("No Bay owner rows are available.", body))
-    else:
-        column_count = max(1, len(headers))
-        width = page_size[0] - 20 * mm
-        column_width = width / column_count
-        data = [
-            [_pdf_cell(header, header_style) for header in headers],
-        ]
-        data.extend(
-            [_pdf_cell(value, cell_style) for value in row] for row in rows
-        )
-        data.append([_pdf_cell(value, cell_style) for value in total_row])
-        table = LongTable(
-            data,
-            colWidths=[column_width] * column_count,
-            repeatRows=1,
-        )
-        style = [
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E78")),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("FONTNAME", (0, 0), (-1, -1), font_name),
-            ("FONTSIZE", (0, 0), (-1, -1), 6.1),
-            ("LEADING", (0, 0), (-1, -1), 7.6),
-            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
-            ("TOPPADDING", (0, 0), (-1, -1), 2),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#E2E8F0")),
-        ]
-        if len(data) > 2:
-            style.append((
-                "ROWBACKGROUNDS", (0, 1), (-1, -2),
-                [colors.white, colors.HexColor("#F8FAFC")],
+    blocks = bay_status_blocks(document)
+    table_width = page_size[0] - 20 * mm
+    for code in bay_visible_status_sections(document):
+        caption = status_section_caption(document, code)
+        if code == "A":
+            story.append(Paragraph(
+                escape(shape_pdf_text(caption)), wanda_style,
             ))
-        table.setStyle(TableStyle(style))
-        story.append(table)
+            table = _bay_pdf_main_table(
+                document, width=table_width, font_name=font_name,
+                header_style=header_style, cell_style=cell_style,
+            )
+            if table is not None:
+                story.append(table)
+            else:
+                story.append(Paragraph(
+                    "No Bay owner rows are available.", body,
+                ))
+            continue
+        headers_block, rows_block = blocks.get(code, ([], []))
+        if not rows_block:
+            continue
+        story.append(Paragraph(
+            escape(shape_pdf_text(caption)), wanda_style,
+        ))
+        story.append(_pdf_block(
+            headers_block, rows_block, None,
+            width=table_width, font_name=font_name,
+            header_style=header_style, cell_style=cell_style,
+        ))
+        story.append(Spacer(1, 1.5 * mm))
 
     warnings = list(document.get("warnings") or [])
     if warnings:
@@ -613,6 +689,26 @@ def build_bay_excel(document: dict[str, Any]) -> bytes:
         ("Disclaimer", BAY_EXPORT_DISCLAIMER),
     ], columns=column_count, start_row=4)
     _write_table(sheet, next_row, headers, rows, total_row)
+
+    status_sheet = _worksheet_title(workbook, "Status sections")
+    status_sheet["A1"] = "Status sections"
+    status_sheet["A1"].font = _TITLE_FONT
+    status_row = 3
+    blocks = bay_status_blocks(document)
+    for code in bay_visible_status_sections(document):
+        headers_block, rows_block = blocks.get(code, ([], []))
+        if not rows_block:
+            continue
+        caption_cell = status_sheet.cell(
+            row=status_row, column=1,
+            value=status_section_caption(document, code),
+        )
+        caption_cell.font = _LABEL_FONT
+        status_row += 1
+        status_row = _write_table(
+            status_sheet, status_row, headers_block, rows_block,
+        )
+        status_row += 1
 
     headings = document.get("headings") or {}
     if _show_previous(document):
