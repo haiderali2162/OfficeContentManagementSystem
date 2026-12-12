@@ -43,6 +43,7 @@ from core.models import (
     NaqshaJeemWandaOwner,
     utc_now,
 )
+from services import naqsha_font_service
 from services import naqsha_pdf_service
 from services import naqsha_service
 from services.settings_service import get_setting, set_setting
@@ -90,6 +91,14 @@ JEEM_HEADING_DEFAULTS: dict[str, dict[str, str]] = {
     # v0.2.67: explicit headings for the previous/current status blocks.
     "previous_status": {"en": "Previous status", "ur": "سابقہ حالت"},
     "current_status": {"en": "Current status", "ur": "موجودہ حالت"},
+    # v0.2.76: grouped Jeem PDF captions. The previous block prints first, then
+    # each Wanda's owners and assigned land.
+    "previous_owners": {"en": "Previous owners", "ur": "سابقہ مالکان"},
+    "previous_land": {
+        "en": "Previous land details", "ur": "سابقہ اراضی کی تفصیل",
+    },
+    "wanda_owners": {"en": "Owners", "ur": "مالکان"},
+    "wanda_land": {"en": "Assigned land", "ur": "مختص اراضی"},
 }
 
 DEFAULT_JEEM_SETTINGS = {
@@ -120,9 +129,15 @@ DEFAULT_JEEM_SETTINGS = {
     **naqsha_pdf_service.DEFAULT_PDF_TITLE_SETTINGS,
     # v0.2.74: PDF-only header detail visibility and text overrides.
     **naqsha_pdf_service.DEFAULT_PDF_HEADER_SETTINGS,
+    # v0.2.77: saved PDF heading/table-heading/body/footer fonts and sizes.
+    **naqsha_font_service.DEFAULT_PDF_FONT_SETTINGS,
     # v0.2.72: PDF-only column hiding, keyed by table group. Screen and Excel
     # output stay complete.
     "pdf_hidden_columns": {},
+    # v0.2.78: all-output column hiding. Hidden columns are dropped from the
+    # on-screen read-only summary tables, Excel, and the PDF. Editable Wanda
+    # entry rows keep every field.
+    "hidden_columns": {},
     # v0.2.69: arrangeable A/B/C/D status sections. Jeem shows the current
     # land summary (B) by default because the Wanda plan already tracks it.
     "status_layout": "row",
@@ -132,9 +147,24 @@ DEFAULT_JEEM_SETTINGS = {
         for code, position in naqsha_service.DEFAULT_STATUS_POSITIONS.items()
     },
     "show_current_land": True,
+    # v0.2.76: Jeem PDF section arrangement. ``grouped`` (the requested
+    # default) prints the previous block first, then each Wanda's owners and
+    # assigned land together. ``classic`` keeps the older A/B/C/D order.
+    # ``auto`` direction follows the heading language (Urdu prints
+    # right-to-left).
+    "pdf_section_layout": "grouped",
+    "pdf_direction": "auto",
 }
 HEADING_LANGUAGES = ("urdu", "english", "both")
 JEEM_WANDA_UNITS = naqsha_service.AREA_DISPLAY_UNITS
+
+PDF_SECTION_LAYOUTS = {
+    "grouped": "Previous block, then each Wanda",
+    "classic": "Classic A/B/C/D sections",
+}
+DEFAULT_PDF_SECTION_LAYOUT = "grouped"
+PDF_DIRECTIONS = ("auto", "ltr", "rtl")
+DEFAULT_PDF_DIRECTION = "auto"
 
 _MAX_LABEL_LENGTH = 120
 _MAX_URDU_LABEL_LENGTH = 200
@@ -210,6 +240,17 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
     ).strip().lower()
     if export_area_format not in JEEM_WANDA_UNITS:
         export_area_format = defaults["export_area_format"]
+    pdf_section_layout = str(
+        source.get("pdf_section_layout")
+        or defaults["pdf_section_layout"]
+    ).strip().lower()
+    if pdf_section_layout not in PDF_SECTION_LAYOUTS:
+        pdf_section_layout = defaults["pdf_section_layout"]
+    pdf_direction = str(
+        source.get("pdf_direction") or defaults["pdf_direction"]
+    ).strip().lower()
+    if pdf_direction not in PDF_DIRECTIONS:
+        pdf_direction = defaults["pdf_direction"]
     status_layout = naqsha_service.normalize_status_layout(
         source, show_current_land_default=bool(
             defaults["show_current_land"]
@@ -237,9 +278,15 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
         **naqsha_pdf_service.normalize_pdf_page_setup(source),
         **naqsha_pdf_service.normalize_pdf_title_settings(source),
         **naqsha_pdf_service.normalize_pdf_header_settings(source),
+        **naqsha_font_service.normalize_pdf_font_settings(source),
         "pdf_hidden_columns": naqsha_pdf_service.normalize_hidden_columns(
             source.get("pdf_hidden_columns"),
         ),
+        "hidden_columns": naqsha_pdf_service.normalize_hidden_columns(
+            source.get("hidden_columns"),
+        ),
+        "pdf_section_layout": pdf_section_layout,
+        "pdf_direction": pdf_direction,
         **status_layout,
     }
 

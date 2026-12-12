@@ -15,6 +15,7 @@ from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord
 from services import (
     naqsha_bay_service as bay,
     naqsha_bay_output_service as output,
+    naqsha_font_service as fonts,
     naqsha_pdf_service as pdf,
     naqsha_service,
     settings_service,
@@ -395,6 +396,79 @@ def test_bay_pdf_hidden_columns_apply_to_pdf_data_only(naqsha_database):
     assert output.build_bay_pdf(document).startswith(b"%PDF")
 
 
+def test_bay_all_output_hidden_columns_hide_excel_and_pdf(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": True,
+            "show_current_land": True,
+            "hidden_columns": {
+                "main": ["relation"],
+                "previous_owner": ["share"],
+            },
+            "pdf_hidden_columns": {"main": ["parent_name"]},
+        },
+        custom_columns=False,
+    )
+
+    # The shared table used by the editable rows keeps every column.
+    shared_headers, _rows, _total = output.bay_table(document)
+    assert "Relation" in shared_headers
+    assert "Father / husband" in shared_headers
+
+    # The PDF hides the union of the all-output and PDF-only selections.
+    pdf_headers, _pdf_rows, _pdf_total = output.bay_pdf_main_table_data(
+        document,
+    )
+    assert "Relation" not in pdf_headers
+    assert "Father / husband" not in pdf_headers
+    assert "Owner name" in pdf_headers
+
+    workbook = load_workbook(BytesIO(output.build_bay_excel(document)))
+    main_values = [
+        cell.value
+        for row in workbook["Bay"].iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert "Relation" not in main_values
+    # The PDF-only choice must not remove an Excel column.
+    assert "Father / husband" in main_values
+
+    previous_values = [
+        cell.value
+        for row in workbook["Previous status"].iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert "Ownership share" not in previous_values
+    assert "Owner name" in previous_values
+
+    status_values = [
+        cell.value
+        for row in workbook["Status sections"].iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    # Section A keeps the share because only the previous-owner group was
+    # hidden; section C loses it.
+    assert status_values.count("Ownership share") == 1
+    assert "Owner name" in status_values
+
+
+def test_bay_hidden_columns_survive_settings_round_trip(naqsha_database):
+    bay.set_bay_settings({
+        "hidden_columns": {"main": ["caste"], "previous_land": ["land_type"]},
+    })
+    saved = bay.get_bay_settings()
+    assert saved["hidden_columns"] == {
+        "main": ["caste"],
+        "previous_land": ["land_type"],
+    }
+    assert saved["pdf_hidden_columns"] == {}
+
+
 def test_bay_custom_top_heading_and_visibility(naqsha_database):
     document = _document(
         naqsha_database,
@@ -460,3 +534,30 @@ def test_print_bay_pdf_forwards_to_shared_printer(monkeypatch):
     monkeypatch.setattr(output, "print_naqsha_pdf", fake_print)
     assert output.print_bay_pdf(b"%PDF-bay") == "bay.pdf"
     assert captured == [(b"%PDF-bay", "naqsha_bay")]
+
+
+def test_bay_pdf_applies_saved_font_files_and_sizes(naqsha_database):
+    keys = ("arial.ttf", "calibri.ttf", "tahoma.ttf")
+    if not all(fonts.font_status(key)["urdu"] for key in keys):
+        pytest.skip("The Windows Urdu-capable test fonts are not installed")
+
+    document = _document(naqsha_database, settings={
+        "pdf_heading_font": "arial.ttf",
+        "pdf_heading_size": "22",
+        "pdf_table_heading_font": "calibri.ttf",
+        "pdf_table_heading_size": "7",
+        "pdf_body_font": "tahoma.ttf",
+        "pdf_body_size": "9",
+        "pdf_footer_font": "arial.ttf",
+        "pdf_footer_size": "8",
+    })
+    assert document["settings"]["pdf_body_font"] == "tahoma.ttf"
+    assert document["settings"]["pdf_body_size"] == "9"
+
+    payload = output.build_bay_pdf(document)
+    assert payload.startswith(b"%PDF")
+    # Embedded subset font names confirm each role reached reportlab. The
+    # generated PDF is compressed, so search the raw font dictionaries only.
+    assert b"Arial" in payload
+    assert b"Calibri" in payload
+    assert b"Tahoma" in payload

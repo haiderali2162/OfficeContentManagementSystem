@@ -30,7 +30,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
@@ -43,10 +43,10 @@ from reportlab.platypus import (
 
 from services.naqsha_layout_service import (
     pdf_file_token,
-    pdf_unicode_font_name,
     print_naqsha_pdf,
     shape_pdf_text,
 )
+from services import naqsha_font_service
 from services import naqsha_pdf_service
 from services import naqsha_service
 
@@ -77,6 +77,12 @@ JEEM_PREVIOUS_LAND_COLUMN_KEYS = (
 JEEM_WANDA_SUMMARY_COLUMN_KEYS = (
     "wanda_no", "wanda_name", "owner_total", "land_total",
     "difference", "checkage",
+)
+# v0.2.78: column keys for the read-only current-owner status block (section A)
+# so its Excel copy can honour the all-output hidden selection. The per-Wanda
+# owner tables have no Wanda column and use JEEM_OWNER_TABLE_COLUMN_KEYS.
+JEEM_CURRENT_OWNER_SUMMARY_KEYS = (
+    "wanda_no", "owner_name", "share", "ownership_area",
 )
 
 # Dialog metadata for the PDF-only column picker.
@@ -195,20 +201,40 @@ def _pdf_show_title(document: dict[str, Any]) -> bool:
     return bool(settings.get("pdf_show_title", True))
 
 
+def _pdf_rtl(document: dict[str, Any]) -> bool:
+    """Resolve the saved PDF direction, defaulting to the heading language."""
+    settings = document.get("settings") or {}
+    direction = _text(settings.get("pdf_direction")).strip().lower()
+    if direction == "rtl":
+        return True
+    if direction == "ltr":
+        return False
+    language = _text(settings.get("heading_language")).strip().lower()
+    return language in {"urdu", "both"}
+
+
+def _all_hidden_columns(document: dict[str, Any], group: str) -> list[str]:
+    """Return the saved all-output hidden keys for one table group.
+
+    These apply to the screen summary tables, Excel, and PDF. Editable Wanda
+    entry rows ignore them so an input column is never removed.
+    """
+    settings = document.get("settings") or {}
+    return naqsha_pdf_service.normalize_hidden_columns(
+        settings.get("hidden_columns"),
+    ).get(group, [])
+
+
 def _hidden_columns(document: dict[str, Any], group: str) -> list[str]:
-    """Return the saved PDF-only hidden column keys for one table group."""
-    raw = (document.get("settings") or {}).get("pdf_hidden_columns") or {}
-    if not isinstance(raw, dict):
-        return []
-    values = raw.get(group) or []
-    if isinstance(values, str):
-        return [
-            part.strip() for part in values.replace(",", " ").split()
-            if part.strip()
-        ]
-    if isinstance(values, (list, tuple, set)):
-        return [str(value).strip() for value in values if str(value).strip()]
-    return []
+    """Return the effective PDF-hidden keys: all-output plus PDF-only."""
+    settings = document.get("settings") or {}
+    combined = list(_all_hidden_columns(document, group))
+    for key in naqsha_pdf_service.normalize_hidden_columns(
+        settings.get("pdf_hidden_columns"),
+    ).get(group, []):
+        if key not in combined:
+            combined.append(key)
+    return combined
 
 
 def jeem_previous_tables(
@@ -484,6 +510,150 @@ def jeem_pdf_status_block_data(
     return headers, rows
 
 
+def jeem_grouped_layout_entries(
+    document: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Return the grouped Jeem PDF print order for the given document.
+
+    Section 1 is always the saved previous block (previous owners, then
+    previous land). Section 2 prints each Wanda's owners and assigned land
+    together, followed by that Wanda's difference/checkage note. Entries are
+    returned in print order and carry a ``kind``:
+
+    * ``caption`` - ``text`` and ``level`` (``section`` or ``sub``);
+    * ``table`` - ``headers``, ``rows``, ``total_row`` and ``wanda_no``;
+    * ``note`` - ``text`` for the difference/checkage line;
+    * ``message`` - ``text`` for an informational line.
+
+    Hidden columns are already removed here. Keeping the arrangement in data
+    form lets tests assert the requested order without parsing PDF bytes.
+    """
+    headings = document.get("headings") or {}
+    entries: list[dict[str, Any]] = []
+
+    previous_tables = jeem_previous_tables(document)
+    owner_headers, owner_rows = previous_tables[0]
+    land_headers, land_rows = previous_tables[1]
+    owner_headers, owner_rows, _ = naqsha_pdf_service.filter_columns(
+        owner_headers, owner_rows, None,
+        JEEM_PREVIOUS_OWNER_COLUMN_KEYS,
+        _hidden_columns(document, "previous_owner"),
+    )
+    land_headers, land_rows, _ = naqsha_pdf_service.filter_columns(
+        land_headers, land_rows, None,
+        JEEM_PREVIOUS_LAND_COLUMN_KEYS,
+        _hidden_columns(document, "previous_land"),
+    )
+
+    if owner_rows or land_rows:
+        entries.append({
+            "kind": "caption",
+            "level": "section",
+            "text": _heading(headings, "previous_status", "Previous status"),
+        })
+        if owner_rows:
+            entries.append({
+                "kind": "caption",
+                "level": "sub",
+                "text": _heading(headings, "previous_owners", "Previous owners"),
+            })
+            entries.append({
+                "kind": "table",
+                "headers": owner_headers,
+                "rows": owner_rows,
+                "total_row": None,
+                "wanda_no": "",
+            })
+        if land_rows:
+            entries.append({
+                "kind": "caption",
+                "level": "sub",
+                "text": _heading(
+                    headings, "previous_land", "Previous land details",
+                ),
+            })
+            entries.append({
+                "kind": "table",
+                "headers": land_headers,
+                "rows": land_rows,
+                "total_row": None,
+                "wanda_no": "",
+            })
+
+    wandas = document.get("wandas") or []
+    entries.append({
+        "kind": "caption",
+        "level": "section",
+        "text": _heading(headings, "current_status", "Current status"),
+    })
+    if not wandas:
+        entries.append({
+            "kind": "message",
+            "text": "No Jeem Wandas are available.",
+        })
+    for wanda in wandas:
+        wanda_no = _text(wanda.get("wanda_no")).strip()
+        name = _text(wanda.get("name")).strip()
+        label = f"{_heading(headings, 'wanda_no', 'Wanda')} {wanda_no}"
+        if name:
+            label += f" — {name}"
+        entries.append({
+            "kind": "caption",
+            "level": "section",
+            "text": label,
+            "wanda_no": wanda_no,
+        })
+
+        owner_headers, owner_rows, owner_total = (
+            jeem_pdf_owner_table_data(document, wanda)
+        )
+        if owner_headers:
+            entries.append({
+                "kind": "caption",
+                "level": "sub",
+                "text": _heading(headings, "wanda_owners", "Owners"),
+                "wanda_no": wanda_no,
+            })
+            entries.append({
+                "kind": "table",
+                "headers": owner_headers,
+                "rows": owner_rows,
+                "total_row": owner_total,
+                "wanda_no": wanda_no,
+            })
+
+        land_headers, land_rows, land_total = (
+            jeem_pdf_land_table_data(document, wanda)
+        )
+        if land_headers:
+            entries.append({
+                "kind": "caption",
+                "level": "sub",
+                "text": _heading(headings, "wanda_land", "Assigned land"),
+                "wanda_no": wanda_no,
+            })
+            entries.append({
+                "kind": "table",
+                "headers": land_headers,
+                "rows": land_rows,
+                "total_row": land_total,
+                "wanda_no": wanda_no,
+            })
+
+        difference = _area(document, wanda.get("difference_marla")) or "0"
+        status = _status_text(wanda.get("status")) or "—"
+        entries.append({
+            "kind": "note",
+            "text": (
+                f"{_heading(headings, 'difference', 'Difference')}: "
+                f"{difference} · "
+                f"{_heading(headings, 'checkage', 'Checkage')}: {status}"
+            ),
+            "wanda_no": wanda_no,
+        })
+    return entries
+
+
 def jeem_pdf_summary_table_data(
     document: dict[str, Any],
 ) -> tuple[list[str], list[list[str]]]:
@@ -515,15 +685,25 @@ def _pdf_block(
     header_style: ParagraphStyle,
     cell_style: ParagraphStyle,
     total_row_style: ParagraphStyle | None = None,
+    rtl: bool = False,
 ) -> LongTable:
     column_count = max(1, len(headers))
     column_width = width / column_count
+    if rtl:
+        header_style = ParagraphStyle(
+            f"{header_style.name}Rtl", parent=header_style, alignment=TA_RIGHT,
+        )
+        cell_style = ParagraphStyle(
+            f"{cell_style.name}Rtl", parent=cell_style, alignment=TA_RIGHT,
+        )
     data = [[_pdf_cell(header, header_style) for header in headers]]
     data.extend([_pdf_cell(value, cell_style) for value in row] for row in rows)
     if total_row is not None:
         data.append(
             [_pdf_cell(value, cell_style) for value in total_row]
         )
+    if rtl:
+        data = [list(reversed(row)) for row in data]
     table = LongTable(
         data, colWidths=[column_width] * column_count, repeatRows=1,
     )
@@ -572,14 +752,28 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
         title=_text(document.get("title")) or "Naqsha Jeem",
         author="Land Office Manager",
     )
-    font_name = pdf_unicode_font_name()
+    fonts = naqsha_font_service.resolve_pdf_fonts(document.get("settings"))
+    roles = fonts["fonts"]
+    heading_font = roles["heading"]["font_name"]
+    heading_size = roles["heading"]["font_size"]
+    table_heading_font = roles["table_heading"]["font_name"]
+    table_heading_size = roles["table_heading"]["font_size"]
+    body_font = roles["body"]["font_name"]
+    body_size = roles["body"]["font_size"]
+    footer_font = roles["footer"]["font_name"]
+    footer_size = roles["footer"]["font_size"]
+    cell_size = naqsha_font_service.table_body_size(body_size)
+    section_size = naqsha_font_service.section_heading_size(
+        heading_size, "jeem",
+    )
+    font_name = body_font
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
         "JeemTitle",
         parent=styles["Title"],
-        fontName=font_name,
-        fontSize=15,
-        leading=18,
+        fontName=heading_font,
+        fontSize=heading_size,
+        leading=round(heading_size * 1.2, 2),
         alignment=TA_CENTER,
         textColor=colors.HexColor("#1F4E78"),
         spaceAfter=3 * mm,
@@ -587,17 +781,18 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
     body = ParagraphStyle(
         "JeemBody",
         parent=styles["BodyText"],
-        fontName=font_name,
-        fontSize=8,
-        leading=11,
+        fontName=body_font,
+        fontSize=body_size,
+        leading=round(body_size * 1.375, 2),
         wordWrap="LTR",
         textColor=colors.HexColor("#334155"),
     )
     wanda_style = ParagraphStyle(
         "JeemWanda",
         parent=body,
-        fontSize=10,
-        leading=13,
+        fontName=heading_font,
+        fontSize=section_size,
+        leading=round(section_size * 1.3, 2),
         textColor=colors.HexColor("#1F4E78"),
         spaceBefore=2 * mm,
         spaceAfter=1 * mm,
@@ -605,15 +800,16 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
     cell_style = ParagraphStyle(
         "JeemCell",
         parent=body,
-        fontSize=6.1,
-        leading=7.6,
+        fontSize=cell_size,
+        leading=round(cell_size * 1.25, 2),
     )
     header_style = ParagraphStyle(
         "JeemHeader",
         parent=cell_style,
+        fontName=table_heading_font,
         textColor=colors.white,
-        fontSize=6.1,
-        leading=7.6,
+        fontSize=table_heading_size,
+        leading=round(table_heading_size * 1.25, 2),
     )
     error_style = ParagraphStyle(
         "JeemIssueError",
@@ -655,73 +851,121 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
 
     headings = document.get("headings") or {}
     table_width = page_size[0] - 20 * mm
-    for code in jeem_visible_status_sections(document):
-        caption = status_section_caption(document, code)
-        if code == "A":
+    settings = document.get("settings") or {}
+    layout = _text(settings.get("pdf_section_layout")).strip().lower()
+    rtl = _pdf_rtl(document)
+
+    def add_grouped_block(
+        headers: list[str],
+        rows: list[list[str]],
+        total_row: list[str] | None,
+    ) -> None:
+        if not headers:
+            return
+        story.append(_pdf_block(
+            headers, rows, total_row,
+            width=table_width, font_name=font_name,
+            header_style=header_style, cell_style=cell_style,
+            rtl=rtl,
+        ))
+        story.append(Spacer(1, 1.5 * mm))
+
+    if layout == "grouped":
+        # v0.2.76: section 1 is the saved previous block; section 2 prints each
+        # Wanda's owners and assigned land together. This is the arrangement
+        # the developer requested while the classic A/B/C/D order stays
+        # available as a separate saved option. The print order lives in
+        # ``jeem_grouped_layout_entries`` so it can be tested directly.
+        for entry in jeem_grouped_layout_entries(document):
+            kind = entry.get("kind")
+            if kind == "caption":
+                style = wanda_style if entry.get("level") == "section" else body
+                story.append(Paragraph(
+                    escape(shape_pdf_text(entry.get("text"))), style,
+                ))
+            elif kind == "message":
+                story.append(Paragraph(entry.get("text"), body))
+            elif kind == "table":
+                add_grouped_block(
+                    entry.get("headers") or [],
+                    entry.get("rows") or [],
+                    entry.get("total_row"),
+                )
+            elif kind == "note":
+                story.append(Paragraph(
+                    escape(shape_pdf_text(entry.get("text"))), body,
+                ))
+    else:
+        for code in jeem_visible_status_sections(document):
+            caption = status_section_caption(document, code)
+            if code == "A":
+                story.append(Paragraph(
+                    escape(shape_pdf_text(caption)), wanda_style,
+                ))
+                wandas = document.get("wandas") or []
+                if not wandas:
+                    story.append(Paragraph(
+                        "No Jeem Wandas are available.", body,
+                    ))
+                for wanda in wandas:
+                    wanda_no = _text(wanda.get("wanda_no")).strip()
+                    name = _text(wanda.get("name")).strip()
+                    label = f"{_heading(headings, 'wanda_no', 'Wanda')} {wanda_no}"
+                    if name:
+                        label += f" — {name}"
+                    story.append(Paragraph(
+                        escape(shape_pdf_text(label)), wanda_style,
+                    ))
+
+                    owner_headers, owner_rows, owner_total = (
+                        jeem_pdf_owner_table_data(document, wanda)
+                    )
+                    if owner_headers:
+                        story.append(_pdf_block(
+                            owner_headers, owner_rows, owner_total,
+                            width=table_width, font_name=font_name,
+                            header_style=header_style, cell_style=cell_style,
+                            rtl=rtl,
+                        ))
+                        story.append(Spacer(1, 1.5 * mm))
+
+                    land_headers, land_rows, land_total = (
+                        jeem_pdf_land_table_data(document, wanda)
+                    )
+                    if land_headers:
+                        story.append(_pdf_block(
+                            land_headers, land_rows, land_total,
+                            width=table_width, font_name=font_name,
+                            header_style=header_style, cell_style=cell_style,
+                            rtl=rtl,
+                        ))
+                    difference = (
+                        _area(document, wanda.get("difference_marla")) or "0"
+                    )
+                    status = _status_text(wanda.get("status")) or "—"
+                    story.append(Paragraph(
+                        escape(shape_pdf_text(
+                            f"{_heading(headings, 'difference', 'Difference')}: "
+                            f"{difference} · "
+                            f"{_heading(headings, 'checkage', 'Checkage')}: "
+                            f"{status}"
+                        )),
+                        body,
+                    ))
+                continue
+            headers_block, rows_block = jeem_pdf_status_block_data(document, code)
+            if not headers_block or not rows_block:
+                continue
             story.append(Paragraph(
                 escape(shape_pdf_text(caption)), wanda_style,
             ))
-            wandas = document.get("wandas") or []
-            if not wandas:
-                story.append(Paragraph(
-                    "No Jeem Wandas are available.", body,
-                ))
-            for wanda in wandas:
-                wanda_no = _text(wanda.get("wanda_no")).strip()
-                name = _text(wanda.get("name")).strip()
-                label = f"{_heading(headings, 'wanda_no', 'Wanda')} {wanda_no}"
-                if name:
-                    label += f" — {name}"
-                story.append(Paragraph(
-                    escape(shape_pdf_text(label)), wanda_style,
-                ))
-
-                owner_headers, owner_rows, owner_total = (
-                    jeem_pdf_owner_table_data(document, wanda)
-                )
-                if owner_headers:
-                    story.append(_pdf_block(
-                        owner_headers, owner_rows, owner_total,
-                        width=table_width, font_name=font_name,
-                        header_style=header_style, cell_style=cell_style,
-                    ))
-                    story.append(Spacer(1, 1.5 * mm))
-
-                land_headers, land_rows, land_total = (
-                    jeem_pdf_land_table_data(document, wanda)
-                )
-                if land_headers:
-                    story.append(_pdf_block(
-                        land_headers, land_rows, land_total,
-                        width=table_width, font_name=font_name,
-                        header_style=header_style, cell_style=cell_style,
-                    ))
-                difference = (
-                    _area(document, wanda.get("difference_marla")) or "0"
-                )
-                status = _status_text(wanda.get("status")) or "—"
-                story.append(Paragraph(
-                    escape(shape_pdf_text(
-                        f"{_heading(headings, 'difference', 'Difference')}: "
-                        f"{difference} · "
-                        f"{_heading(headings, 'checkage', 'Checkage')}: "
-                        f"{status}"
-                    )),
-                    body,
-                ))
-            continue
-        headers_block, rows_block = jeem_pdf_status_block_data(document, code)
-        if not headers_block or not rows_block:
-            continue
-        story.append(Paragraph(
-            escape(shape_pdf_text(caption)), wanda_style,
-        ))
-        story.append(_pdf_block(
-            headers_block, rows_block, None,
-            width=table_width, font_name=font_name,
-            header_style=header_style, cell_style=cell_style,
-        ))
-        story.append(Spacer(1, 1.5 * mm))
+            story.append(_pdf_block(
+                headers_block, rows_block, None,
+                width=table_width, font_name=font_name,
+                header_style=header_style, cell_style=cell_style,
+                rtl=rtl,
+            ))
+            story.append(Spacer(1, 1.5 * mm))
 
     story.append(Spacer(1, 2 * mm))
     story.append(Paragraph(
@@ -736,6 +980,7 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
             summary_headers, summary_rows, None,
             width=table_width, font_name=font_name,
             header_style=header_style, cell_style=cell_style,
+            rtl=rtl,
         ))
 
     totals = document.get("totals") or {}
@@ -752,6 +997,15 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
         )),
         body,
     ))
+
+    font_warnings = list(fonts.get("warnings") or [])
+    if font_warnings:
+        story.append(Spacer(1, 2 * mm))
+        story.append(Paragraph("PDF font warnings", wanda_style))
+        for warning in font_warnings:
+            story.append(Paragraph(
+                "• " + escape(shape_pdf_text(warning)), warning_style,
+            ))
 
     issues = list(document.get("issues") or [])
     story.append(Spacer(1, 2 * mm))
@@ -775,7 +1029,7 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
 
     def footer(canvas, _pdf):
         canvas.saveState()
-        canvas.setFont(font_name, 7)
+        canvas.setFont(footer_font, footer_size)
         canvas.setFillColor(colors.HexColor("#64748B"))
         canvas.drawString(
             10 * mm, 6 * mm,
@@ -929,15 +1183,31 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
         owner_headers, owner_rows, owner_total = jeem_owner_table(
             document, wanda,
         )
-        next_row = _write_block(
-            sheet, next_row, owner_headers, owner_rows, owner_total,
+        owner_headers, owner_rows, owner_total = (
+            naqsha_pdf_service.filter_columns(
+                owner_headers, owner_rows, owner_total,
+                JEEM_OWNER_TABLE_COLUMN_KEYS,
+                _all_hidden_columns(document, "current_owner"),
+            )
         )
+        if owner_headers:
+            next_row = _write_block(
+                sheet, next_row, owner_headers, owner_rows, owner_total,
+            )
         land_headers, land_rows, land_total = jeem_land_table(
             document, wanda,
         )
-        next_row = _write_block(
-            sheet, next_row, land_headers, land_rows, land_total,
+        land_headers, land_rows, land_total = (
+            naqsha_pdf_service.filter_columns(
+                land_headers, land_rows, land_total,
+                JEEM_LAND_TABLE_COLUMN_KEYS,
+                _all_hidden_columns(document, "current_land"),
+            )
         )
+        if land_headers:
+            next_row = _write_block(
+                sheet, next_row, land_headers, land_rows, land_total,
+            )
         difference = _text(wanda.get("difference_marla")) or "0"
         status = _status_text(wanda.get("status")) or "—"
         cell = sheet.cell(
@@ -962,6 +1232,11 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
         columns=columns,
     )
     summary_headers, summary_rows = jeem_wanda_summary_table(document)
+    summary_headers, summary_rows, _ = naqsha_pdf_service.filter_columns(
+        summary_headers, summary_rows, None,
+        JEEM_WANDA_SUMMARY_COLUMN_KEYS,
+        _all_hidden_columns(document, "wanda_summary"),
+    )
     if summary_rows:
         next_row = _write_block(
             sheet, next_row, summary_headers, summary_rows, None,
@@ -1000,6 +1275,24 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
         headers_block, rows_block = blocks.get(code, ([], []))
         if not rows_block:
             continue
+        if code == "A":
+            keys = JEEM_CURRENT_OWNER_SUMMARY_KEYS
+            group = "current_owner"
+        elif code == "B":
+            keys = JEEM_CURRENT_LAND_SUMMARY_KEYS
+            group = "current_land"
+        elif code == "C":
+            keys = JEEM_PREVIOUS_OWNER_COLUMN_KEYS
+            group = "previous_owner"
+        else:
+            keys = JEEM_PREVIOUS_LAND_COLUMN_KEYS
+            group = "previous_land"
+        headers_block, rows_block, _ = naqsha_pdf_service.filter_columns(
+            headers_block, rows_block, None,
+            keys, _all_hidden_columns(document, group),
+        )
+        if not rows_block:
+            continue
         caption_cell = status_sheet.cell(
             row=status_row, column=1,
             value=status_section_caption(document, code),
@@ -1022,6 +1315,16 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
         previous_sheet["A1"].font = _TITLE_FONT
         previous_row = 3
         owner_table, land_table = jeem_previous_tables(document)
+        owner_table = naqsha_pdf_service.filter_columns(
+            owner_table[0], owner_table[1], None,
+            JEEM_PREVIOUS_OWNER_COLUMN_KEYS,
+            _all_hidden_columns(document, "previous_owner"),
+        )[:2]
+        land_table = naqsha_pdf_service.filter_columns(
+            land_table[0], land_table[1], None,
+            JEEM_PREVIOUS_LAND_COLUMN_KEYS,
+            _all_hidden_columns(document, "previous_land"),
+        )[:2]
         for headers_block, rows_block in (owner_table, land_table):
             if rows_block:
                 previous_row = _write_block(

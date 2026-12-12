@@ -34,6 +34,7 @@ from core.models import (
     NaqshaBaySnapshot,
     utc_now,
 )
+from services import naqsha_font_service
 from services import naqsha_pdf_service
 from services import naqsha_service
 from services.naqsha_formula_service import (
@@ -98,9 +99,15 @@ DEFAULT_BAY_SETTINGS = {
     **naqsha_pdf_service.DEFAULT_PDF_TITLE_SETTINGS,
     # v0.2.74: PDF-only header detail visibility and text overrides.
     **naqsha_pdf_service.DEFAULT_PDF_HEADER_SETTINGS,
+    # v0.2.77: saved PDF heading/table-heading/body/footer fonts and sizes.
+    **naqsha_font_service.DEFAULT_PDF_FONT_SETTINGS,
     # v0.2.72: PDF-only column hiding, keyed by table group. Screen and Excel
     # output stay complete.
     "pdf_hidden_columns": {},
+    # v0.2.78: all-output column hiding. Hidden columns are dropped from the
+    # on-screen read-only summary tables, Excel, and the PDF. Editable entry
+    # rows (possession input and so on) keep every field.
+    "hidden_columns": {},
     # v0.2.69: arrangeable A/B/C/D status sections. The current-land section
     # (B) is optional for Bay and hidden by default because Bay has no separate
     # current land entry; when enabled it shows the saved land rows read-only.
@@ -230,8 +237,12 @@ def normalize_bay_settings(raw: Any = None) -> dict[str, Any]:
         **naqsha_pdf_service.normalize_pdf_page_setup(source),
         **naqsha_pdf_service.normalize_pdf_title_settings(source),
         **naqsha_pdf_service.normalize_pdf_header_settings(source),
+        **naqsha_font_service.normalize_pdf_font_settings(source),
         "pdf_hidden_columns": naqsha_pdf_service.normalize_hidden_columns(
             source.get("pdf_hidden_columns"),
+        ),
+        "hidden_columns": naqsha_pdf_service.normalize_hidden_columns(
+            source.get("hidden_columns"),
         ),
         **status_layout,
         "headings": _normalize_headings(source.get("headings")),

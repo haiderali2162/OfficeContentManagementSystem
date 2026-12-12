@@ -8,6 +8,8 @@ import flet as ft
 
 from services import naqsha_service
 from services import naqsha_bay_service as bay
+from services import naqsha_font_service
+from services import naqsha_pdf_service as pdf
 from ui.pages import naqsha
 
 
@@ -647,6 +649,57 @@ def test_bay_pdf_page_setup_dialog_saves_orientation_and_custom_size(
     assert state["settings"]["pdf_custom_height_mm"] == "200"
 
 
+def test_bay_pdf_fonts_dialog_saves_fonts_and_sizes(monkeypatch):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "PDF fonts…").on_click(object())
+    dialog = page.dialogs[-1]
+
+    entries = naqsha_font_service.list_system_fonts()
+    assert entries, "No system fonts were discovered"
+    heading = _dropdown_by_label(dialog, "Heading font")
+    body = _dropdown_by_label(dialog, "Body font")
+    heading_size = _field_by_label(dialog, "Heading size (pt)")
+    body_size = _field_by_label(dialog, "Body size (pt)")
+    footer_size = _field_by_label(dialog, "Footer size (pt)")
+    assert heading.value == ""
+    assert body.value == ""
+    assert heading_size.value == "15"
+    assert body_size.value == "8"
+    assert footer_size.value == "7"
+
+    heading.value = entries[0]["key"]
+    body.value = entries[0]["key"]
+    heading_size.value = "22"
+    body_size.value = "9.5"
+    footer_size.value = "8"
+    _button(dialog, "Save PDF fonts").on_click(object())
+
+    assert state["settings"]["pdf_heading_font"] == entries[0]["key"]
+    assert state["settings"]["pdf_heading_size"] == "22"
+    assert state["settings"]["pdf_body_font"] == entries[0]["key"]
+    assert state["settings"]["pdf_body_size"] == "9.5"
+    assert state["settings"]["pdf_footer_size"] == "8"
+
+
+def test_bay_pdf_fonts_dialog_rejects_invalid_size(monkeypatch):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "PDF fonts…").on_click(object())
+    dialog = page.dialogs[-1]
+    before = dict(state["settings"])
+
+    body_size = _field_by_label(dialog, "Body size (pt)")
+    body_size.value = "1"
+    _button(dialog, "Save PDF fonts").on_click(object())
+
+    assert page.dialogs[-1] is dialog
+    assert state["settings"] == before
+    assert _text_containing(dialog, "must be between 4 and 36 pt")
+
+
 def test_bay_status_layout_and_current_land_toggle(monkeypatch):
     state = _state()
     state["settings"] = bay.normalize_bay_settings({
@@ -779,6 +832,52 @@ def test_bay_pdf_columns_dialog_saves_hidden_columns(monkeypatch):
     }
 
 
+def test_bay_columns_dialog_saves_all_output_hidden_columns(monkeypatch):
+    state = _state()
+    state["settings"] = bay.normalize_bay_settings({
+        "heading_language": "english",
+    })
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    _button(dialog, "Columns…").on_click(object())
+    columns_dialog = page.dialogs[-1]
+    relation = _checkbox_by_label(columns_dialog, "Relation")
+    assert relation.value is True
+    relation.value = False
+    _button(columns_dialog, "Save columns").on_click(object())
+
+    assert state["settings"]["hidden_columns"] == {"main": ["relation"]}
+    # The PDF-only selection is a separate setting and stays untouched.
+    assert state["settings"]["pdf_hidden_columns"] == {}
+
+
+def test_bay_screen_summary_respects_all_output_hidden_columns(monkeypatch):
+    state = _state()
+    state["settings"] = bay.normalize_bay_settings({
+        "heading_language": "english",
+        "show_previous_status": True,
+        "show_current_land": True,
+        "hidden_columns": {
+            "main": ["possession_area"],
+            "previous_owner": ["share"],
+        },
+    })
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    texts = _all_texts(dialog)
+    # Possession area stays in the editable header but leaves summary A.
+    assert texts.count("Possession area") == 1
+    # Ownership share stays in the editable header and summary A, and leaves
+    # the read-only previous-owner summary (C).
+    assert texts.count("Ownership share") == 2
+    # The editable possession input is never removed.
+    assert _field_by_key(dialog, "bay_possession_1") is not None
+
+
 def test_bay_top_heading_dialog_saves_title_and_visibility(monkeypatch):
     state = _state()
     page, root = _build_page(monkeypatch, _record(), state)
@@ -835,6 +934,85 @@ def test_bay_top_heading_template_save_and_apply(monkeypatch):
 
     assert state["settings"]["pdf_title"] == "Office A copy"
     assert state["settings"]["pdf_show_title"] is True
+
+
+def test_bay_pdf_formats_dialog_saves_applies_and_deletes(monkeypatch):
+    presets = []
+
+    def fake_get(form):
+        assert form == "bay"
+        return [dict(item) for item in presets]
+
+    def fake_save(form, name, settings):
+        assert form == "bay"
+        presets.clear()
+        presets.append({
+            "name": name,
+            "values": pdf.pdf_format_snapshot(settings, form),
+        })
+        return [dict(item) for item in presets]
+
+    def fake_delete(form, name):
+        assert form == "bay"
+        presets[:] = [
+            item for item in presets
+            if item["name"].casefold() != str(name).casefold()
+        ]
+        return [dict(item) for item in presets]
+
+    monkeypatch.setattr(naqsha, "get_pdf_formats", fake_get)
+    monkeypatch.setattr(naqsha, "save_pdf_format", fake_save)
+    monkeypatch.setattr(naqsha, "delete_pdf_format", fake_delete)
+
+    state = _state()
+    state["settings"] = bay.normalize_bay_settings({
+        "pdf_page_size": "LEGAL",
+        "pdf_orientation": "portrait",
+        "pdf_title": "Office Bay",
+        "heading_language": "english",
+    })
+    page, root = _build_page(monkeypatch, _record(), state)
+
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "PDF formats…").on_click(object())
+    formats_dialog = page.dialogs[-1]
+
+    _field_by_label(formats_dialog, "Format name").value = "Office setup"
+    _button(formats_dialog, "Save current setup").on_click(object())
+    assert [item["name"] for item in presets] == ["Office setup"]
+    assert presets[0]["values"]["pdf_page_size"] == "LEGAL"
+    assert "heading_language" not in presets[0]["values"]
+
+    _button(formats_dialog, "Cancel").on_click(object())
+
+    # Change the live setup, then apply the saved format from a fresh dialog.
+    state["settings"] = bay.normalize_bay_settings({
+        "pdf_page_size": "A4",
+        "pdf_title": "Current",
+        "heading_language": "english",
+    })
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "PDF formats…").on_click(object())
+    formats_dialog = page.dialogs[-1]
+    _dropdown_by_label(
+        formats_dialog, "Saved PDF formats",
+    ).value = "Office setup"
+    _button(formats_dialog, "Apply").on_click(object())
+
+    assert state["settings"]["pdf_page_size"] == "LEGAL"
+    assert state["settings"]["pdf_orientation"] == "portrait"
+    assert state["settings"]["pdf_title"] == "Office Bay"
+    # General form settings stay untouched by a PDF format.
+    assert state["settings"]["heading_language"] == "english"
+
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "PDF formats…").on_click(object())
+    formats_dialog = page.dialogs[-1]
+    _dropdown_by_label(
+        formats_dialog, "Saved PDF formats",
+    ).value = "Office setup"
+    _button(formats_dialog, "Delete").on_click(object())
+    assert presets == []
 
 
 def test_bay_pdf_header_dialog_saves_visibility_and_text(monkeypatch):

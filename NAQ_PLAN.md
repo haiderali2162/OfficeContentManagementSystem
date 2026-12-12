@@ -1,8 +1,9 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
 **Last updated:** 2026-12-12
-**Current authorized stage:** v0.2.75 offline registration lock is implemented
-on top of v0.2.74. Stage 9E (Jeem land-area improvements) is at
+**Current authorized stage:** v0.2.79 Naqsha saved PDF formats/arrangements
+(Stage D) is implemented on top of v0.2.78. Stage 9E (Jeem
+land-area improvements) is at
 v0.2.66,
 Stage 9D (remaining-area/live-totals) is at v0.2.65, Stage 9C (Jeem
 screen/outputs) is at v0.2.64, Stage 9B (Bay screen/outputs) is at v0.2.63, and
@@ -12,8 +13,115 @@ full manual GUI regression remain deferred.
 explicitly approves it and supplies the required field/rule definitions.
 
 This file is a reminder of what has already been decided and what remains. The
-current work request is the eight issues written by the developer in
+current work request is the Naqsha PDF improvements written by the developer in
 `improvements.txt`; that file must be preserved exactly as written.
+
+## v0.2.79 — Naqsha saved PDF formats/arrangements (Stage D)
+
+Added saved full-PDF format presets to Bay and Jeem, completing the
+`improvements.txt` PDF list:
+
+- Added a **PDF formats…** dialog to both settings rows. The developer can name
+  and save the current PDF setup, apply a saved setup, or delete one. Existing
+  print options remain unchanged.
+- A preset captures the full PDF setup for that form: page size, orientation,
+  and custom size; top heading text and visibility; the header detail show/hide
+  flags and source/note/disclaimer text; heading, table-heading, body, and
+  footer fonts and sizes; both column-hiding maps (`hidden_columns` and
+  `pdf_hidden_columns`); and the status A/B/C/D arrangement (layout, order,
+  positions, rows, current-land and previous-status flags). Jeem presets also
+  capture `pdf_section_layout` and `pdf_direction`.
+- General form settings such as heading language, on-screen area format, export
+  area unit, editable heading labels, and the negative-sign option are
+  deliberately not captured. Applying a preset leaves them unchanged.
+- Presets are stored per form in the existing `app_settings` JSON under
+  `naqsha.pdf.formats.bay` and `naqsha.pdf.formats.jeem`. Names are
+  case-insensitive and unique (saving an existing name replaces it); the list
+  is capped at 50 entries. Applying merges the preset into the current settings
+  and runs the existing Bay/Jeem normalizer, so obsolete or invalid values fall
+  back safely.
+- No database schema change or migration was needed. No saved khewat, plan,
+  snapshot, official rate, legal rule, or existing label was changed.
+- Tests: `12 passed` for the new format-preset service tests; `52 passed` for
+  the Bay/Jeem page tests (including the new dialog tests); `106 passed` for the
+  related PDF, font, service, and output files.
+
+## v0.2.78 — Naqsha all-output column hiding (Stage C)
+
+Added a separate saved `hidden_columns` map to Bay and Jeem:
+
+- Added a **Columns…** dialog to both settings rows. Unchecked columns are
+  dropped from the on-screen read-only A/B/C/D summary tables, the Excel
+  workbook, and the PDF. The older **PDF columns…** dialog and its
+  `pdf_hidden_columns` setting are unchanged; PDF output hides the union of
+  both selections.
+- Editable entry rows are never filtered. The Bay working table and Jeem Wanda
+  plan keep every input column, including possession, share, and area fields.
+- Excel applies the selection to the main tables, the A/B/C/D status blocks,
+  the previous owner/land sheets, and the Jeem all-Wanda summary. Screen
+  summary tables use table-specific key lists, so a hidden key that does not
+  exist in a given table is ignored.
+- If every column of a screen summary table is hidden, that table shows an
+  "All columns are hidden for this table." message instead of breaking.
+- Added a shared `filter_column_indices()` and reused `filter_columns()` in
+  `services/naqsha_pdf_service.py` for the PDF, Excel, and screen helpers.
+  `normalize_hidden_columns()` now documents both saved maps.
+- No database schema change or migration was needed. The setting stays in the
+  existing `app_settings` JSON; no saved plan, snapshot, official rate, or
+  existing label was changed.
+- Tests: `130 passed` for the Bay/Jeem service, output, page, and PDF heading
+  files; `32 passed` for the PDF column/header/heading/service and font
+  helpers; full suite `872 passed, 4 pre-existing warnings` (the
+  `tests/test_dc_rate_page.py` un-awaited-coroutine warnings only).
+
+## v0.2.77 — Naqsha PDF fonts and sizes (Stage B)
+
+Added saved PDF font selection for Bay and Jeem:
+
+- Added `pdf_heading_font`, `pdf_heading_size`, `pdf_table_heading_font`,
+  `pdf_table_heading_size`, `pdf_body_font`, `pdf_body_size`,
+  `pdf_footer_font`, and `pdf_footer_size` to both forms' existing settings.
+  Defaults preserve the current PDF look (15 pt heading, 6.1 pt table heading,
+  8 pt body, 7 pt footer).
+- Added `services/naqsha_font_service.py` for TTF/OTF discovery across Windows,
+  macOS, and Linux font folders, saved file-name normalization, cached Urdu
+  glyph checks, reportlab registration, and fallback warnings.
+- Added a **PDF fonts…** dialog to both settings rows. It lists every
+  discoverable system TTF/OTF font and validates the selected file. A font that
+  cannot be loaded, is a CFF-outline OTF that reportlab cannot embed, or lacks
+  the Urdu glyphs used by the shaper falls back to the existing built-in
+  Unicode font and prints a warning in the PDF.
+- Heading size also scales section captions; body size scales narrative text
+  and table rows (table rows stay compact at 6.1 pt when body is the default
+  8 pt). Footer font and size are applied to the page footer.
+- No database schema change or migration was needed. The settings stay in the
+  existing `app_settings` JSON; no saved plan, snapshot, official rate, or
+  existing label was changed.
+- Tests: `95 passed` for the font, Bay/Jeem output, page, and heading files.
+
+## v0.2.76 — Naqsha Jeem grouped PDF layout (Stage A)
+
+Started the new Naqsha PDF request with the Jeem arrangement:
+
+- Added saved `pdf_section_layout` (`grouped` default, `classic` retained) and
+  `pdf_direction` (`auto` default, `ltr`, `rtl`) settings to
+  `services/naqsha_jeem_service.py`.
+- `grouped` prints the previous owners, then previous land, then each Wanda's
+  owners and assigned land together, followed by that Wanda's
+  difference/checkage note. The previous block is printed once. `classic`
+  keeps the earlier A/B/C/D section order.
+- `auto` direction uses right-to-left when the heading language is Urdu or
+  both. Right-to-left reverses each table's column order and right-aligns its
+  cells.
+- Added `jeem_grouped_layout_entries()` in
+  `services/naqsha_jeem_output_service.py` so the print order is testable
+  without parsing PDF bytes. Hidden PDF columns are applied in the same
+  entries.
+- Added a **PDF layout…** dialog to the Jeem settings row.
+- No database schema change or migration was needed; the new fields stay in
+  the existing `app_settings` JSON. No saved plan, snapshot, or official rate
+  was changed.
+- Tests: `71 passed` for the Jeem service, output, and page files.
 
 ## v0.2.75 — Offline registration lock
 

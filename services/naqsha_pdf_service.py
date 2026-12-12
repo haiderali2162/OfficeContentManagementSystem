@@ -13,6 +13,7 @@ carry rates, legal rules, or official form definitions.
 
 from __future__ import annotations
 
+import copy
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -36,6 +37,55 @@ MAX_TEMPLATE_NAME_LENGTH = 80
 MAX_TEMPLATE_COUNT = 50
 MAX_TEMPLATE_HEADINGS = 120
 MAX_TEMPLATE_HEADING_LENGTH = 200
+
+# v0.2.79: saved PDF format presets. A preset records the complete PDF setup
+# for one form (page, heading, header details/text, fonts and sizes, both
+# column-hiding maps, and the status/section arrangement). General form
+# settings such as heading language and export area unit are deliberately not
+# captured. One list is stored per form so a Bay setup is never applied to
+# Jeem by accident.
+PDF_FORMATS_KEY_PREFIX = "naqsha.pdf.formats"
+PDF_FORMAT_FORMS = ("bay", "jeem")
+MAX_PDF_FORMAT_NAME_LENGTH = 80
+MAX_PDF_FORMAT_COUNT = 50
+
+# Keys captured for both forms. ``status_rows`` is only present when the
+# status layout is the board layout; the snapshot skips keys that are absent.
+PDF_FORMAT_KEYS_BASE = (
+    "pdf_orientation",
+    "pdf_page_size",
+    "pdf_custom_width_mm",
+    "pdf_custom_height_mm",
+    "pdf_title",
+    "pdf_show_title",
+    "pdf_show_location",
+    "pdf_show_generated",
+    "pdf_show_summary",
+    "pdf_show_source",
+    "pdf_show_disclaimer",
+    "pdf_show_note",
+    "pdf_source_text",
+    "pdf_disclaimer_text",
+    "pdf_note_text",
+    "pdf_heading_font",
+    "pdf_heading_size",
+    "pdf_table_heading_font",
+    "pdf_table_heading_size",
+    "pdf_body_font",
+    "pdf_body_size",
+    "pdf_footer_font",
+    "pdf_footer_size",
+    "pdf_hidden_columns",
+    "hidden_columns",
+    "status_layout",
+    "status_order",
+    "status_positions",
+    "status_rows",
+    "show_current_land",
+    "show_previous_status",
+)
+# Jeem-only arrangement keys.
+PDF_FORMAT_KEYS_JEEM = ("pdf_section_layout", "pdf_direction")
 
 # v0.2.74: PDF-only header detail options. Each detail line can be hidden in
 # the PDF; the source, disclaimer, and note text can be overridden. The totals
@@ -345,6 +395,176 @@ def apply_heading_template(
     return merged
 
 
+def _normalize_pdf_form(form: Any) -> str:
+    """Return ``bay`` or ``jeem``; reject anything else."""
+    key = str(form or "").strip().casefold()
+    if key not in PDF_FORMAT_FORMS:
+        raise ValueError("Unknown naqsha form; expected 'bay' or 'jeem'.")
+    return key
+
+
+def pdf_format_keys(form: Any = "bay") -> tuple[str, ...]:
+    """Return the settings keys a preset stores for ``form``."""
+    key = _normalize_pdf_form(form)
+    if key == "jeem":
+        return PDF_FORMAT_KEYS_BASE + PDF_FORMAT_KEYS_JEEM
+    return PDF_FORMAT_KEYS_BASE
+
+
+def _pdf_formats_key(form: Any = "bay") -> str:
+    return f"{PDF_FORMATS_KEY_PREFIX}.{_normalize_pdf_form(form)}"
+
+
+def pdf_format_snapshot(settings: Any, form: Any = "bay") -> dict[str, Any]:
+    """Copy the capturable PDF setup from ``settings`` for one form.
+
+    Only whitelisted keys that actually exist are copied, so a missing
+    ``status_rows`` (row layout) does not invent an empty board layout.
+    Nested lists/dicts are deep-copied so a saved preset cannot alias the live
+    settings map.
+    """
+    source = settings if isinstance(settings, dict) else {}
+    keys = pdf_format_keys(form)
+    return {
+        key: copy.deepcopy(source[key])
+        for key in keys
+        if key in source
+    }
+
+
+def _normalize_pdf_format_values(raw: Any, form: Any) -> dict[str, Any]:
+    allowed = set(pdf_format_keys(form))
+    source = raw if isinstance(raw, dict) else {}
+    result: dict[str, Any] = {}
+    for key, value in source.items():
+        key_text = str(key)
+        if key_text in allowed:
+            result[key_text] = copy.deepcopy(value)
+    return result
+
+
+def normalize_pdf_formats(
+    raw: Any, form: Any = "bay",
+) -> list[dict[str, Any]]:
+    """Validate one form's saved format list.
+
+    Each usable entry is ``{"name": str, "values": {setting: value}}``. Names
+    are compared case-insensitively (first occurrence wins), malformed entries
+    are dropped, and the list is capped. Values are only filtered to the
+    whitelist; the Bay/Jeem settings normalizer validates them again on apply.
+    """
+    pdf_format_keys(form)  # validate the form early
+    source = raw if isinstance(raw, (list, tuple)) else []
+    result: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for item in source:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[
+            :MAX_PDF_FORMAT_NAME_LENGTH
+        ]
+        if not name:
+            continue
+        signature = name.casefold()
+        if signature in seen_names:
+            continue
+        values = _normalize_pdf_format_values(item.get("values"), form)
+        if not values:
+            continue
+        seen_names.add(signature)
+        result.append({"name": name, "values": values})
+        if len(result) >= MAX_PDF_FORMAT_COUNT:
+            break
+    return result
+
+
+def get_pdf_formats(form: Any = "bay") -> list[dict[str, Any]]:
+    """Return saved presets for one form, tolerating missing/invalid storage."""
+    key = _pdf_formats_key(form)
+    try:
+        stored = get_setting(key, [])
+    except Exception:
+        return []
+    return normalize_pdf_formats(stored, form)
+
+
+def set_pdf_formats(
+    form: Any, values: Any,
+) -> list[dict[str, Any]]:
+    """Validate and persist one form's preset list."""
+    normalized = normalize_pdf_formats(values, form)
+    set_setting(_pdf_formats_key(form), normalized)
+    return normalized
+
+
+def save_pdf_format(
+    form: Any, name: Any, settings: Any,
+) -> list[dict[str, Any]]:
+    """Save the current PDF setup under ``name`` and return the list.
+
+    Saving an existing name (case-insensitive) replaces its stored values.
+    The oldest preset is dropped when the per-form limit is reached.
+    """
+    clean_name = str(name or "").strip()[:MAX_PDF_FORMAT_NAME_LENGTH]
+    if not clean_name:
+        raise ValueError("A PDF format needs a name.")
+    values = pdf_format_snapshot(settings, form)
+    if not values:
+        raise ValueError("There is no PDF setup to save.")
+    signature = clean_name.casefold()
+    formats = [
+        item
+        for item in get_pdf_formats(form)
+        if str(item.get("name") or "").casefold() != signature
+    ]
+    formats.append({"name": clean_name, "values": values})
+    if len(formats) > MAX_PDF_FORMAT_COUNT:
+        formats = formats[-MAX_PDF_FORMAT_COUNT:]
+    return set_pdf_formats(form, formats)
+
+
+def delete_pdf_format(
+    form: Any, name: Any,
+) -> list[dict[str, Any]]:
+    """Remove one named preset and return the remaining list."""
+    target = str(name or "").strip().casefold()
+    formats = [
+        item
+        for item in get_pdf_formats(form)
+        if str(item.get("name") or "").casefold() != target
+    ]
+    return set_pdf_formats(form, formats)
+
+
+def apply_pdf_format(
+    preset: dict[str, Any] | None,
+    current_settings: Any,
+    form: Any = "bay",
+) -> dict[str, Any]:
+    """Merge a preset's captured values over the current settings.
+
+    The merged map is normally passed through the form's settings normalizer
+    (``set_bay_settings`` / ``set_jeem_settings``) by the caller, so invalid
+    or obsolete values fall back safely and keys the form does not use are
+    discarded.
+    """
+    merged = (
+        dict(current_settings)
+        if isinstance(current_settings, dict) else {}
+    )
+    if not isinstance(preset, dict):
+        return merged
+    values = preset.get("values")
+    if not isinstance(values, dict):
+        return merged
+    allowed = set(pdf_format_keys(form))
+    for key, value in values.items():
+        key_text = str(key)
+        if key_text in allowed:
+            merged[key_text] = copy.deepcopy(value)
+    return merged
+
+
 def normalize_custom_mm(value: Any) -> str | None:
     """Return a canonical custom dimension string, or ``None`` if invalid."""
     try:
@@ -403,11 +623,14 @@ def normalize_pdf_page_setup(raw: Any = None) -> dict[str, str]:
 
 
 def normalize_hidden_columns(raw: Any = None) -> dict[str, list[str]]:
-    """Validate a saved ``{table_group: [column keys]}`` PDF-only map.
+    """Validate a saved ``{table_group: [column keys]}`` map.
 
-    Empty groups are dropped so "no hidden columns" is simply an empty dict.
-    Values are kept as plain strings; unknown column keys are harmless because
-    the PDF builders only match keys that actually exist in a table.
+    The same validator backs both the all-output ``hidden_columns`` setting
+    (v0.2.78: screen summary tables, Excel, and PDF) and the older PDF-only
+    ``pdf_hidden_columns`` setting. Empty groups are dropped so "no hidden
+    columns" is simply an empty dict. Values are kept as plain strings; unknown
+    column keys are harmless because the builders only match keys that
+    actually exist in a table.
     """
     source = raw if isinstance(raw, dict) else {}
     result: dict[str, list[str]] = {}
@@ -433,6 +656,22 @@ def normalize_hidden_columns(raw: Any = None) -> dict[str, list[str]]:
     return result
 
 
+def filter_column_indices(
+    keys: list[str] | tuple[str, ...],
+    hidden: list[str] | tuple[str, ...] | set[str] | None,
+) -> list[int]:
+    """Return the indices of ``keys`` that are not in ``hidden``.
+
+    Callers that keep a parallel list (for example screen table widths) use the
+    same indices so a filtered table stays aligned.
+    """
+    hidden_set = {str(key) for key in (hidden or []) if str(key)}
+    return [
+        index for index, key in enumerate(keys)
+        if str(key) not in hidden_set
+    ]
+
+
 def filter_columns(
     headers: list[str],
     rows: list[list[str]],
@@ -440,19 +679,16 @@ def filter_columns(
     keys: list[str] | tuple[str, ...],
     hidden: list[str] | tuple[str, ...] | set[str] | None,
 ) -> tuple[list[str], list[list[str]], list[str] | None]:
-    """Drop hidden columns from a PDF table, keeping row alignment.
+    """Drop hidden columns from a table, keeping row alignment.
 
-    Screen and Excel builders never call this; the hidden selection is
-    PDF-only. If every column is hidden the headers/rows come back empty and
-    the caller can skip the table instead of rendering a broken one.
+    Used by the PDF builders and (v0.2.78) the Excel builders and screen
+    summary tables. If every column is hidden the headers/rows come back empty
+    and the caller can skip the table instead of rendering a broken one.
     """
     hidden_set = {str(key) for key in (hidden or []) if str(key)}
     if not hidden_set:
         return headers, rows, total_row
-    keep = [
-        index for index, key in enumerate(keys)
-        if str(key) not in hidden_set
-    ]
+    keep = filter_column_indices(keys, hidden_set)
     if not keep:
         return [], [], (None if total_row is None else [])
     filtered_headers = [headers[index] for index in keep]

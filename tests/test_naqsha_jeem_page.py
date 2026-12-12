@@ -6,8 +6,10 @@ from types import SimpleNamespace
 
 import flet as ft
 
+from services import naqsha_font_service
 from services import naqsha_jeem_service as jeem
 from services import naqsha_service
+from services import naqsha_pdf_service as pdf
 from ui.pages import naqsha
 
 
@@ -1143,6 +1145,117 @@ def test_jeem_pdf_page_setup_dialog_saves_standard_size(monkeypatch):
     assert state["settings"]["pdf_custom_height_mm"] == "297"
 
 
+def test_jeem_pdf_fonts_dialog_saves_fonts_and_sizes(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+    _button(dialog, "PDF fonts…").on_click(object())
+    fonts_dialog = page.dialogs[-1]
+
+    entries = naqsha_font_service.list_system_fonts()
+    assert entries, "No system fonts were discovered"
+    table_heading = _dropdown_by_label(fonts_dialog, "Table heading font")
+    footer = _dropdown_by_label(fonts_dialog, "Footer font")
+    table_heading_size = _field_by_label(
+        fonts_dialog, "Table heading size (pt)",
+    )
+    body_size = _field_by_label(fonts_dialog, "Body size (pt)")
+    footer_size = _field_by_label(fonts_dialog, "Footer size (pt)")
+    assert table_heading.value == ""
+    assert footer.value == ""
+    assert table_heading_size.value == "6.1"
+    assert body_size.value == "8"
+    assert footer_size.value == "7"
+
+    table_heading.value = entries[0]["key"]
+    footer.value = entries[0]["key"]
+    table_heading_size.value = "7"
+    body_size.value = "9"
+    footer_size.value = "8.5"
+    _button(fonts_dialog, "Save PDF fonts").on_click(object())
+
+    assert state["settings"]["pdf_table_heading_font"] == entries[0]["key"]
+    assert state["settings"]["pdf_table_heading_size"] == "7"
+    assert state["settings"]["pdf_body_size"] == "9"
+    assert state["settings"]["pdf_footer_font"] == entries[0]["key"]
+    assert state["settings"]["pdf_footer_size"] == "8.5"
+
+
+def test_jeem_pdf_layout_dialog_saves_layout_and_direction(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+    _button(dialog, "PDF layout…").on_click(object())
+    layout_dialog = page.dialogs[-1]
+
+    layout = _dropdown_by_label(layout_dialog, "PDF section arrangement")
+    direction = _dropdown_by_label(layout_dialog, "PDF direction")
+    assert layout.value == "grouped"
+    assert direction.value == "auto"
+
+    layout.value = "classic"
+    direction.value = "rtl"
+    _button(layout_dialog, "Save PDF layout").on_click(object())
+
+    assert state["settings"]["pdf_section_layout"] == "classic"
+    assert state["settings"]["pdf_direction"] == "rtl"
+
+
+def test_jeem_pdf_formats_dialog_saves_and_applies_arrangement(monkeypatch):
+    presets = []
+
+    def fake_get(form):
+        assert form == "jeem"
+        return [dict(item) for item in presets]
+
+    def fake_save(form, name, settings):
+        assert form == "jeem"
+        presets.clear()
+        presets.append({
+            "name": name,
+            "values": pdf.pdf_format_snapshot(settings, form),
+        })
+        return [dict(item) for item in presets]
+
+    monkeypatch.setattr(naqsha, "get_pdf_formats", fake_get)
+    monkeypatch.setattr(naqsha, "save_pdf_format", fake_save)
+
+    state = _state()
+    state["settings"] = jeem.normalize_jeem_settings({
+        "pdf_section_layout": "classic",
+        "pdf_direction": "rtl",
+        "pdf_page_size": "LEGAL",
+        "heading_language": "english",
+    })
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    _button(dialog, "PDF formats…").on_click(object())
+    formats_dialog = page.dialogs[-1]
+    _field_by_label(formats_dialog, "Format name").value = "Classic setup"
+    _button(formats_dialog, "Save current setup").on_click(object())
+    assert [item["name"] for item in presets] == ["Classic setup"]
+    assert presets[0]["values"]["pdf_section_layout"] == "classic"
+    assert presets[0]["values"]["pdf_direction"] == "rtl"
+    _button(formats_dialog, "Cancel").on_click(object())
+
+    state["settings"] = jeem.normalize_jeem_settings({
+        "pdf_section_layout": "grouped",
+        "pdf_direction": "auto",
+        "pdf_page_size": "A4",
+        "heading_language": "english",
+    })
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+    _button(dialog, "PDF formats…").on_click(object())
+    formats_dialog = page.dialogs[-1]
+    _dropdown_by_label(
+        formats_dialog, "Saved PDF formats",
+    ).value = "Classic setup"
+    _button(formats_dialog, "Apply").on_click(object())
+
+    assert state["settings"]["pdf_section_layout"] == "classic"
+    assert state["settings"]["pdf_direction"] == "rtl"
+    assert state["settings"]["pdf_page_size"] == "LEGAL"
+    assert state["settings"]["heading_language"] == "english"
+
+
 def test_jeem_status_layout_and_current_land_toggle(monkeypatch):
     state = _state()
     page, _root, dialog = _open_jeem(monkeypatch, state)
@@ -1256,6 +1369,63 @@ def test_jeem_pdf_columns_dialog_saves_hidden_columns(monkeypatch):
     assert hidden["previous_land"] == ["land_type"]
     assert hidden["current_owner"] == ["share"]
     assert hidden["previous_owner"] == ["share"]
+
+
+def test_jeem_columns_dialog_saves_all_output_hidden_columns(monkeypatch):
+    state = _state()
+    state["settings"] = jeem.normalize_jeem_settings({
+        "heading_language": "english",
+    })
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    _button(dialog, "Columns…").on_click(object())
+    columns_dialog = page.dialogs[-1]
+    wanda_name = _checkbox_by_label(columns_dialog, "Wanda name")
+    assert wanda_name.value is True
+    wanda_name.value = False
+    _button(columns_dialog, "Save columns").on_click(object())
+
+    assert state["settings"]["hidden_columns"] == {
+        "wanda_summary": ["wanda_name"],
+    }
+    # The PDF-only selection is a separate setting and stays untouched.
+    assert state["settings"]["pdf_hidden_columns"] == {}
+
+
+def test_jeem_screen_summary_respects_all_output_hidden_columns(monkeypatch):
+    state = _state()
+    state["settings"] = jeem.normalize_jeem_settings({
+        "heading_language": "english",
+        "show_previous_status": True,
+        "show_current_land": True,
+        "hidden_columns": {
+            "previous_owner": ["share"],
+            "previous_land": ["land_type"],
+        },
+    })
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    texts = _all_texts(dialog)
+    assert "Share" not in texts
+    assert "Land type" not in texts
+    assert "Owner name" in texts
+    assert "Land area" in texts
+
+
+def test_jeem_screen_summary_handles_all_hidden_columns(monkeypatch):
+    state = _state()
+    state["settings"] = jeem.normalize_jeem_settings({
+        "heading_language": "english",
+        "show_previous_status": True,
+        "hidden_columns": {
+            "previous_owner": [
+                "owner_name", "share", "ownership_area",
+            ],
+        },
+    })
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    assert "All columns are hidden for this table." in _all_texts(dialog)
 
 
 def test_jeem_top_heading_dialog_saves_title_and_visibility(monkeypatch):

@@ -36,10 +36,10 @@ from reportlab.platypus import (
 
 from services.naqsha_layout_service import (
     pdf_file_token,
-    pdf_unicode_font_name,
     print_naqsha_pdf,
     shape_pdf_text,
 )
+from services import naqsha_font_service
 from services import naqsha_pdf_service
 from services import naqsha_service
 
@@ -67,6 +67,11 @@ BAY_STATUS_COLUMN_KEY = "status"
 BAY_PREVIOUS_OWNER_COLUMN_KEYS = ("owner_name", "share", "ownership_area")
 BAY_PREVIOUS_LAND_COLUMN_KEYS = (
     "square_no", "killa_no", "land_type", "land_area",
+)
+# v0.2.78: column keys for the read-only current-owner status block (section A)
+# so its Excel copy can honour the all-output hidden selection.
+BAY_CURRENT_OWNER_COLUMN_KEYS = (
+    "owner_name", "share", "ownership_area", "possession_area",
 )
 
 # Dialog metadata for the PDF-only column picker. The page may append custom
@@ -193,20 +198,28 @@ def _pdf_show_title(document: dict[str, Any]) -> bool:
     return bool(settings.get("pdf_show_title", True))
 
 
+def _all_hidden_columns(document: dict[str, Any], group: str) -> list[str]:
+    """Return the saved all-output hidden keys for one table group.
+
+    These apply to the screen summary tables, Excel, and PDF. Editable entry
+    rows ignore them so an input column is never removed.
+    """
+    settings = document.get("settings") or {}
+    return naqsha_pdf_service.normalize_hidden_columns(
+        settings.get("hidden_columns"),
+    ).get(group, [])
+
+
 def _hidden_columns(document: dict[str, Any], group: str) -> list[str]:
-    """Return the saved PDF-only hidden column keys for one table group."""
-    raw = (document.get("settings") or {}).get("pdf_hidden_columns") or {}
-    if not isinstance(raw, dict):
-        return []
-    values = raw.get(group) or []
-    if isinstance(values, str):
-        return [
-            part.strip() for part in values.replace(",", " ").split()
-            if part.strip()
-        ]
-    if isinstance(values, (list, tuple, set)):
-        return [str(value).strip() for value in values if str(value).strip()]
-    return []
+    """Return the effective PDF-hidden keys: all-output plus PDF-only."""
+    settings = document.get("settings") or {}
+    combined = list(_all_hidden_columns(document, group))
+    for key in naqsha_pdf_service.normalize_hidden_columns(
+        settings.get("pdf_hidden_columns"),
+    ).get(group, []):
+        if key not in combined:
+            combined.append(key)
+    return combined
 
 
 def bay_main_column_keys(document: dict[str, Any]) -> list[str]:
@@ -561,14 +574,26 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
         title=_text(document.get("title")) or "Naqsha Bay",
         author="Land Office Manager",
     )
-    font_name = pdf_unicode_font_name()
+    fonts = naqsha_font_service.resolve_pdf_fonts(document.get("settings"))
+    roles = fonts["fonts"]
+    heading_font = roles["heading"]["font_name"]
+    heading_size = roles["heading"]["font_size"]
+    table_heading_font = roles["table_heading"]["font_name"]
+    table_heading_size = roles["table_heading"]["font_size"]
+    body_font = roles["body"]["font_name"]
+    body_size = roles["body"]["font_size"]
+    footer_font = roles["footer"]["font_name"]
+    footer_size = roles["footer"]["font_size"]
+    cell_size = naqsha_font_service.table_body_size(body_size)
+    section_size = naqsha_font_service.section_heading_size(heading_size, "bay")
+    font_name = body_font
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
         "BayTitle",
         parent=styles["Title"],
-        fontName=font_name,
-        fontSize=15,
-        leading=18,
+        fontName=heading_font,
+        fontSize=heading_size,
+        leading=round(heading_size * 1.2, 2),
         alignment=TA_CENTER,
         textColor=colors.HexColor("#1F4E78"),
         spaceAfter=3 * mm,
@@ -576,30 +601,32 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
     body = ParagraphStyle(
         "BayBody",
         parent=styles["BodyText"],
-        fontName=font_name,
-        fontSize=8,
-        leading=11,
+        fontName=body_font,
+        fontSize=body_size,
+        leading=round(body_size * 1.375, 2),
         wordWrap="LTR",
         textColor=colors.HexColor("#334155"),
     )
     cell_style = ParagraphStyle(
         "BayCell",
         parent=body,
-        fontSize=6.1,
-        leading=7.6,
+        fontSize=cell_size,
+        leading=round(cell_size * 1.25, 2),
     )
     header_style = ParagraphStyle(
         "BayHeader",
         parent=cell_style,
+        fontName=table_heading_font,
         textColor=colors.white,
-        fontSize=6.1,
-        leading=7.6,
+        fontSize=table_heading_size,
+        leading=round(table_heading_size * 1.25, 2),
     )
     wanda_style = ParagraphStyle(
         "BaySection",
         parent=body,
-        fontSize=9,
-        leading=12,
+        fontName=heading_font,
+        fontSize=section_size,
+        leading=round(section_size * 1.33, 2),
         textColor=colors.HexColor("#1F4E78"),
         spaceBefore=2 * mm,
         spaceAfter=1 * mm,
@@ -665,7 +692,9 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
         ))
         story.append(Spacer(1, 1.5 * mm))
 
-    warnings = list(document.get("warnings") or [])
+    warnings = list(fonts.get("warnings") or []) + list(
+        document.get("warnings") or []
+    )
     if warnings:
         story.append(Spacer(1, 3 * mm))
         story.append(Paragraph("Warnings", body))
@@ -676,7 +705,7 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
 
     def footer(canvas, _pdf):
         canvas.saveState()
-        canvas.setFont(font_name, 7)
+        canvas.setFont(footer_font, footer_size)
         canvas.setFillColor(colors.HexColor("#64748B"))
         canvas.drawString(
             10 * mm, 6 * mm,
@@ -764,6 +793,11 @@ def build_bay_excel(document: dict[str, Any]) -> bytes:
     """Build a formatted Bay workbook from one frozen Bay document."""
     generated = _display_datetime(document.get("generated_at"))
     headers, rows, total_row = bay_table(document)
+    headers, rows, total_row = naqsha_pdf_service.filter_columns(
+        headers, rows, total_row,
+        bay_main_column_keys(document),
+        _all_hidden_columns(document, "main"),
+    )
     column_count = max(1, len(headers))
 
     workbook = Workbook()
@@ -807,6 +841,21 @@ def build_bay_excel(document: dict[str, Any]) -> bytes:
         headers_block, rows_block = blocks.get(code, ([], []))
         if not rows_block:
             continue
+        if code == "A":
+            keys = BAY_CURRENT_OWNER_COLUMN_KEYS
+            group = "main"
+        elif code == "C":
+            keys = BAY_PREVIOUS_OWNER_COLUMN_KEYS
+            group = "previous_owner"
+        else:
+            keys = BAY_PREVIOUS_LAND_COLUMN_KEYS
+            group = "previous_land"
+        headers_block, rows_block, _ = naqsha_pdf_service.filter_columns(
+            headers_block, rows_block, None,
+            keys, _all_hidden_columns(document, group),
+        )
+        if not rows_block:
+            continue
         caption_cell = status_sheet.cell(
             row=status_row, column=1,
             value=status_section_caption(document, code),
@@ -827,6 +876,16 @@ def build_bay_excel(document: dict[str, Any]) -> bytes:
         previous_sheet["A1"].font = _TITLE_FONT
         previous_row = 3
         owner_table, land_table = bay_previous_tables(document)
+        owner_table = naqsha_pdf_service.filter_columns(
+            owner_table[0], owner_table[1], None,
+            BAY_PREVIOUS_OWNER_COLUMN_KEYS,
+            _all_hidden_columns(document, "previous_owner"),
+        )[:2]
+        land_table = naqsha_pdf_service.filter_columns(
+            land_table[0], land_table[1], None,
+            BAY_PREVIOUS_LAND_COLUMN_KEYS,
+            _all_hidden_columns(document, "previous_land"),
+        )[:2]
         for headers_block, rows_block in (owner_table, land_table):
             if rows_block:
                 previous_row = _write_table(

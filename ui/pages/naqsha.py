@@ -94,6 +94,8 @@ from services.naqsha_bay_service import (
 from services.naqsha_bay_output_service import (
     BAY_EXPORT_DISCLAIMER,
     BAY_PDF_COLUMN_GROUPS,
+    BAY_PREVIOUS_LAND_COLUMN_KEYS,
+    BAY_PREVIOUS_OWNER_COLUMN_KEYS,
     bay_excel_filename,
     bay_pdf_filename,
     build_bay_excel,
@@ -104,6 +106,7 @@ from services.naqsha_jeem_service import (
     JEEM_AREA_FORMAT_LABELS,
     JEEM_AREA_FORMATS,
     MINIMUM_WANDAS,
+    PDF_SECTION_LAYOUTS,
     NaqshaJeemError,
     area_entry_text,
     build_auto_wanda,
@@ -123,8 +126,11 @@ from services.naqsha_jeem_service import (
     validate_jeem_plan,
 )
 from services.naqsha_jeem_output_service import (
+    JEEM_CURRENT_LAND_SUMMARY_KEYS,
     JEEM_EXPORT_DISCLAIMER,
     JEEM_PDF_COLUMN_GROUPS,
+    JEEM_PREVIOUS_LAND_COLUMN_KEYS,
+    JEEM_PREVIOUS_OWNER_COLUMN_KEYS,
     build_jeem_excel,
     build_jeem_pdf,
     jeem_excel_filename,
@@ -207,17 +213,23 @@ from services.naqsha_service import (
     visible_status_rows,
     visible_status_sections,
 )
+from services import naqsha_font_service
 from services.naqsha_pdf_service import (
     PDF_PAGE_SIZE_CUSTOM,
     PDF_PAGE_SIZE_LABELS,
     PDF_PAGE_SIZE_NAMES,
     apply_heading_template,
+    apply_pdf_format,
     delete_heading_template,
+    delete_pdf_format,
+    filter_column_indices,
     get_heading_templates,
+    get_pdf_formats,
     normalize_custom_mm,
     normalize_hidden_columns,
     normalize_pdf_page_setup,
     save_heading_template,
+    save_pdf_format,
 )
 from services.dc_rate_service import is_signal_race_error
 from services.settings_service import get_default_file_location
@@ -1005,6 +1017,184 @@ def _open_pdf_page_setup_dialog(
     ))
 
 
+def _open_pdf_fonts_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    form_label: str,
+    page_rtl: bool = False,
+) -> None:
+    """Open the saved heading/table/body/footer font editor.
+
+    The picker lists every discoverable system TTF/OTF file. The selected
+    fonts are stored by file name and applied to the PDF only. A font that
+    cannot be loaded or lacks Urdu glyphs is reported here and falls back to
+    the built-in Unicode font when the PDF is generated.
+    """
+    settings = get_settings() or {}
+    current = naqsha_font_service.normalize_pdf_font_settings(settings)
+    font_entries = naqsha_font_service.list_system_fonts(refresh=True)
+    known_keys = {entry["key"].casefold() for entry in font_entries}
+
+    def resolved_key(raw: Any) -> str:
+        clean = naqsha_font_service.normalize_pdf_font_key(raw)
+        if not clean:
+            return ""
+        for entry in font_entries:
+            if entry["key"].casefold() == clean.casefold():
+                return entry["key"]
+        return clean
+
+    def dropdown_options(saved_key: str) -> list[ft.dropdown.Option]:
+        options = [ft.dropdown.Option("", "Default Unicode font")]
+        for entry in font_entries:
+            options.append(
+                ft.dropdown.Option(entry["key"], entry["label"])
+            )
+        if saved_key and saved_key.casefold() not in known_keys:
+            options.append(ft.dropdown.Option(
+                saved_key, f"{saved_key} (not found)",
+            ))
+        return options
+
+    font_dropdowns: dict[str, ft.Dropdown] = {}
+    size_fields: dict[str, ft.TextField] = {}
+    font_hints: dict[str, ft.Text] = {}
+    rows: list[ft.Control] = [
+        ft.Text(
+            "Choose the PDF fonts and sizes. The picker lists every TTF/OTF "
+            "font installed on this computer. A font that cannot load or "
+            "does not include Urdu glyphs falls back to the built-in Unicode "
+            "font and prints a warning in the PDF. Screen and Excel output "
+            "are unchanged.",
+            size=11, color="#64748B", selectable=True,
+        ),
+    ]
+
+    def refresh_font_hint(role: str, _=None) -> None:
+        key = naqsha_font_service.normalize_pdf_font_key(
+            font_dropdowns[role].value,
+        )
+        status = naqsha_font_service.font_status(key)
+        hint = font_hints[role]
+        hint.value = status["message"]
+        hint.color = (
+            "#15803D"
+            if status["available"] and status["urdu"]
+            else "#B45309"
+        )
+        page.update()
+
+    for role in naqsha_font_service.PDF_FONT_ROLES:
+        label = naqsha_font_service.PDF_FONT_ROLE_LABELS[role]
+        saved_key = resolved_key(current[f"pdf_{role}_font"])
+        dropdown = ft.Dropdown(
+            label=f"{label} font",
+            width=340,
+            value=saved_key,
+            options=dropdown_options(saved_key),
+            enable_filter=True,
+            menu_height=320,
+        )
+        size_field = ft.TextField(
+            label=f"{label} size (pt)",
+            width=150,
+            text_size=12,
+            value=current[f"pdf_{role}_size"],
+        )
+        hint = ft.Text("", size=10, color="#64748B", selectable=True)
+        font_dropdowns[role] = dropdown
+        size_fields[role] = size_field
+        font_hints[role] = hint
+        dropdown.on_select = (
+            lambda _event, role=role: refresh_font_hint(role)
+        )
+        rows.append(ft.Column([
+            ft.Row(
+                [dropdown, size_field], wrap=True, spacing=12,
+                rtl=page_rtl,
+            ),
+            hint,
+        ], spacing=2, tight=True))
+        refresh_font_hint(role)
+
+    table_hint = ft.Text("", size=10, color="#64748B", selectable=True)
+    rows.append(table_hint)
+
+    def refresh_table_hint(_=None) -> None:
+        parsed = naqsha_font_service.parse_pdf_font_size(
+            "body", size_fields["body"].value,
+        )
+        if parsed is None:
+            table_hint.value = (
+                "Enter a valid body size to see the compact table-row size."
+            )
+        else:
+            table_hint.value = (
+                "Table rows print at "
+                f"{naqsha_font_service.table_body_size(parsed):g} pt, a "
+                "compact size derived from the body size."
+            )
+        page.update()
+
+    size_fields["body"].on_change = refresh_table_hint
+    refresh_table_hint()
+
+    dialog_status = ft.Text(
+        "", size=11, color="#B91C1C", selectable=True,
+    )
+    rows.append(dialog_status)
+
+    def save_fonts(_=None) -> None:
+        changes: dict[str, str] = {}
+        for role in naqsha_font_service.PDF_FONT_ROLES:
+            parsed = naqsha_font_service.parse_pdf_font_size(
+                role, size_fields[role].value,
+            )
+            if parsed is None:
+                minimum, maximum, _default = (
+                    naqsha_font_service.PDF_FONT_SIZE_RANGES[role]
+                )
+                dialog_status.value = (
+                    f"{naqsha_font_service.PDF_FONT_ROLE_LABELS[role]} size "
+                    f"must be between {minimum} and {maximum} pt."
+                )
+                page.update()
+                return
+            changes[f"pdf_{role}_font"] = (
+                naqsha_font_service.normalize_pdf_font_key(
+                    font_dropdowns[role].value,
+                )
+            )
+            changes[f"pdf_{role}_size"] = (
+                naqsha_font_service.normalize_pdf_font_size(
+                    role, size_fields[role].value,
+                )
+            )
+        saved = on_save(**changes)
+        if saved:
+            page.pop_dialog()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"PDF fonts — {form_label}"),
+        content=ft.Container(
+            ft.Column(rows, spacing=10, scroll=ft.ScrollMode.AUTO),
+            width=620,
+            height=540,
+        ),
+        actions=[
+            ft.TextButton(
+                "Cancel", on_click=lambda _: page.pop_dialog(),
+            ),
+            ft.FilledButton(
+                "Save PDF fonts", on_click=save_fonts,
+            ),
+        ],
+    ))
+
+
 def _open_top_heading_dialog(
     page: ft.Page,
     *,
@@ -1187,6 +1377,78 @@ def _open_top_heading_dialog(
     refresh_templates()
 
 
+def _open_pdf_layout_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    form_label: str,
+    page_rtl: bool = False,
+) -> None:
+    """Choose the Jeem PDF section arrangement and reading direction.
+
+    ``classic`` keeps the existing A/B/C/D section order. ``grouped`` prints
+    the saved previous owners/land first, then each Wanda's owners and assigned
+    land together. ``auto`` direction follows the heading language.
+    """
+    settings = get_settings() or {}
+    layout_options = [
+        ft.DropdownOption(key=key, text=label)
+        for key, label in PDF_SECTION_LAYOUTS.items()
+    ]
+    layout_dropdown = ft.Dropdown(
+        label="PDF section arrangement",
+        value=str(settings.get("pdf_section_layout") or "classic"),
+        options=layout_options,
+        width=440,
+    )
+    direction_dropdown = ft.Dropdown(
+        label="PDF direction",
+        value=str(settings.get("pdf_direction") or "auto"),
+        options=[
+            ft.DropdownOption(key="auto", text="Auto (follow heading language)"),
+            ft.DropdownOption(key="ltr", text="Left to right"),
+            ft.DropdownOption(key="rtl", text="Right to left"),
+        ],
+        width=440,
+    )
+
+    def save_layout(_=None) -> None:
+        saved = on_save(
+            pdf_section_layout=str(layout_dropdown.value or "classic"),
+            pdf_direction=str(direction_dropdown.value or "auto"),
+        )
+        if saved:
+            page.pop_dialog()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"PDF layout — {form_label}"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text(
+                    "Classic keeps the current A/B/C/D section order. "
+                    "Grouped prints the previous owners and land first, then "
+                    "each Wanda's owners and assigned land. Auto direction "
+                    "uses right-to-left when the heading language is Urdu.",
+                    size=11, color="#64748B", selectable=True,
+                ),
+                layout_dropdown,
+                direction_dropdown,
+            ], spacing=10, tight=True, rtl=page_rtl),
+            width=520,
+        ),
+        actions=[
+            ft.TextButton(
+                "Cancel", on_click=lambda _: page.pop_dialog(),
+            ),
+            ft.FilledButton(
+                "Save PDF layout", on_click=save_layout,
+            ),
+        ],
+    ))
+
+
 def _open_pdf_header_dialog(
     page: ft.Page,
     *,
@@ -1308,24 +1570,40 @@ def _open_pdf_header_dialog(
     ))
 
 
-def _open_pdf_columns_dialog(
+def _open_columns_dialog(
     page: ft.Page,
     *,
     get_settings,
     on_save,
     groups: list[tuple[str, str, list[tuple[str, str]]]],
     form_label: str,
+    setting_key: str = "hidden_columns",
+    title: str = "Columns",
+    explanation: str | None = None,
     page_rtl: bool = False,
 ) -> None:
-    """Choose which table columns are hidden in PDF output only.
+    """Choose which table columns are hidden for one saved column map.
 
     Each group is ``(saved_key, label, [(column_key, column_label), ...])``.
-    Unchecked columns are stored in ``pdf_hidden_columns`` and dropped only
-    while building the PDF; the screen table and Excel workbooks keep every
-    column.
+    The default ``hidden_columns`` map drops unchecked columns from the
+    on-screen read-only summary tables, Excel, and PDF. The older
+    ``pdf_hidden_columns`` map drops them from the PDF only. Editable entry
+    rows always keep every field.
     """
     settings = get_settings() or {}
-    hidden_map = normalize_hidden_columns(settings.get("pdf_hidden_columns"))
+    hidden_map = normalize_hidden_columns(settings.get(setting_key))
+    if explanation is None:
+        if setting_key == "pdf_hidden_columns":
+            explanation = (
+                "Uncheck a column to leave it out of the PDF only. The "
+                "on-screen table and Excel workbooks keep every column."
+            )
+        else:
+            explanation = (
+                "Uncheck a column to hide it in the on-screen summary "
+                "tables, Excel, and the PDF. Editable entry rows keep every "
+                "field."
+            )
     boxes: dict[str, list[tuple[str, ft.Checkbox]]] = {}
     group_controls: list[ft.Control] = []
 
@@ -1376,21 +1654,16 @@ def _open_pdf_columns_dialog(
             ]
             if hidden_keys:
                 result[group_key] = hidden_keys
-        saved = on_save(pdf_hidden_columns=result)
+        saved = on_save(**{setting_key: result})
         if saved:
             page.pop_dialog()
 
     page.show_dialog(ft.AlertDialog(
         modal=True,
-        title=ft.Text(f"PDF columns — {form_label}"),
+        title=ft.Text(f"{title} — {form_label}"),
         content=ft.Container(
             ft.Column([
-                ft.Text(
-                    "Uncheck a column to leave it out of the PDF only. "
-                    "The on-screen table and Excel workbooks keep every "
-                    "column.",
-                    size=11, color="#64748B",
-                ),
+                ft.Text(explanation, size=11, color="#64748B"),
                 *group_controls,
             ], spacing=8, scroll=ft.ScrollMode.AUTO),
             width=640,
@@ -1404,6 +1677,180 @@ def _open_pdf_columns_dialog(
             ),
         ],
     ))
+
+
+def _open_pdf_columns_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    groups: list[tuple[str, str, list[tuple[str, str]]]],
+    form_label: str,
+    page_rtl: bool = False,
+) -> None:
+    """Choose which table columns are hidden in PDF output only."""
+    _open_columns_dialog(
+        page,
+        get_settings=get_settings,
+        on_save=on_save,
+        groups=groups,
+        form_label=form_label,
+        setting_key="pdf_hidden_columns",
+        title="PDF columns",
+        page_rtl=page_rtl,
+    )
+
+
+def _open_pdf_formats_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    form: str,
+    form_label: str,
+    page_rtl: bool = False,
+) -> None:
+    """Save, apply, and delete full PDF format presets for one form.
+
+    A preset captures the page setup, top heading, header details/text, fonts
+    and sizes, both column-hiding maps, and the status/section arrangement. It
+    does not capture general form settings such as heading language or export
+    area unit. Applying a preset merges its values over the current settings
+    and lets the form normalizer validate them.
+    """
+    status = ft.Text("", size=11, color="#475569", selectable=True)
+    name_field = ft.TextField(
+        label="Format name", width=300, text_size=12,
+    )
+    format_picker = ft.Dropdown(
+        label="Saved PDF formats", width=300, text_size=12, options=[],
+    )
+
+    def refresh_formats() -> None:
+        try:
+            formats = get_pdf_formats(form)
+        except Exception as exc:
+            status.value = f"Could not load PDF formats: {exc}"
+            status.color = "#B91C1C"
+            page.update()
+            return
+        format_picker.options = [
+            ft.dropdown.Option(item["name"]) for item in formats
+        ]
+        if format_picker.value not in {
+            item["name"] for item in formats
+        }:
+            format_picker.value = None
+        page.update()
+
+    def save_format(_=None) -> None:
+        name = (name_field.value or "").strip()
+        if not name:
+            status.value = "Enter a format name first."
+            status.color = "#B91C1C"
+            page.update()
+            return
+        try:
+            save_pdf_format(form, name, get_settings() or {})
+        except Exception as exc:
+            status.value = f"Could not save the PDF format: {exc}"
+            status.color = "#B91C1C"
+            page.update()
+            return
+        name_field.value = ""
+        status.value = f"PDF format '{name}' saved."
+        status.color = "#047857"
+        refresh_formats()
+
+    def apply_format(_=None) -> None:
+        name = str(format_picker.value or "").strip()
+        if not name:
+            status.value = "Choose a saved PDF format first."
+            status.color = "#B91C1C"
+            page.update()
+            return
+        try:
+            formats = get_pdf_formats(form)
+        except Exception as exc:
+            status.value = f"Could not load PDF formats: {exc}"
+            status.color = "#B91C1C"
+            page.update()
+            return
+        chosen = next(
+            (item for item in formats if item["name"] == name), None,
+        )
+        if chosen is None:
+            status.value = "Choose a saved PDF format first."
+            status.color = "#B91C1C"
+            page.update()
+            return
+        merged = apply_pdf_format(chosen, get_settings() or {}, form)
+        if not chosen.get("values"):
+            status.value = "That format has no saved settings."
+            status.color = "#B91C1C"
+            page.update()
+            return
+        if on_save(**merged):
+            page.pop_dialog()
+
+    def remove_format(_=None) -> None:
+        name = str(format_picker.value or "").strip()
+        if not name:
+            status.value = "Choose a saved PDF format first."
+            status.color = "#B91C1C"
+            page.update()
+            return
+        try:
+            delete_pdf_format(form, name)
+        except Exception as exc:
+            status.value = f"Could not delete the PDF format: {exc}"
+            status.color = "#B91C1C"
+            page.update()
+            return
+        status.value = f"PDF format '{name}' deleted."
+        status.color = "#475569"
+        refresh_formats()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"PDF formats — {form_label}"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text(
+                    "Save the current PDF setup as a named format. A format "
+                    "remembers the page size and orientation, top heading, "
+                    "header details and text, fonts and sizes, hidden columns, "
+                    "and the section arrangement. Heading language and export "
+                    "area unit stay unchanged.",
+                    size=11, color="#64748B", selectable=True,
+                ),
+                ft.Row(
+                    [name_field, ft.OutlinedButton(
+                        "Save current setup", on_click=save_format,
+                    )],
+                    wrap=True, spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.END,
+                ),
+                ft.Row(
+                    [format_picker, ft.OutlinedButton(
+                        "Apply", on_click=apply_format,
+                    ), ft.TextButton(
+                        "Delete", on_click=remove_format,
+                    )],
+                    wrap=True, spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.END,
+                ),
+                status,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO, rtl=page_rtl),
+            width=640,
+        ),
+        actions=[
+            ft.TextButton(
+                "Cancel", on_click=lambda _: page.pop_dialog(),
+            ),
+        ],
+    ))
+    refresh_formats()
 
 
 def _data_table(
@@ -4526,7 +4973,41 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         def _mini_table(
             title: str, headers: list[str], rows: list[list[Any]],
             widths: list[int],
+            *,
+            keys: list[str] | tuple[str, ...] | None = None,
+            group: str | None = None,
         ) -> ft.Column:
+            if keys is not None and group is not None:
+                hidden = normalize_hidden_columns(
+                    (settings_state["value"] or {}).get("hidden_columns"),
+                ).get(group, [])
+                keep = filter_column_indices(keys, hidden)
+                if not keep:
+                    return ft.Column([
+                        ft.Text(
+                            title, size=10, weight=ft.FontWeight.BOLD,
+                            color="#475569",
+                        ),
+                        ft.Text(
+                            "All columns are hidden for this table.",
+                            size=10, color="#64748B",
+                        ),
+                    ], spacing=1)
+                headers = [
+                    headers[index] for index in keep
+                    if index < len(headers)
+                ]
+                widths = [
+                    widths[index] for index in keep
+                    if index < len(widths)
+                ]
+                rows = [
+                    [
+                        row[index] if index < len(row) else ""
+                        for index in keep
+                    ]
+                    for row in rows
+                ]
             controls: list[ft.Control] = [ft.Text(
                 title, size=10, weight=ft.FontWeight.BOLD, color="#475569",
             )]
@@ -4595,6 +5076,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         heading_for("possession_area", settings),
                     ],
                     current_owner_rows, [150, 60, 95, 95],
+                    keys=(
+                        "owner_name", "share", "ownership_area",
+                        "possession_area",
+                    ),
+                    group="main",
                 ),
                 ft.Text(
                     f"{heading_for('total_ownership', settings)}: "
@@ -4648,6 +5134,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         heading_for("ownership_area", settings),
                     ],
                     previous_owner_rows, [160, 70, 100],
+                    keys=BAY_PREVIOUS_OWNER_COLUMN_KEYS,
+                    group="previous_owner",
                 ),
                 ft.Text(
                     f"{heading_for('total_ownership', settings)}: "
@@ -4668,6 +5156,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                             heading_for("land_area", settings),
                         ],
                         land_rows, [55, 55, 90, 100],
+                        keys=BAY_PREVIOUS_LAND_COLUMN_KEYS,
+                        group="previous_land",
                     ),
                     ft.Text(
                         f"{heading_for('total_possession', settings)}: "
@@ -4978,6 +5468,39 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     ),
                 ),
                 ft.OutlinedButton(
+                    "PDF fonts…",
+                    tooltip=(
+                        "Choose the saved heading, table heading, body, and "
+                        "footer fonts and sizes for the Bay PDF."
+                    ),
+                    on_click=lambda _=None: _open_pdf_fonts_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Bay",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "Columns…",
+                    tooltip=(
+                        "Hide selected columns in the Bay on-screen summary "
+                        "tables, Excel, and PDF. Editable entry rows keep "
+                        "every field."
+                    ),
+                    on_click=lambda _=None: _open_columns_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        groups=_bay_pdf_column_group_list(
+                            settings_state["value"],
+                            columns_state["value"],
+                        ),
+                        form_label="Bay",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
                     "PDF columns…",
                     tooltip="Leave selected columns out of the Bay PDF only.",
                     on_click=lambda _=None: _open_pdf_columns_dialog(
@@ -5017,6 +5540,21 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         on_save=_persist_settings,
                         form_label="Bay",
                         default_disclaimer=BAY_EXPORT_DISCLAIMER,
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "PDF formats…",
+                    tooltip=(
+                        "Save, apply, or delete a full Bay PDF setup and "
+                        "arrangement."
+                    ),
+                    on_click=lambda _=None: _open_pdf_formats_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form="bay",
+                        form_label="Bay",
                         page_rtl=page_rtl,
                     ),
                 ),
@@ -6948,6 +7486,38 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     ),
                 ),
                 ft.OutlinedButton(
+                    "PDF fonts…",
+                    tooltip=(
+                        "Choose the saved heading, table heading, body, and "
+                        "footer fonts and sizes for the Jeem PDF."
+                    ),
+                    on_click=lambda _=None: _open_pdf_fonts_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Jeem",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "Columns…",
+                    tooltip=(
+                        "Hide selected columns in the Jeem on-screen summary "
+                        "tables, Excel, and PDF. Editable Wanda entry rows "
+                        "keep every field."
+                    ),
+                    on_click=lambda _=None: _open_columns_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        groups=_jeem_pdf_column_group_list(
+                            settings_state["value"],
+                        ),
+                        form_label="Jeem",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
                     "PDF columns…",
                     tooltip="Leave selected columns out of the Jeem PDF only.",
                     on_click=lambda _=None: _open_pdf_columns_dialog(
@@ -6986,6 +7556,35 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         on_save=_persist_settings,
                         form_label="Jeem",
                         default_disclaimer=JEEM_EXPORT_DISCLAIMER,
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "PDF layout…",
+                    tooltip=(
+                        "Choose the Jeem section arrangement and reading "
+                        "direction."
+                    ),
+                    on_click=lambda _=None: _open_pdf_layout_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Jeem",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "PDF formats…",
+                    tooltip=(
+                        "Save, apply, or delete a full Jeem PDF setup and "
+                        "arrangement."
+                    ),
+                    on_click=lambda _=None: _open_pdf_formats_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form="jeem",
+                        form_label="Jeem",
                         page_rtl=page_rtl,
                     ),
                 ),
@@ -7036,7 +7635,41 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
         def _status_mini_table(
             title: str, headers: list[str], rows: list[list[Any]],
             widths: list[int],
+            *,
+            keys: list[str] | tuple[str, ...] | None = None,
+            group: str | None = None,
         ) -> ft.Column:
+            if keys is not None and group is not None:
+                hidden = normalize_hidden_columns(
+                    (settings_state["value"] or {}).get("hidden_columns"),
+                ).get(group, [])
+                keep = filter_column_indices(keys, hidden)
+                if not keep:
+                    return ft.Column([
+                        ft.Text(
+                            title, size=10, weight=ft.FontWeight.BOLD,
+                            color="#475569",
+                        ),
+                        ft.Text(
+                            "All columns are hidden for this table.",
+                            size=10, color="#64748B",
+                        ),
+                    ], spacing=1)
+                headers = [
+                    headers[index] for index in keep
+                    if index < len(headers)
+                ]
+                widths = [
+                    widths[index] for index in keep
+                    if index < len(widths)
+                ]
+                rows = [
+                    [
+                        row[index] if index < len(row) else ""
+                        for index in keep
+                    ]
+                    for row in rows
+                ]
             controls: list[ft.Control] = [ft.Text(
                 title, size=10, weight=ft.FontWeight.BOLD, color="#475569",
             )]
@@ -7135,6 +7768,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         jeem_heading_for("ownership_area", settings),
                     ],
                     current_owner_rows, [55, 200, 105],
+                    keys=("wanda_no", "owner_name", "ownership_area"),
+                    group="current_owner",
                 ),
                 ft.Text(
                     f"{jeem_heading_for('grand_owner_total', settings)}: "
@@ -7153,6 +7788,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         jeem_heading_for("land_area", settings),
                     ],
                     current_land_rows, [50, 50, 50, 75, 95],
+                    keys=JEEM_CURRENT_LAND_SUMMARY_KEYS,
+                    group="current_land",
                 ),
                 ft.Text(
                     f"{jeem_heading_for('grand_land_total', settings)}: "
@@ -7188,6 +7825,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         jeem_heading_for("ownership_area", settings),
                     ],
                     previous_owner_rows, [160, 70, 100],
+                    keys=JEEM_PREVIOUS_OWNER_COLUMN_KEYS,
+                    group="previous_owner",
                 ),
             ], spacing=6)
             previous_land_body = ft.Column([
@@ -7200,6 +7839,8 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         jeem_heading_for("land_area", settings),
                     ],
                     previous_land_rows, [55, 55, 90, 100],
+                    keys=JEEM_PREVIOUS_LAND_COLUMN_KEYS,
+                    group="previous_land",
                 ),
             ], spacing=6)
 

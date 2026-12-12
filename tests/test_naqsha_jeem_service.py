@@ -149,6 +149,30 @@ def test_jeem_settings_defaults_and_updates(naqsha_database):
     assert reset["enforce_ownership_limit"] is True
 
 
+def test_jeem_pdf_layout_settings_default_and_roundtrip(naqsha_database):
+    defaults = jeem.get_jeem_settings()
+    assert defaults["pdf_section_layout"] == "grouped"
+    assert defaults["pdf_direction"] == "auto"
+
+    updated = jeem.set_jeem_settings({
+        **defaults,
+        "pdf_section_layout": "classic",
+        "pdf_direction": "rtl",
+    })
+    assert updated["pdf_section_layout"] == "classic"
+    assert updated["pdf_direction"] == "rtl"
+    assert jeem.get_jeem_settings()["pdf_section_layout"] == "classic"
+    assert jeem.get_jeem_settings()["pdf_direction"] == "rtl"
+
+    invalid = jeem.set_jeem_settings({
+        **defaults,
+        "pdf_section_layout": "unknown",
+        "pdf_direction": "diagonal",
+    })
+    assert invalid["pdf_section_layout"] == "grouped"
+    assert invalid["pdf_direction"] == "auto"
+
+
 def test_jeem_plan_roundtrip_and_valid_checkage(naqsha_database):
     with sessionmaker(bind=naqsha_database)() as session:
         record_id, land_id, first_id, second_id = _create_record(session)

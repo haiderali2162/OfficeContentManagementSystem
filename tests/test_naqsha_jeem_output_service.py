@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from core.database import Base
 from core.models import NaqshaLandRow, NaqshaOwnerRow, NaqshaRecord
 from services import (
+    naqsha_font_service as fonts,
     naqsha_jeem_output_service as output,
     naqsha_jeem_service as jeem,
     naqsha_pdf_service as pdf,
@@ -415,6 +416,85 @@ def test_jeem_pdf_hidden_columns_apply_to_pdf_data_only(naqsha_database):
     assert output.build_jeem_pdf(document).startswith(b"%PDF")
 
 
+def test_jeem_all_output_hidden_columns_hide_excel_and_pdf(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": True,
+            "show_current_land": True,
+            "hidden_columns": {
+                "current_owner": ["share"],
+                "previous_owner": ["share"],
+                "wanda_summary": ["wanda_name"],
+            },
+            "pdf_hidden_columns": {"current_land": ["land_type"]},
+        },
+    )
+    first_wanda = document["wandas"][0]
+
+    # Shared builders (screen/editable rows) keep every column.
+    shared_headers, _rows, _total = output.jeem_owner_table(
+        document, first_wanda,
+    )
+    assert shared_headers == ["Owner name", "Share", "Ownership area"]
+
+    pdf_headers, _pdf_rows, _pdf_total = output.jeem_pdf_owner_table_data(
+        document, first_wanda,
+    )
+    assert "Share" not in pdf_headers
+    land_headers, _land_rows, _land_total = output.jeem_pdf_land_table_data(
+        document, first_wanda,
+    )
+    assert "Land type" not in land_headers
+
+    workbook = load_workbook(BytesIO(output.build_jeem_excel(document)))
+    main_values = [
+        cell.value
+        for row in workbook["Jeem"].iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert "Share" not in main_values
+    assert "Owner name" in main_values
+    assert "Wanda name" not in main_values
+    # The PDF-only land-type choice must not remove an Excel column.
+    assert "Land type" in main_values
+
+    previous_values = [
+        cell.value
+        for row in workbook["Previous status"].iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert "Share" not in previous_values
+    assert "Owner name" in previous_values
+
+    status_values = [
+        cell.value
+        for row in workbook["Status sections"].iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert "Share" not in status_values
+    assert "Owner name" in status_values
+
+
+def test_jeem_hidden_columns_survive_settings_round_trip(naqsha_database):
+    jeem.set_jeem_settings({
+        "hidden_columns": {
+            "current_land": ["part_label"],
+            "wanda_summary": ["difference"],
+        },
+    })
+    saved = jeem.get_jeem_settings()
+    assert saved["hidden_columns"] == {
+        "current_land": ["part_label"],
+        "wanda_summary": ["difference"],
+    }
+    assert saved["pdf_hidden_columns"] == {}
+
+
 def test_jeem_custom_top_heading_and_visibility(naqsha_database):
     document = _document(
         naqsha_database,
@@ -480,3 +560,162 @@ def test_print_jeem_pdf_forwards_to_shared_printer(monkeypatch):
     monkeypatch.setattr(output, "print_naqsha_pdf", fake_print)
     assert output.print_jeem_pdf(b"%PDF-jeem") == "jeem.pdf"
     assert captured == [(b"%PDF-jeem", "naqsha_jeem")]
+
+
+def test_jeem_grouped_layout_prints_previous_block_then_each_wanda(
+    naqsha_database,
+):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": True,
+            "pdf_section_layout": "grouped",
+        },
+    )
+    entries = output.jeem_grouped_layout_entries(document)
+    captions = [
+        entry["text"] for entry in entries if entry["kind"] == "caption"
+    ]
+
+    # Section 1 is always the previous block, printed only once.
+    assert captions[:3] == [
+        "Previous status", "Previous owners", "Previous land details",
+    ]
+    assert captions.count("Previous status") == 1
+    assert captions.count("Previous owners") == 1
+    assert captions.count("Previous land details") == 1
+
+    current_index = captions.index("Current status")
+    assert current_index == 3
+
+    first_index = captions.index("Wanda no. 1 — Wanda one")
+    second_index = captions.index("Wanda no. 2 — Wanda two")
+    assert first_index < second_index
+    assert captions[first_index + 1:first_index + 3] == [
+        "Owners", "Assigned land",
+    ]
+    assert captions[second_index + 1:second_index + 3] == [
+        "Owners", "Assigned land",
+    ]
+
+    tables = [entry for entry in entries if entry["kind"] == "table"]
+    assert [table["wanda_no"] for table in tables] == [
+        "", "", "1", "1", "2", "2",
+    ]
+    assert tables[0]["headers"] == [
+        "Owner name", "Share", "Ownership area",
+    ]
+    assert tables[1]["headers"] == [
+        "Square no.", "Killa no.", "Land type", "Land area",
+    ]
+    assert tables[2]["headers"] == [
+        "Owner name", "Share", "Ownership area",
+    ]
+    assert tables[3]["headers"] == [
+        "Square no.", "Killa no.", "Part", "Land type", "Land area",
+    ]
+    assert tables[2]["total_row"][0] == "Wanda ownership total"
+    assert tables[3]["total_row"][-1] == "4-0-0"
+
+    # Each Wanda ends with its own difference/checkage note.
+    notes = [entry for entry in entries if entry["kind"] == "note"]
+    assert [note["wanda_no"] for note in notes] == ["1", "2"]
+    assert all("Checkage" in note["text"] for note in notes)
+
+    assert output.build_jeem_pdf(document).startswith(b"%PDF")
+
+
+def test_jeem_grouped_layout_respects_hidden_columns(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": True,
+            "pdf_section_layout": "grouped",
+            "pdf_hidden_columns": {
+                "previous_owner": ["share"],
+                "current_owner": ["share"],
+            },
+        },
+    )
+    tables = [
+        entry for entry in output.jeem_grouped_layout_entries(document)
+        if entry["kind"] == "table"
+    ]
+    assert tables[0]["headers"] == ["Owner name", "Ownership area"]
+    assert tables[2]["headers"] == ["Owner name", "Ownership area"]
+    assert all("Share" not in table["headers"] for table in tables)
+    assert output.build_jeem_pdf(document).startswith(b"%PDF")
+
+
+def test_jeem_pdf_direction_resolution_and_grouped_build(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "urdu",
+            "pdf_section_layout": "grouped",
+        },
+    )
+    assert output._pdf_rtl(document) is True
+
+    english = dict(document)
+    english["settings"] = {
+        **document["settings"], "heading_language": "english",
+    }
+    assert output._pdf_rtl(english) is False
+
+    forced_ltr = dict(document)
+    forced_ltr["settings"] = {**document["settings"], "pdf_direction": "ltr"}
+    assert output._pdf_rtl(forced_ltr) is False
+
+    forced_rtl = dict(english)
+    forced_rtl["settings"] = {**english["settings"], "pdf_direction": "rtl"}
+    assert output._pdf_rtl(forced_rtl) is True
+
+    both = dict(document)
+    both["settings"] = {
+        **document["settings"], "heading_language": "both",
+    }
+    assert output._pdf_rtl(both) is True
+
+    assert output.build_jeem_pdf(document).startswith(b"%PDF")
+
+
+def test_jeem_grouped_layout_is_default_and_classic_still_outputs(
+    naqsha_database,
+):
+    document = _document(naqsha_database)
+    assert document["settings"]["pdf_section_layout"] == "grouped"
+    assert output.build_jeem_pdf(document).startswith(b"%PDF")
+
+    classic = dict(document)
+    classic["settings"] = {
+        **document["settings"], "pdf_section_layout": "classic",
+    }
+    assert output.build_jeem_pdf(classic).startswith(b"%PDF")
+
+
+def test_jeem_pdf_applies_saved_font_files_and_sizes(naqsha_database):
+    keys = ("arial.ttf", "calibri.ttf", "tahoma.ttf")
+    if not all(fonts.font_status(key)["urdu"] for key in keys):
+        pytest.skip("The Windows Urdu-capable test fonts are not installed")
+
+    document = _document(naqsha_database, settings={
+        "pdf_heading_font": "arial.ttf",
+        "pdf_heading_size": "22",
+        "pdf_table_heading_font": "calibri.ttf",
+        "pdf_table_heading_size": "7",
+        "pdf_body_font": "tahoma.ttf",
+        "pdf_body_size": "9",
+        "pdf_footer_font": "arial.ttf",
+        "pdf_footer_size": "8",
+    })
+    assert document["settings"]["pdf_body_font"] == "tahoma.ttf"
+    assert document["settings"]["pdf_body_size"] == "9"
+
+    payload = output.build_jeem_pdf(document)
+    assert payload.startswith(b"%PDF")
+    assert b"Arial" in payload
+    assert b"Calibri" in payload
+    assert b"Tahoma" in payload
