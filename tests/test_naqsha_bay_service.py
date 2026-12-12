@@ -174,6 +174,14 @@ def test_bay_status_settings_and_previous_status(naqsha_database):
         {"status_layout": "diagonal"}
     )["status_layout"] == "row"
 
+    board = bay.set_bay_settings({
+        "status_layout": "board",
+        "status_rows": [["A", "B"], ["C", "D"]],
+    })
+    assert board["status_layout"] == "board"
+    assert board["status_rows"] == [["A", "B"], ["C", "D"]]
+    assert board["status_order"] == ["A", "B", "C", "D"]
+
     page_setup = bay.set_bay_settings({
         "pdf_orientation": "portrait",
         "pdf_page_size": "letter",

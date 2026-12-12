@@ -1,7 +1,0 @@
-everything in this update of naqsha form looks goods but still need to update:
-	1. first of all look at this "1271691176470588235294117647/2150000000000000000000000000" for the area "1-5-118" of a wanda having total "2-3-0" which does not looks good. so six it.
-	2. at some places ownership area still shows like this "25.4338m" even though i selected "k-m-f" format for ownership, so fix it also.
-	3. we have two statuses, current and previous. think these like current status owners, current status land, previous status owners and previous status land. think of them as sections like A,B,C and D. Allow user to arrange these sections according to his need like if user wants A on the right then B on the left of A then D on the left of B or A then C on the left or bottom or whatever section can be placed at whatever place or location.
-	4. Also allow user to select layout for pdf like horizontal/vertical and the page size among all the standard ones and a custom one also.
-	
-	please don't mess with the any other page working code.

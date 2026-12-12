@@ -55,6 +55,49 @@ BAY_STATUS_LABELS = {
     "missing": "Missing",
 }
 
+# v0.2.72: PDF-only column keys, in printed order. Custom columns are keyed as
+# ``custom:<column_key>`` so they never collide with built-in keys. Screen and
+# Excel output never use these lists to drop columns.
+BAY_MAIN_BASE_COLUMN_KEYS = (
+    "owner_name", "relation", "parent_name", "caste", "share",
+    "ownership_area", "possession_area", "kami", "beshi",
+)
+BAY_DIFFERENCE_COLUMN_KEY = "difference"
+BAY_STATUS_COLUMN_KEY = "status"
+BAY_PREVIOUS_OWNER_COLUMN_KEYS = ("owner_name", "share", "ownership_area")
+BAY_PREVIOUS_LAND_COLUMN_KEYS = (
+    "square_no", "killa_no", "land_type", "land_area",
+)
+
+# Dialog metadata for the PDF-only column picker. The page may append custom
+# columns to the ``main`` group.
+BAY_PDF_COLUMN_GROUPS = (
+    ("main", "Current owners (section A)", (
+        ("owner_name", "Owner name"),
+        ("relation", "Relation"),
+        ("parent_name", "Father / husband"),
+        ("caste", "Caste"),
+        ("share", "Ownership share"),
+        ("ownership_area", "Ownership area"),
+        ("possession_area", "Possession area"),
+        ("kami", "Kami (less)"),
+        ("beshi", "Beshi (excess)"),
+        ("difference", "Difference"),
+        ("status", "Status"),
+    )),
+    ("previous_owner", "Previous owners (section C)", (
+        ("owner_name", "Owner name"),
+        ("share", "Ownership share"),
+        ("ownership_area", "Ownership area"),
+    )),
+    ("previous_land", "Land rows (sections B and D)", (
+        ("square_no", "Square no."),
+        ("killa_no", "Killa no."),
+        ("land_type", "Land type"),
+        ("land_area", "Land area"),
+    )),
+)
+
 _TITLE_FONT = Font(bold=True, size=14, color="1F4E78")
 _LABEL_FONT = Font(bold=True, color="334155")
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
@@ -142,6 +185,40 @@ def _area(document: dict[str, Any], value: Any) -> str:
 
 def _show_previous(document: dict[str, Any]) -> bool:
     return bool((document.get("settings") or {}).get("show_previous_status"))
+
+
+def _pdf_show_title(document: dict[str, Any]) -> bool:
+    """Return whether the saved top heading should print in the PDF."""
+    settings = document.get("settings") or {}
+    return bool(settings.get("pdf_show_title", True))
+
+
+def _hidden_columns(document: dict[str, Any], group: str) -> list[str]:
+    """Return the saved PDF-only hidden column keys for one table group."""
+    raw = (document.get("settings") or {}).get("pdf_hidden_columns") or {}
+    if not isinstance(raw, dict):
+        return []
+    values = raw.get(group) or []
+    if isinstance(values, str):
+        return [
+            part.strip() for part in values.replace(",", " ").split()
+            if part.strip()
+        ]
+    if isinstance(values, (list, tuple, set)):
+        return [str(value).strip() for value in values if str(value).strip()]
+    return []
+
+
+def bay_main_column_keys(document: dict[str, Any]) -> list[str]:
+    """Return the printed section-A column keys for PDF filtering."""
+    settings = document.get("settings") or {}
+    keys = list(BAY_MAIN_BASE_COLUMN_KEYS)
+    if settings.get("show_negative_sign"):
+        keys.append(BAY_DIFFERENCE_COLUMN_KEY)
+    keys.append(BAY_STATUS_COLUMN_KEY)
+    for column in document.get("custom_columns") or []:
+        keys.append(f"custom:{_text(column.get('column_key'))}")
+    return keys
 
 
 def bay_previous_tables(
@@ -316,6 +393,42 @@ def bay_table(
     return headers, rows, total_row
 
 
+def bay_pdf_main_table_data(
+    document: dict[str, Any],
+) -> tuple[list[str], list[list[str]], list[str] | None]:
+    """Return the section-A PDF table after hidden columns are removed."""
+    headers, rows, total_row = bay_table(document)
+    if not rows:
+        return [], [], None
+    headers, rows, total_row = naqsha_pdf_service.filter_columns(
+        headers, rows, total_row,
+        bay_main_column_keys(document),
+        _hidden_columns(document, "main"),
+    )
+    return headers, rows, total_row
+
+
+def bay_pdf_status_block_data(
+    document: dict[str, Any], code: str,
+) -> tuple[list[str], list[list[str]]]:
+    """Return a B/C/D status block after hidden columns are removed."""
+    blocks = bay_status_blocks(document)
+    headers, rows = blocks.get(code, ([], []))
+    if not rows:
+        return [], []
+    if code == "C":
+        group = "previous_owner"
+        keys = BAY_PREVIOUS_OWNER_COLUMN_KEYS
+    else:
+        group = "previous_land"
+        keys = BAY_PREVIOUS_LAND_COLUMN_KEYS
+    headers, rows, _ = naqsha_pdf_service.filter_columns(
+        headers, rows, None, keys,
+        _hidden_columns(document, group),
+    )
+    return headers, rows
+
+
 def _summary_text(document: dict[str, Any]) -> str:
     totals = document.get("totals") or {}
     return (
@@ -393,8 +506,8 @@ def _bay_pdf_main_table(
     cell_style: ParagraphStyle,
 ) -> LongTable | None:
     """Build the full editable-table equivalent used as section A."""
-    headers, rows, total_row = bay_table(document)
-    if not rows:
+    headers, rows, total_row = bay_pdf_main_table_data(document)
+    if not headers or not rows:
         return None
     column_count = max(1, len(headers))
     column_width = width / column_count
@@ -492,40 +605,35 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
         spaceAfter=1 * mm,
     )
 
-    story: list[Any] = [
-        Paragraph(
+    story: list[Any] = []
+    if _pdf_show_title(document):
+        story.append(Paragraph(
             escape(shape_pdf_text(_text(document.get("title")) or "Naqsha Bay")),
             title_style,
-        ),
-    ]
-    location_text = _location_text(document)
-    if location_text:
-        story.append(Paragraph(escape(shape_pdf_text(location_text)), body))
-    if document.get("generated_at"):
-        story.append(Paragraph(
-            "Generated: " + escape(
-                shape_pdf_text(_display_datetime(document.get("generated_at")))
-            ),
-            body,
         ))
-    story.append(Paragraph(
-        escape(shape_pdf_text(_summary_text(document))), body,
-    ))
+    generated_text = (
+        _display_datetime(document.get("generated_at"))
+        if document.get("generated_at")
+        else ""
+    )
     source_note = _text(document.get("source_note")).strip()
     if not source_note:
         source_note = _text(
             (document.get("location") or {}).get("source_note")
         ).strip()
-    if source_note:
-        story.append(Paragraph(
-            "Source: " + escape(shape_pdf_text(source_note)), body,
-        ))
-    story.append(Paragraph(
-        escape(shape_pdf_text(BAY_EXPORT_DISCLAIMER)), body,
-    ))
+    header_lines = naqsha_pdf_service.build_pdf_header_lines(
+        document.get("settings"),
+        location=_location_text(document),
+        generated=generated_text,
+        summary=_summary_text(document),
+        note=_text(document.get("note")).strip(),
+        source=source_note,
+        disclaimer=BAY_EXPORT_DISCLAIMER,
+    )
+    for line in header_lines:
+        story.append(Paragraph(escape(shape_pdf_text(line)), body))
     story.append(Spacer(1, 3 * mm))
 
-    blocks = bay_status_blocks(document)
     table_width = page_size[0] - 20 * mm
     for code in bay_visible_status_sections(document):
         caption = status_section_caption(document, code)
@@ -544,8 +652,8 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
                     "No Bay owner rows are available.", body,
                 ))
             continue
-        headers_block, rows_block = blocks.get(code, ([], []))
-        if not rows_block:
+        headers_block, rows_block = bay_pdf_status_block_data(document, code)
+        if not headers_block or not rows_block:
             continue
         story.append(Paragraph(
             escape(shape_pdf_text(caption)), wanda_style,

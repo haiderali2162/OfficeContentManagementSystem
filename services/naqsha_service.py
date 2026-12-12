@@ -1817,7 +1817,7 @@ STATUS_SECTION_LABELS = {
     "C": {"en": "Owners", "ur": "مالکان"},
     "D": {"en": "Land", "ur": "اراضی"},
 }
-STATUS_LAYOUTS = ("row", "column", "grid", "free")
+STATUS_LAYOUTS = ("row", "column", "grid", "free", "board")
 # Previous status is kept first so the default screen mirrors the v0.2.67
 # previous-before-current reading order.
 DEFAULT_STATUS_ORDER = ("C", "D", "A", "B")
@@ -1889,6 +1889,81 @@ def normalize_status_positions(raw: Any) -> dict[str, list[int]]:
     return positions
 
 
+def normalize_status_rows(
+    raw: Any, *, order: Any = None,
+) -> list[list[str]]:
+    """Return a safe row-based A/B/C/D board arrangement.
+
+    Each inner list is one screen/printed row. A section appears exactly
+    once; missing sections are appended to the last row in the fallback
+    order so an older or partial setting never loses a section.
+    """
+    base_order = normalize_status_order(order)
+    if raw is None:
+        return [list(base_order)]
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return [list(base_order)]
+    rows: list[list[str]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            cells = [
+                part.strip().upper()
+                for part in item.replace(",", " ").split()
+            ]
+        elif isinstance(item, (list, tuple)):
+            cells = [str(part).strip().upper() for part in item]
+        else:
+            continue
+        row: list[str] = []
+        for code in cells:
+            if code in STATUS_SECTION_CODES and code not in seen:
+                seen.add(code)
+                row.append(code)
+        if row:
+            rows.append(row)
+    missing = [code for code in base_order if code not in seen]
+    if missing:
+        if rows:
+            rows[-1].extend(missing)
+        else:
+            rows = [missing]
+    return rows or [list(base_order)]
+
+
+def status_rows_for(settings: dict[str, Any] | None) -> list[list[str]]:
+    """Return the current row grouping for screen/export rendering."""
+    settings = settings if isinstance(settings, dict) else {}
+    layout = str(settings.get("status_layout") or "row").strip().lower()
+    order = normalize_status_order(settings.get("status_order"))
+    if layout != "board":
+        return [order]
+    return normalize_status_rows(settings.get("status_rows"), order=order)
+
+
+def visible_status_rows(settings: dict[str, Any] | None) -> list[list[str]]:
+    """Return enabled section codes grouped into the saved board rows."""
+    settings = settings if isinstance(settings, dict) else {}
+    show_previous = _status_bool(settings.get("show_previous_status"), True)
+    show_current_land = _status_bool(
+        settings.get("show_current_land"), True
+    )
+    result: list[list[str]] = []
+    for row in status_rows_for(settings):
+        filtered: list[str] = []
+        for code in row:
+            if code in ("C", "D") and not show_previous:
+                continue
+            if code == "B" and not show_current_land:
+                continue
+            filtered.append(code)
+        if filtered:
+            result.append(filtered)
+    return result
+
+
 def normalize_status_layout(
     source: Any, *, show_current_land_default: bool = True,
 ) -> dict[str, Any]:
@@ -1897,9 +1972,10 @@ def normalize_status_layout(
     layout = str(source.get("status_layout") or "row").strip().lower()
     if layout not in STATUS_LAYOUTS:
         layout = "row"
-    return {
+    order = normalize_status_order(source.get("status_order"))
+    result: dict[str, Any] = {
         "status_layout": layout,
-        "status_order": normalize_status_order(source.get("status_order")),
+        "status_order": order,
         "status_positions": normalize_status_positions(
             source.get("status_positions")
         ),
@@ -1907,6 +1983,13 @@ def normalize_status_layout(
             source.get("show_current_land"), show_current_land_default
         ),
     }
+    if layout == "board":
+        rows = normalize_status_rows(source.get("status_rows"), order=order)
+        result["status_rows"] = rows
+        result["status_order"] = [
+            code for row in rows for code in row
+        ]
+    return result
 
 
 def status_section_label(code: str, language: str = "english") -> str:
@@ -1925,7 +2008,9 @@ def status_section_label(code: str, language: str = "english") -> str:
 def visible_status_sections(settings: dict[str, Any] | None) -> list[str]:
     """Return the enabled section codes in the saved arrangement order."""
     settings = settings if isinstance(settings, dict) else {}
-    order = normalize_status_order(settings.get("status_order"))
+    order = [
+        code for row in status_rows_for(settings) for code in row
+    ]
     show_previous = _status_bool(settings.get("show_previous_status"), True)
     show_current_land = _status_bool(
         settings.get("show_current_land"), True

@@ -360,6 +360,116 @@ def test_jeem_status_sections_follow_saved_order(naqsha_database):
     assert [value[0] for value in captions] == ["D", "C", "B", "A"]
 
 
+def test_jeem_pdf_hidden_columns_apply_to_pdf_data_only(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": True,
+            "show_current_land": True,
+            "pdf_hidden_columns": {
+                "current_owner": ["share"],
+                "current_land": ["land_type"],
+                "previous_owner": ["share"],
+                "wanda_summary": ["wanda_name"],
+            },
+        },
+    )
+    first_wanda = document["wandas"][0]
+
+    # Shared builders (screen/Excel) keep every column.
+    shared_headers, _rows, _total = output.jeem_owner_table(
+        document, first_wanda,
+    )
+    assert shared_headers == ["Owner name", "Share", "Ownership area"]
+
+    pdf_headers, pdf_rows, pdf_total = output.jeem_pdf_owner_table_data(
+        document, first_wanda,
+    )
+    assert pdf_headers == ["Owner name", "Ownership area"]
+    assert pdf_rows == [["Ali", "4-0-0"]]
+    assert pdf_total is not None
+    assert len(pdf_total) == len(pdf_headers)
+
+    land_headers, land_rows, land_total = output.jeem_pdf_land_table_data(
+        document, first_wanda,
+    )
+    assert "Land type" not in land_headers
+    assert land_rows and len(land_rows[0]) == len(land_headers)
+    assert land_total is not None
+    assert len(land_total) == len(land_headers)
+
+    previous_headers, previous_rows = output.jeem_pdf_status_block_data(
+        document, "C",
+    )
+    assert "Share" not in previous_headers
+    assert previous_rows
+    assert len(previous_rows[0]) == len(previous_headers)
+
+    summary_headers, summary_rows = output.jeem_pdf_summary_table_data(
+        document,
+    )
+    assert "Wanda name" not in summary_headers
+    assert summary_rows and len(summary_rows[0]) == len(summary_headers)
+
+    assert output.build_jeem_pdf(document).startswith(b"%PDF")
+
+
+def test_jeem_custom_top_heading_and_visibility(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "pdf_title": "Office Jeem Copy",
+            "pdf_show_title": True,
+        },
+    )
+    assert document["title"] == "Office Jeem Copy"
+    assert output.build_jeem_pdf(document).startswith(b"%PDF")
+
+    # Hiding the heading keeps the rest of the PDF intact.
+    hidden = dict(document)
+    hidden["settings"] = {**document["settings"], "pdf_show_title": False}
+    assert output.build_jeem_pdf(hidden).startswith(b"%PDF")
+    assert output._pdf_show_title(hidden) is False
+
+
+def test_jeem_pdf_header_details_hide_and_override(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "pdf_show_location": False,
+            "pdf_show_generated": False,
+            "pdf_show_summary": True,
+            "pdf_show_source": True,
+            "pdf_show_disclaimer": False,
+            "pdf_source_text": "Manual source",
+            "pdf_note_text": "Manual note",
+        },
+    )
+    lines = pdf.build_pdf_header_lines(
+        document["settings"],
+        location=output._location_text(document),
+        generated=output._display_datetime(
+            document.get("generated_at")
+        ),
+        summary=output._summary_text(document),
+        note=output._text(document.get("note")).strip(),
+        source=output._text(
+            (document.get("location") or {}).get("source_note")
+        ).strip(),
+        disclaimer=output.JEEM_EXPORT_DISCLAIMER,
+    )
+    assert lines[0] == output._summary_text(document)
+    assert "Note: Manual note" in lines
+    assert "Source: Manual source" in lines
+    assert output.JEEM_EXPORT_DISCLAIMER not in lines
+    assert all(not line.startswith("Generated:") for line in lines)
+    assert all(not line.startswith("Khewat ") for line in lines)
+    assert output.build_jeem_pdf(document).startswith(b"%PDF")
+
+
 def test_print_jeem_pdf_forwards_to_shared_printer(monkeypatch):
     captured = []
 

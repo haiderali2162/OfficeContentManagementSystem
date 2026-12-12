@@ -1,9 +1,10 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
-**Last updated:** 2026-12-08
-**Current authorized stage:** v0.2.70 configurable PDF page orientation and size
-is implemented on top of v0.2.69, completing the four new Naqsha upgrades from
-`improvements.txt`. Stage 9E (Jeem land-area improvements) is at v0.2.66,
+**Last updated:** 2026-12-12
+**Current authorized stage:** v0.2.74 PDF header detail visibility and text
+overrides is implemented on top of v0.2.73, completing the new four-item Naqsha
+wishlist from `improvements.txt`. Stage 9E (Jeem land-area improvements) is at
+v0.2.66,
 Stage 9D (remaining-area/live-totals) is at v0.2.65, Stage 9C (Jeem
 screen/outputs) is at v0.2.64, Stage 9B (Bay screen/outputs) is at v0.2.63, and
 Stage 9A (schema/services) is at v0.2.62. Permanent Urdu heading integration and
@@ -14,6 +15,120 @@ explicitly approves it and supplies the required field/rule definitions.
 This file is a reminder of what has already been decided and what remains. The
 current work request is the eight issues written by the developer in
 `improvements.txt`; that file must be preserved exactly as written.
+
+## v0.2.74 — PDF header detail visibility and text overrides
+
+Implemented item 4 of the new Naqsha wishlist (show/hide/update the PDF header
+details around the top heading):
+
+- Added PDF-only header options to the Bay and Jeem settings:
+  `pdf_show_location`, `pdf_show_generated`, `pdf_show_summary`,
+  `pdf_show_source`, `pdf_show_note`, `pdf_show_disclaimer`, plus editable
+  `pdf_source_text`, `pdf_note_text`, and `pdf_disclaimer_text`.
+- The totals/checkage summary line stays computed from the saved document; only
+  its visibility can change.
+- Added shared `normalize_pdf_header_settings()` and
+  `build_pdf_header_lines()` in `services/naqsha_pdf_service.py`. The output
+  builders supply their computed values (location, generation time, summary,
+  note, source, disclaimer) and append only the enabled lines.
+- Added a **PDF header…** dialog to both forms with checkboxes for each line and
+  text fields for the source, note, and disclaimer. Empty override text falls
+  back to the saved source note, plan note, or built-in disclaimer.
+- On-screen and Excel output are unchanged; these options apply only to the
+  PDF.
+- No database schema change or migration was needed. No saved data was
+  rewritten and no official rate, legal rule, or form definition was added.
+
+- Tests: `8 passed` for the shared header helpers; `68 passed` for the
+  output/page batch; `248 passed` for the full `test_naqsha*.py` set. See the
+  stage report for the full-suite result.
+
+## v0.2.73 — Editable top heading and reusable heading templates
+
+Implemented item 3 of the new Naqsha wishlist (update or hide/show the top
+heading and reuse saved headings across naqshas):
+
+- Added `pdf_title` (custom top heading text, empty means the built-in title)
+  and `pdf_show_title` (print the heading in the PDF) to the Bay and Jeem
+  settings. Both stay in the existing `app_settings` JSON.
+- Added a **Top heading…** dialog to both forms. It edits the heading text,
+  toggles its PDF visibility, and can save the current heading as a named
+  template or apply/delete a saved template.
+- Templates are global (`naqsha.pdf.heading_templates`) so they can be reused
+  on any Bay or Jeem naqsha. A template stores the heading text, its
+  visibility, and the current editable heading labels; applying it merges only
+  the label keys the destination form uses.
+- Shared helpers live in `services/naqsha_pdf_service.py`:
+  `normalize_pdf_title_settings()`, `normalize_heading_templates()`,
+  `save_heading_template()`, `delete_heading_template()`, and
+  `apply_heading_template()`.
+- The custom title flows into the PDF and Excel title rows. The show/hide
+  checkbox affects the PDF only; the on-screen table is unchanged.
+- No database schema change or migration was needed. No saved data was
+  rewritten and no official rate, legal rule, or form definition was added.
+
+- Tests: `6 passed` for the shared title/template helpers; `70 passed` for the
+  title, output, and page tests; `236 passed` for the full `test_naqsha*.py`
+  set; `799 passed, 4 pre-existing warnings` for the full suite.
+
+## v0.2.72 — PDF-only column visibility
+
+Implemented item 2 of the new Naqsha wishlist (hide/show selected columns of a
+section in the PDF):
+
+- Added a saved `pdf_hidden_columns` map to the Bay and Jeem settings. It groups
+  column keys by table (`main`, `previous_owner`, `previous_land` for Bay;
+  `current_owner`, `current_land`, `previous_owner`, `previous_land`,
+  `wanda_summary` for Jeem).
+- Added shared `normalize_hidden_columns()` and `filter_columns()` helpers in
+  `services/naqsha_pdf_service.py`. Filtering keeps row/total alignment and
+  returns an empty table when every column is hidden so the caller can skip it.
+- Added a **PDF columns…** dialog to both Bay and Jeem. Unchecked columns are
+  stored in `pdf_hidden_columns` and removed only while building the PDF; the
+  on-screen table and Excel workbooks keep every column.
+- Bay section A columns (for example `Relation` and `Father / husband`) and its
+  previous owner/land blocks can be hidden. Jeem Wanda owner/land tables, the
+  B/C/D status blocks, and the all-Wanda totals table each have their own
+  column selection.
+- No database schema change or migration was needed. The selection stays in the
+  existing `app_settings` JSON. No saved data was rewritten and no official rate
+  or legal rule was added.
+
+- Tests: `3 passed` for the shared column helpers; `62 passed` for the
+  Bay/Jeem output and service files; `36 passed` for the Bay/Jeem page files;
+  `225 passed` for the full `test_naqsha*.py` set; `788 passed, 4 pre-existing
+  warnings` for the full suite.
+
+## v0.2.71 — Row/column status-section board
+
+Implemented item 1 of the new Naqsha wishlist (better arrangement, row-wise and
+column-wise, with drag-and-drop):
+
+- Added a `board` value to the shared status-layout model in
+  `services/naqsha_service.py`. A saved `status_rows` grouping (for example
+  `[['A','B'], ['C','D']]`) drives both the on-screen sections and the PDF/Excel
+  section order. The older row, column, 2×2 grid, and free-placement layouts are
+  unchanged.
+- Added `normalize_status_rows()`, `status_rows_for()`, and
+  `visible_status_rows()`. Rows are de-duplicated, missing A/B/C/D codes are
+  appended to the last row, and `status_order` is flattened from the row order
+  while in board mode. Non-board layouts drop `status_rows` so switching layouts
+  recomputes the order.
+- The **Arrange status sections…** dialog now has a draggable board: each
+  section is a drag chip, rows are drop lanes, dragging a chip onto another swaps
+  them, and dragging onto a lane moves it there. Presets: **Single row**,
+  **2 columns**, **Vertical**, and **Add row**. The advanced order and X/Y
+  controls are retained for the non-board layouts.
+- The read-only status area renders board rows in the saved grouping; other
+  layouts keep their existing rendering.
+- No database schema change or migration was needed. Settings stay in the
+  existing `app_settings` JSON. No saved data was rewritten and no official rate
+  or legal rule was added.
+
+- Tests: `40 passed` for `test_naqsha_status_layout.py` plus the Bay/Jeem
+  service files; `34 passed` for the Bay/Jeem page files; `218 passed` for the
+  full `test_naqsha*.py` set; `781 passed, 4 pre-existing warnings` for the full
+  suite (`tests/test_dc_rate_page.py` un-awaited-coroutine warnings only).
 
 ## v0.2.70 — Configurable PDF page orientation and size
 

@@ -309,6 +309,7 @@ def _build_page(monkeypatch, record, state):
     monkeypatch.setattr(
         naqsha, "get_naqsha_header_templates", lambda: {},
     )
+    monkeypatch.setattr(naqsha, "get_heading_templates", lambda: [])
 
     monkeypatch.setattr(
         naqsha, "get_jeem_settings", lambda: dict(state["settings"]),
@@ -1207,3 +1208,90 @@ def test_jeem_status_arrange_dialog_saves_order_positions_and_free_layout(
     assert state["settings"]["show_current_land"] is False
     parent = page.dialogs[-1]
     assert any(isinstance(item, ft.Stack) for item in _walk(parent))
+
+
+def test_jeem_status_board_vertical_preset(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+    _button(dialog, "Arrange status sections…").on_click(object())
+    arrange = page.dialogs[-1]
+    _button(arrange, "Vertical").on_click(object())
+    _button(arrange, "Save arrangement").on_click(object())
+
+    assert state["settings"]["status_layout"] == "board"
+    assert state["settings"]["status_rows"] == [
+        ["C"], ["D"], ["A"], ["B"],
+    ]
+    assert state["settings"]["status_order"] == ["C", "D", "A", "B"]
+
+
+def test_jeem_pdf_columns_dialog_saves_hidden_columns(monkeypatch):
+    state = _state()
+    state["settings"] = jeem.normalize_jeem_settings({
+        "heading_language": "english",
+    })
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    _button(dialog, "PDF columns…").on_click(object())
+    columns_dialog = page.dialogs[-1]
+    land_type_boxes = _find_all(
+        columns_dialog,
+        lambda item: isinstance(item, ft.Checkbox)
+        and getattr(item, "label", None) == "Land type",
+    )
+    share_boxes = _find_all(
+        columns_dialog,
+        lambda item: isinstance(item, ft.Checkbox)
+        and getattr(item, "label", None) == "Share",
+    )
+    assert len(land_type_boxes) == 2
+    assert len(share_boxes) == 2
+    for box in land_type_boxes + share_boxes:
+        assert box.value is True
+        box.value = False
+    _button(columns_dialog, "Save columns").on_click(object())
+
+    hidden = state["settings"]["pdf_hidden_columns"]
+    assert hidden["current_land"] == ["land_type"]
+    assert hidden["previous_land"] == ["land_type"]
+    assert hidden["current_owner"] == ["share"]
+    assert hidden["previous_owner"] == ["share"]
+
+
+def test_jeem_top_heading_dialog_saves_title_and_visibility(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    _button(dialog, "Top heading…").on_click(object())
+    heading = page.dialogs[-1]
+    _field_by_label(heading, "Top heading").value = "Office Jeem"
+    _checkbox_by_label(
+        heading, "Show the top heading in the PDF",
+    ).value = False
+    _button(heading, "Save heading").on_click(object())
+
+    assert state["settings"]["pdf_title"] == "Office Jeem"
+    assert state["settings"]["pdf_show_title"] is False
+
+
+def test_jeem_pdf_header_dialog_saves_visibility_and_text(monkeypatch):
+    state = _state()
+    page, _root, dialog = _open_jeem(monkeypatch, state)
+
+    _button(dialog, "PDF header…").on_click(object())
+    header = page.dialogs[-1]
+    _checkbox_by_label(
+        header, "Show the 'Generated:' line",
+    ).value = False
+    _checkbox_by_label(header, "Show the disclaimer").value = False
+    _field_by_label(header, "Source text").value = "  Manual source  "
+    _field_by_label(header, "Note text").value = "Manual note"
+    _field_by_label(header, "Disclaimer text").value = "  Manual warning  "
+    _button(header, "Save header details").on_click(object())
+
+    assert state["settings"]["pdf_show_generated"] is False
+    assert state["settings"]["pdf_show_disclaimer"] is False
+    assert state["settings"]["pdf_show_summary"] is True
+    assert state["settings"]["pdf_source_text"] == "Manual source"
+    assert state["settings"]["pdf_note_text"] == "Manual note"
+    assert state["settings"]["pdf_disclaimer_text"] == "Manual warning"

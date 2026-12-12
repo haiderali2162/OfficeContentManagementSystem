@@ -94,6 +94,13 @@ DEFAULT_BAY_SETTINGS = {
     "export_area_format": "kmf",
     # v0.2.70: PDF orientation and paper size (standard or custom mm).
     **naqsha_pdf_service.DEFAULT_PDF_PAGE_SETUP,
+    # v0.2.73: editable top heading and its PDF visibility.
+    **naqsha_pdf_service.DEFAULT_PDF_TITLE_SETTINGS,
+    # v0.2.74: PDF-only header detail visibility and text overrides.
+    **naqsha_pdf_service.DEFAULT_PDF_HEADER_SETTINGS,
+    # v0.2.72: PDF-only column hiding, keyed by table group. Screen and Excel
+    # output stay complete.
+    "pdf_hidden_columns": {},
     # v0.2.69: arrangeable A/B/C/D status sections. The current-land section
     # (B) is optional for Bay and hidden by default because Bay has no separate
     # current land entry; when enabled it shows the saved land rows read-only.
@@ -221,6 +228,11 @@ def normalize_bay_settings(raw: Any = None) -> dict[str, Any]:
         "area_format": area_format,
         "export_area_format": export_area_format,
         **naqsha_pdf_service.normalize_pdf_page_setup(source),
+        **naqsha_pdf_service.normalize_pdf_title_settings(source),
+        **naqsha_pdf_service.normalize_pdf_header_settings(source),
+        "pdf_hidden_columns": naqsha_pdf_service.normalize_hidden_columns(
+            source.get("pdf_hidden_columns"),
+        ),
         **status_layout,
         "headings": _normalize_headings(source.get("headings")),
     }
@@ -260,6 +272,14 @@ def heading_for(key: str, settings: dict[str, Any] | None = None) -> str:
             return f"{urdu} / {english}"
         return urdu or english or key
     return str(entry.get("ur") or BAY_HEADING_DEFAULTS.get(key, {}).get("ur", key))
+
+
+def document_title(settings: dict[str, Any] | None = None) -> str:
+    """Return the custom top heading, or the built-in Bay title."""
+    custom = naqsha_pdf_service.normalize_pdf_title(
+        (settings or {}).get("pdf_title"),
+    )
+    return custom or BAY_TITLE
 
 
 # ---------------------------------------------------------------------------
@@ -976,7 +996,7 @@ def build_bay_document(
         "document_type": BAY_DOCUMENT_TYPE,
         "snapshot_version": BAY_SNAPSHOT_VERSION,
         "record_id": int(record["id"]),
-        "title": BAY_TITLE,
+        "title": document_title(settings),
         "generated_at": (
             generated_at or utc_now()
         ).isoformat(),

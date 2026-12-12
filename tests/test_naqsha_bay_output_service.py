@@ -356,6 +356,100 @@ def test_bay_status_sections_follow_saved_order(naqsha_database):
     assert [value[0] for value in captions] == ["D", "C", "B", "A"]
 
 
+def test_bay_pdf_hidden_columns_apply_to_pdf_data_only(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "show_previous_status": True,
+            "show_current_land": True,
+            "pdf_hidden_columns": {
+                "main": ["relation", "parent_name"],
+                "previous_owner": ["share"],
+            },
+        },
+        custom_columns=False,
+    )
+
+    # The shared table used by the screen and Excel keeps every column.
+    shared_headers, _rows, _total = output.bay_table(document)
+    assert "Relation" in shared_headers
+    assert "Father / husband" in shared_headers
+
+    pdf_headers, pdf_rows, pdf_total = output.bay_pdf_main_table_data(
+        document,
+    )
+    assert "Relation" not in pdf_headers
+    assert "Father / husband" not in pdf_headers
+    assert pdf_rows and len(pdf_rows[0]) == len(pdf_headers)
+    assert pdf_total is not None
+    assert len(pdf_total) == len(pdf_headers)
+
+    previous_headers, previous_rows = output.bay_pdf_status_block_data(
+        document, "C",
+    )
+    assert "Ownership share" not in previous_headers
+    assert previous_rows
+    assert len(previous_rows[0]) == len(previous_headers)
+
+    assert output.build_bay_pdf(document).startswith(b"%PDF")
+
+
+def test_bay_custom_top_heading_and_visibility(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "pdf_title": "Office Bay Copy",
+            "pdf_show_title": True,
+        },
+        custom_columns=False,
+    )
+    assert document["title"] == "Office Bay Copy"
+    assert output.build_bay_pdf(document).startswith(b"%PDF")
+
+    # Hiding the heading keeps the rest of the PDF intact.
+    hidden = dict(document)
+    hidden["settings"] = {**document["settings"], "pdf_show_title": False}
+    assert output.build_bay_pdf(hidden).startswith(b"%PDF")
+    assert output._pdf_show_title(hidden) is False
+
+
+def test_bay_pdf_header_details_hide_and_override(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={
+            "heading_language": "english",
+            "pdf_show_location": False,
+            "pdf_show_generated": False,
+            "pdf_show_summary": True,
+            "pdf_show_source": True,
+            "pdf_show_disclaimer": False,
+            "pdf_source_text": "Manual source",
+            "pdf_note_text": "Manual note",
+        },
+        custom_columns=False,
+    )
+    lines = pdf.build_pdf_header_lines(
+        document["settings"],
+        location=output._location_text(document),
+        generated=output._display_datetime(
+            document.get("generated_at")
+        ),
+        summary=output._summary_text(document),
+        note=output._text(document.get("note")).strip(),
+        source=output._text(document.get("source_note")).strip(),
+        disclaimer=output.BAY_EXPORT_DISCLAIMER,
+    )
+    assert lines[0] == output._summary_text(document)
+    assert "Note: Manual note" in lines
+    assert "Source: Manual source" in lines
+    assert output.BAY_EXPORT_DISCLAIMER not in lines
+    assert all(not line.startswith("Generated:") for line in lines)
+    assert all(not line.startswith("Khewat ") for line in lines)
+    assert output.build_bay_pdf(document).startswith(b"%PDF")
+
+
 def test_print_bay_pdf_forwards_to_shared_printer(monkeypatch):
     captured = []
 

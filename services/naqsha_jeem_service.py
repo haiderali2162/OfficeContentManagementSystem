@@ -116,6 +116,13 @@ DEFAULT_JEEM_SETTINGS = {
     "export_area_format": "kmf",
     # v0.2.70: PDF orientation and paper size (standard or custom mm).
     **naqsha_pdf_service.DEFAULT_PDF_PAGE_SETUP,
+    # v0.2.73: editable top heading and its PDF visibility.
+    **naqsha_pdf_service.DEFAULT_PDF_TITLE_SETTINGS,
+    # v0.2.74: PDF-only header detail visibility and text overrides.
+    **naqsha_pdf_service.DEFAULT_PDF_HEADER_SETTINGS,
+    # v0.2.72: PDF-only column hiding, keyed by table group. Screen and Excel
+    # output stay complete.
+    "pdf_hidden_columns": {},
     # v0.2.69: arrangeable A/B/C/D status sections. Jeem shows the current
     # land summary (B) by default because the Wanda plan already tracks it.
     "status_layout": "row",
@@ -228,6 +235,11 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
         ),
         "export_area_format": export_area_format,
         **naqsha_pdf_service.normalize_pdf_page_setup(source),
+        **naqsha_pdf_service.normalize_pdf_title_settings(source),
+        **naqsha_pdf_service.normalize_pdf_header_settings(source),
+        "pdf_hidden_columns": naqsha_pdf_service.normalize_hidden_columns(
+            source.get("pdf_hidden_columns"),
+        ),
         **status_layout,
     }
 
@@ -266,6 +278,14 @@ def heading_for(key: str, settings: dict[str, Any] | None = None) -> str:
             return f"{urdu} / {english}"
         return urdu or english or key
     return str(entry.get("ur") or JEEM_HEADING_DEFAULTS.get(key, {}).get("ur", key))
+
+
+def document_title(settings: dict[str, Any] | None = None) -> str:
+    """Return the custom top heading, or the built-in Jeem title."""
+    custom = naqsha_pdf_service.normalize_pdf_title(
+        (settings or {}).get("pdf_title"),
+    )
+    return custom or JEEM_TITLE
 
 
 # ---------------------------------------------------------------------------
@@ -1460,7 +1480,7 @@ def build_jeem_document(
         "document_type": JEEM_DOCUMENT_TYPE,
         "snapshot_version": JEEM_SNAPSHOT_VERSION,
         "record_id": int(record["id"]),
-        "title": JEEM_TITLE,
+        "title": document_title(settings),
         "generated_at": (generated_at or utc_now()).isoformat(),
         "location": {
             "province": record.get("province") or "",

@@ -222,6 +222,7 @@ def _build_page(monkeypatch, record, state):
     monkeypatch.setattr(
         naqsha, "get_naqsha_header_templates", lambda: {},
     )
+    monkeypatch.setattr(naqsha, "get_heading_templates", lambda: [])
 
     monkeypatch.setattr(
         naqsha, "get_bay_settings", lambda: dict(state["settings"]),
@@ -724,3 +725,136 @@ def test_bay_status_arrange_dialog_saves_order_positions_and_free_layout(
     assert state["settings"]["show_current_land"] is True
     parent = page.dialogs[-1]
     assert any(isinstance(item, ft.Stack) for item in _walk(parent))
+
+
+def test_bay_status_board_presets_and_drag_chips(monkeypatch):
+    state = _state()
+    state["settings"] = bay.normalize_bay_settings({
+        "heading_language": "english",
+        "show_previous_status": True,
+    })
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "Arrange status sections…").on_click(object())
+    arrange = page.dialogs[-1]
+
+    draggables = _find_all(
+        arrange, lambda item: isinstance(item, ft.Draggable),
+    )
+    assert {item.data for item in draggables} == {"A", "B", "C", "D"}
+
+    _button(arrange, "2 columns").on_click(object())
+    assert _dropdown_by_label(arrange, "Status layout").value == "board"
+    _button(arrange, "Save arrangement").on_click(object())
+
+    assert state["settings"]["status_layout"] == "board"
+    assert state["settings"]["status_rows"] == [["C", "D"], ["A", "B"]]
+    assert state["settings"]["status_order"] == ["C", "D", "A", "B"]
+    assert any(
+        isinstance(item, ft.Row) for item in _walk(page.dialogs[-1])
+    )
+
+
+def test_bay_pdf_columns_dialog_saves_hidden_columns(monkeypatch):
+    state = _state()
+    state["settings"] = bay.normalize_bay_settings({
+        "heading_language": "english",
+    })
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    dialog = page.dialogs[-1]
+
+    _button(dialog, "PDF columns…").on_click(object())
+    columns_dialog = page.dialogs[-1]
+    relation = _checkbox_by_label(columns_dialog, "Relation")
+    parent = _checkbox_by_label(columns_dialog, "Father / husband")
+    assert relation.value is True
+    assert parent.value is True
+    relation.value = False
+    parent.value = False
+    _button(columns_dialog, "Save columns").on_click(object())
+
+    assert state["settings"]["pdf_hidden_columns"] == {
+        "main": ["relation", "parent_name"],
+    }
+
+
+def test_bay_top_heading_dialog_saves_title_and_visibility(monkeypatch):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "Top heading…").on_click(object())
+    heading = page.dialogs[-1]
+
+    _field_by_label(heading, "Top heading").value = "Office copy"
+    _checkbox_by_label(
+        heading, "Show the top heading in the PDF",
+    ).value = False
+    _button(heading, "Save heading").on_click(object())
+
+    assert state["settings"]["pdf_title"] == "Office copy"
+    assert state["settings"]["pdf_show_title"] is False
+
+
+def test_bay_top_heading_template_save_and_apply(monkeypatch):
+    templates = []
+
+    def fake_save(name, **kwargs):
+        templates.clear()
+        templates.append({
+            "name": name,
+            "title": kwargs.get("title") or "",
+            "show_title": bool(kwargs.get("show_title", True)),
+            "headings": kwargs.get("headings") or {},
+        })
+        return [dict(item) for item in templates]
+
+    monkeypatch.setattr(naqsha, "save_heading_template", fake_save)
+
+    state = _state()
+    state["settings"] = bay.normalize_bay_settings({
+        "heading_language": "english",
+    })
+    page, root = _build_page(monkeypatch, _record(), state)
+    # Apply after _build_page so its default empty-template patch is replaced.
+    monkeypatch.setattr(
+        naqsha, "get_heading_templates",
+        lambda: [dict(item) for item in templates],
+    )
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "Top heading…").on_click(object())
+    heading = page.dialogs[-1]
+
+    _field_by_label(heading, "Template name").value = "Office A"
+    _field_by_label(heading, "Top heading").value = "Office A copy"
+    _button(heading, "Save as template").on_click(object())
+    assert [item["name"] for item in templates] == ["Office A"]
+
+    _dropdown_by_label(heading, "Saved templates").value = "Office A"
+    _button(heading, "Apply").on_click(object())
+
+    assert state["settings"]["pdf_title"] == "Office A copy"
+    assert state["settings"]["pdf_show_title"] is True
+
+
+def test_bay_pdf_header_dialog_saves_visibility_and_text(monkeypatch):
+    state = _state()
+    page, root = _build_page(monkeypatch, _record(), state)
+    _button(root, "Bay").on_click(object())
+    _button(page.dialogs[-1], "PDF header…").on_click(object())
+    dialog = page.dialogs[-1]
+
+    _checkbox_by_label(
+        dialog, "Show the 'Generated:' line",
+    ).value = False
+    _checkbox_by_label(dialog, "Show the disclaimer").value = False
+    _field_by_label(dialog, "Source text").value = "  Custom source  "
+    _field_by_label(dialog, "Note text").value = "Office note"
+    _button(dialog, "Save header details").on_click(object())
+
+    assert state["settings"]["pdf_show_generated"] is False
+    assert state["settings"]["pdf_show_disclaimer"] is False
+    assert state["settings"]["pdf_show_location"] is True
+    assert state["settings"]["pdf_source_text"] == "Custom source"
+    assert state["settings"]["pdf_note_text"] == "Office note"
+    assert state["settings"]["pdf_disclaimer_text"] == ""

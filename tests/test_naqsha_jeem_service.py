@@ -757,6 +757,14 @@ def test_jeem_wanda_unit_settings_defaults_and_updates(naqsha_database):
         {"status_layout": "diagonal"}
     )["status_layout"] == "row"
 
+    board = jeem.set_jeem_settings({
+        "status_layout": "board",
+        "status_rows": [["A", "B"], ["C", "D"]],
+    })
+    assert board["status_layout"] == "board"
+    assert board["status_rows"] == [["A", "B"], ["C", "D"]]
+    assert board["status_order"] == ["A", "B", "C", "D"]
+
     page_setup = jeem.set_jeem_settings({
         "pdf_orientation": "portrait",
         "pdf_page_size": "letter",

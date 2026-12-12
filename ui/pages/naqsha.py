@@ -92,6 +92,8 @@ from services.naqsha_bay_service import (
     update_bay_custom_column,
 )
 from services.naqsha_bay_output_service import (
+    BAY_EXPORT_DISCLAIMER,
+    BAY_PDF_COLUMN_GROUPS,
     bay_excel_filename,
     bay_pdf_filename,
     build_bay_excel,
@@ -121,6 +123,8 @@ from services.naqsha_jeem_service import (
     validate_jeem_plan,
 )
 from services.naqsha_jeem_output_service import (
+    JEEM_EXPORT_DISCLAIMER,
+    JEEM_PDF_COLUMN_GROUPS,
     build_jeem_excel,
     build_jeem_pdf,
     jeem_excel_filename,
@@ -189,6 +193,7 @@ from services.naqsha_service import (
     normalize_status_layout,
     normalize_status_order,
     normalize_status_positions,
+    normalize_status_rows,
     number_preview_issues,
     parse_area_marla,
     parse_pasted_table,
@@ -199,14 +204,20 @@ from services.naqsha_service import (
     suggest_sheet_index,
     summarize_naqsha_record,
     status_section_label,
+    visible_status_rows,
     visible_status_sections,
 )
 from services.naqsha_pdf_service import (
     PDF_PAGE_SIZE_CUSTOM,
     PDF_PAGE_SIZE_LABELS,
     PDF_PAGE_SIZE_NAMES,
+    apply_heading_template,
+    delete_heading_template,
+    get_heading_templates,
     normalize_custom_mm,
+    normalize_hidden_columns,
     normalize_pdf_page_setup,
+    save_heading_template,
 )
 from services.dc_rate_service import is_signal_race_error
 from services.settings_service import get_default_file_location
@@ -424,6 +435,7 @@ def _status_sections_area(
                 ft.dropdown.Option("row", "Row"),
                 ft.dropdown.Option("column", "Column"),
                 ft.dropdown.Option("grid", "2 x 2 grid"),
+                ft.dropdown.Option("board", "Row / column board"),
                 ft.dropdown.Option("free", "Free placement"),
             ],
             on_select=change_layout,
@@ -462,6 +474,18 @@ def _status_sections_area(
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ))
         body = ft.Column(grid_rows, spacing=12)
+    elif layout == "board":
+        board_rows: list[ft.Control] = []
+        for row in visible_status_rows(settings):
+            board_rows.append(ft.Row(
+                [
+                    ft.Container(sections[code], expand=True)
+                    for code in row
+                ],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            ))
+        body = ft.Column(board_rows, spacing=12)
     elif layout == "free":
         body = _free_status_sections(
             settings=settings,
@@ -503,14 +527,48 @@ def _open_status_arrange_dialog(
     }
     language = str(settings.get("heading_language") or "english")
 
+    def initial_rows() -> list[list[str]]:
+        layout = normalized["status_layout"]
+        order = list(order_state["value"])
+        if layout == "board":
+            rows = normalized.get("status_rows") or [order]
+            return [list(row) for row in rows]
+        if layout == "column":
+            return [[code] for code in order]
+        if layout == "grid":
+            return [
+                order[index:index + 2]
+                for index in range(0, len(order), 2)
+            ]
+        if layout == "free":
+            positions = normalized["status_positions"]
+            ordered = sorted(
+                order,
+                key=lambda code: (
+                    positions[code][1], positions[code][0]
+                ),
+            )
+            rows: list[list[str]] = []
+            current_y: int | None = None
+            for code in ordered:
+                y = positions[code][1]
+                if current_y is None or y != current_y:
+                    rows.append([])
+                    current_y = y
+                rows[-1].append(code)
+            return rows or [order]
+        return [order]
+
+    board_state = {"rows": initial_rows()}
     layout_dropdown = ft.Dropdown(
         label="Status layout",
-        width=200,
+        width=220,
         value=normalized["status_layout"],
         options=[
             ft.dropdown.Option("row", "Row"),
             ft.dropdown.Option("column", "Column"),
             ft.dropdown.Option("grid", "2 x 2 grid"),
+            ft.dropdown.Option("board", "Row / column board"),
             ft.dropdown.Option("free", "Free placement"),
         ],
     )
@@ -523,6 +581,7 @@ def _open_status_arrange_dialog(
         value=bool(settings.get("show_current_land", True)),
     )
     order_column = ft.Column(spacing=6)
+    board_column = ft.Column(spacing=8)
     position_fields: dict[str, tuple[ft.TextField, ft.TextField]] = {}
     rows_by_code: dict[str, ft.Control] = {}
 
@@ -589,18 +648,172 @@ def _open_status_arrange_dialog(
         rows_by_code[code] for code in order_state["value"]
     ]
 
+    def board_label(code: str) -> str:
+        return f"{code} · {status_section_label(code, language)}"
+
+    def find_position(code: str):
+        for row_index, row in enumerate(board_state["rows"]):
+            if code in row:
+                return row_index, row.index(code)
+        return None
+
+    def sync_order() -> None:
+        order_state["value"] = [
+            code for row in board_state["rows"] for code in row
+        ]
+        order_column.controls = [
+            rows_by_code[item] for item in order_state["value"]
+            if item in rows_by_code
+        ]
+
+    def trim_empty_rows() -> None:
+        board_state["rows"] = [
+            row for row in board_state["rows"] if row
+        ] or [[]]
+
+    def board_chip(code: str) -> ft.Control:
+        draggable = ft.Draggable(
+            content=ft.Container(
+                ft.Text(
+                    board_label(code), size=11,
+                    weight=ft.FontWeight.BOLD, color="#FFFFFF",
+                ),
+                bgcolor="#1F4E78",
+                padding=ft.Padding(10, 6, 10, 6),
+                border_radius=6,
+            ),
+            group="naqsha_status_board",
+            data=code,
+            content_feedback=ft.Container(
+                ft.Text(
+                    f"Move {code}", size=11, color="#FFFFFF",
+                ),
+                bgcolor="#0F766E", padding=8, border_radius=6,
+            ),
+        )
+        return ft.DragTarget(
+            content=draggable,
+            group="naqsha_status_board",
+            on_accept=chip_accept(code),
+        )
+
+    def redraw_board(update: bool = True) -> None:
+        lanes: list[ft.Control] = []
+        for row_index, row in enumerate(board_state["rows"]):
+            chips = [board_chip(code) for code in row]
+            lane = ft.DragTarget(
+                content=ft.Container(
+                    ft.Row(
+                        chips or [ft.Text(
+                            "Drop a section name here", size=10,
+                            color="#94A3B8",
+                        )],
+                        spacing=8, wrap=True,
+                    ),
+                    padding=10,
+                    border=ft.Border.all(1, "#CBD5E1"),
+                    border_radius=8,
+                    bgcolor="#F8FAFC",
+                    width=520,
+                ),
+                group="naqsha_status_board",
+                on_accept=lane_accept(row_index),
+            )
+            lanes.append(ft.Row([
+                ft.Text(
+                    f"Row {row_index + 1}", size=10, color="#64748B",
+                    width=52,
+                ),
+                lane,
+            ], spacing=6, rtl=page_rtl))
+        board_column.controls = lanes
+        if update:
+            page.update()
+
+    def swap_codes(source: str, target: str) -> None:
+        if not source or not target or source == target:
+            return
+        source_pos = find_position(source)
+        target_pos = find_position(target)
+        if not source_pos or not target_pos:
+            return
+        rows = board_state["rows"]
+        rows[source_pos[0]][source_pos[1]] = target
+        rows[target_pos[0]][target_pos[1]] = source
+        sync_order()
+        redraw_board()
+
+    def move_to_row(code: str, row_index: int) -> None:
+        located = find_position(code)
+        if not located:
+            return
+        source_row, source_index = located
+        if source_row == row_index:
+            return
+        rows = board_state["rows"]
+        rows[source_row].pop(source_index)
+        rows[row_index].append(code)
+        trim_empty_rows()
+        sync_order()
+        redraw_board()
+
+    def chip_accept(target_code: str):
+        def accept(event) -> None:
+            source = getattr(getattr(event, "src", None), "data", None)
+            swap_codes(str(source or ""), target_code)
+        return accept
+
+    def lane_accept(row_index: int):
+        def accept(event) -> None:
+            source = getattr(getattr(event, "src", None), "data", None)
+            if source:
+                move_to_row(str(source), row_index)
+        return accept
+
+    def apply_rows(new_rows: list[list[str]]) -> None:
+        board_state["rows"] = [list(row) for row in new_rows]
+        layout_dropdown.value = "board"
+        sync_order()
+        redraw_board()
+
+    def preset_row(_=None) -> None:
+        apply_rows([list(order_state["value"])])
+
+    def preset_two_columns(_=None) -> None:
+        order = list(order_state["value"])
+        apply_rows([order[0:2], order[2:4]])
+
+    def preset_vertical(_=None) -> None:
+        apply_rows([[code] for code in order_state["value"]])
+
+    def add_row(_=None) -> None:
+        board_state["rows"].append([])
+        redraw_board()
+
+    redraw_board(update=False)
+
     def save_arrangement(_=None) -> None:
         raw_positions = {
             code: [x_field.value, y_field.value]
             for code, (x_field, y_field) in position_fields.items()
         }
-        saved = on_save(
-            status_layout=str(layout_dropdown.value or "row"),
-            status_order=list(order_state["value"]),
-            status_positions=normalize_status_positions(raw_positions),
-            show_previous_status=bool(previous_checkbox.value),
-            show_current_land=bool(current_land_checkbox.value),
-        )
+        layout = str(layout_dropdown.value or "row")
+        payload: dict[str, Any] = {
+            "status_layout": layout,
+            "status_order": list(order_state["value"]),
+            "status_positions": normalize_status_positions(raw_positions),
+            "show_previous_status": bool(previous_checkbox.value),
+            "show_current_land": bool(current_land_checkbox.value),
+        }
+        if layout == "board":
+            rows = normalize_status_rows(
+                board_state["rows"], order=order_state["value"],
+            )
+            payload["status_rows"] = rows
+            payload["status_order"] = [
+                code for row in rows for code in row
+            ]
+        saved = on_save(**payload)
         if saved:
             page.pop_dialog()
 
@@ -610,10 +823,10 @@ def _open_status_arrange_dialog(
         content=ft.Container(
             ft.Column([
                 ft.Text(
-                    "A/B are the current owners and land; C/D are the "
-                    "previous owners and land. Use the arrows to change the "
-                    "order. X/Y set the grid column and row used when the "
-                    "layout is Free placement.",
+                    "Choose a layout, or use the row board to place A/B/C/D. "
+                    "Drag a section name onto another section to swap them, "
+                    "or onto a row to move it there. The board is used when "
+                    "'Row / column board' is selected.",
                     size=11, color="#64748B",
                 ),
                 layout_dropdown,
@@ -621,9 +834,27 @@ def _open_status_arrange_dialog(
                     [previous_checkbox, current_land_checkbox],
                     wrap=True, spacing=12,
                 ),
+                ft.Text(
+                    "Row / column board", size=12,
+                    weight=ft.FontWeight.BOLD,
+                ),
+                ft.Row([
+                    ft.TextButton("Single row", on_click=preset_row),
+                    ft.TextButton(
+                        "2 columns", on_click=preset_two_columns,
+                    ),
+                    ft.TextButton("Vertical", on_click=preset_vertical),
+                    ft.TextButton("Add row", on_click=add_row),
+                ], wrap=True, spacing=8),
+                board_column,
+                ft.Text(
+                    "Advanced: order and free-placement grid "
+                    "(used by the non-board layouts)",
+                    size=11, color="#64748B",
+                ),
                 order_column,
             ], spacing=8, scroll=ft.ScrollMode.AUTO),
-            width=560,
+            width=620,
         ),
         actions=[
             ft.TextButton(
@@ -769,6 +1000,407 @@ def _open_pdf_page_setup_dialog(
             ),
             ft.FilledButton(
                 "Save page setup", on_click=save_setup,
+            ),
+        ],
+    ))
+
+
+def _open_top_heading_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    form_label: str,
+    default_title: str,
+    page_rtl: bool = False,
+) -> None:
+    """Edit the PDF top heading and manage reusable heading templates.
+
+    Templates are global (not tied to one record) so a heading saved on one
+    naqsha can be applied to another. A template stores the heading text, its
+    show/hide flag, and the current editable heading labels; applying it merges
+    only the labels that the destination form actually uses.
+    """
+    settings = get_settings() or {}
+    headings = settings.get("headings") or {}
+    show_box = ft.Checkbox(
+        label="Show the top heading in the PDF",
+        value=bool(settings.get("pdf_show_title", True)),
+    )
+    title_field = ft.TextField(
+        label="Top heading",
+        value=str(settings.get("pdf_title") or ""),
+        hint_text=default_title,
+        width=420,
+        text_size=12,
+    )
+    status = ft.Text("", size=11, color="#475569", selectable=True)
+    template_name = ft.TextField(
+        label="Template name", width=300, text_size=12,
+    )
+    template_picker = ft.Dropdown(
+        label="Saved templates", width=300, text_size=12, options=[],
+    )
+
+    def refresh_templates() -> None:
+        try:
+            templates = get_heading_templates()
+        except Exception as exc:
+            status.value = f"Could not load heading templates: {exc}"
+            status.color = "#B91C1C"
+            page.update()
+            return
+        template_picker.options = [
+            ft.dropdown.Option(item["name"]) for item in templates
+        ]
+        if template_picker.value not in {
+            item["name"] for item in templates
+        }:
+            template_picker.value = None
+        page.update()
+
+    def save_heading(_=None) -> None:
+        saved = on_save(
+            pdf_title=(title_field.value or "").strip(),
+            pdf_show_title=bool(show_box.value),
+        )
+        if saved:
+            page.pop_dialog()
+
+    def save_template(_=None) -> None:
+        name = (template_name.value or "").strip()
+        if not name:
+            status.value = "Enter a template name first."
+            status.color = "#B91C1C"
+            page.update()
+            return
+        try:
+            save_heading_template(
+                name,
+                title=title_field.value,
+                show_title=show_box.value,
+                headings=headings,
+            )
+        except Exception as exc:
+            status.value = f"Could not save the template: {exc}"
+            status.color = "#B91C1C"
+            page.update()
+            return
+        template_name.value = ""
+        status.value = f"Template '{name}' saved."
+        status.color = "#047857"
+        refresh_templates()
+
+    def apply_template(_=None) -> None:
+        name = str(template_picker.value or "").strip()
+        try:
+            templates = get_heading_templates()
+        except Exception as exc:
+            status.value = f"Could not load heading templates: {exc}"
+            status.color = "#B91C1C"
+            page.update()
+            return
+        chosen = next(
+            (item for item in templates if item["name"] == name), None,
+        )
+        if chosen is None:
+            status.value = "Choose a saved template first."
+            status.color = "#B91C1C"
+            page.update()
+            return
+        merged = apply_heading_template(chosen, headings)
+        if on_save(
+            pdf_title=chosen["title"],
+            pdf_show_title=chosen["show_title"],
+            headings=merged,
+        ):
+            page.pop_dialog()
+
+    def remove_template(_=None) -> None:
+        name = str(template_picker.value or "").strip()
+        if not name:
+            status.value = "Choose a saved template first."
+            status.color = "#B91C1C"
+            page.update()
+            return
+        try:
+            delete_heading_template(name)
+        except Exception as exc:
+            status.value = f"Could not delete the template: {exc}"
+            status.color = "#B91C1C"
+            page.update()
+            return
+        status.value = f"Template '{name}' deleted."
+        status.color = "#475569"
+        refresh_templates()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"Top heading — {form_label}"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text(
+                    "The top heading is used at the top of the PDF and the "
+                    "Excel sheet. Clear the text to use the built-in title. "
+                    "The show/hide checkbox affects the PDF only; the "
+                    "on-screen table is unchanged.",
+                    size=11, color="#64748B",
+                ),
+                show_box,
+                title_field,
+                ft.Divider(height=1, color="#E2E8F0"),
+                ft.Text(
+                    "Heading templates are shared by every naqsha. A template "
+                    "saves the heading text, its visibility, and the current "
+                    "editable heading labels.",
+                    size=11, color="#64748B",
+                ),
+                ft.Row(
+                    [template_name, ft.OutlinedButton(
+                        "Save as template", on_click=save_template,
+                    )],
+                    wrap=True, spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.END,
+                ),
+                ft.Row(
+                    [template_picker, ft.OutlinedButton(
+                        "Apply", on_click=apply_template,
+                    ), ft.TextButton(
+                        "Delete", on_click=remove_template,
+                    )],
+                    wrap=True, spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.END,
+                ),
+                status,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO, rtl=page_rtl),
+            width=640,
+        ),
+        actions=[
+            ft.TextButton(
+                "Cancel", on_click=lambda _: page.pop_dialog(),
+            ),
+            ft.FilledButton(
+                "Save heading", on_click=save_heading,
+            ),
+        ],
+    ))
+    refresh_templates()
+
+
+def _open_pdf_header_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    form_label: str,
+    default_disclaimer: str,
+    page_rtl: bool = False,
+) -> None:
+    """Choose which PDF header details print and edit their text.
+
+    Only the PDF changes: the location, ``Generated:``, totals/checkage,
+    ``Source:``, note, and disclaimer lines can be hidden. The totals/checkage
+    line is always computed by the output service and has no text override.
+    The on-screen table and Excel workbook keep their current details.
+    """
+    settings = get_settings() or {}
+
+    def _checked(key: str) -> bool:
+        return bool(settings.get(key, True))
+
+    location_box = ft.Checkbox(
+        label="Show the location line", value=_checked("pdf_show_location"),
+    )
+    generated_box = ft.Checkbox(
+        label="Show the 'Generated:' line",
+        value=_checked("pdf_show_generated"),
+    )
+    summary_box = ft.Checkbox(
+        label="Show the totals / checkage line",
+        value=_checked("pdf_show_summary"),
+    )
+    source_box = ft.Checkbox(
+        label="Show the 'Source:' line", value=_checked("pdf_show_source"),
+    )
+    note_box = ft.Checkbox(
+        label="Show the note line", value=_checked("pdf_show_note"),
+    )
+    disclaimer_box = ft.Checkbox(
+        label="Show the disclaimer", value=_checked("pdf_show_disclaimer"),
+    )
+    source_field = ft.TextField(
+        label="Source text",
+        value=str(settings.get("pdf_source_text") or ""),
+        hint_text="Leave empty to use the saved source note",
+        width=420,
+        text_size=12,
+    )
+    note_field = ft.TextField(
+        label="Note text",
+        value=str(settings.get("pdf_note_text") or ""),
+        hint_text="Leave empty to use the saved plan note, if any",
+        width=420,
+        text_size=12,
+    )
+    disclaimer_field = ft.TextField(
+        label="Disclaimer text",
+        value=str(settings.get("pdf_disclaimer_text") or ""),
+        hint_text=default_disclaimer,
+        width=420,
+        text_size=12,
+        multiline=True,
+        min_lines=2,
+        max_lines=5,
+    )
+    status = ft.Text("", size=11, color="#475569", selectable=True)
+
+    def save_header(_=None) -> None:
+        saved = on_save(
+            pdf_show_location=bool(location_box.value),
+            pdf_show_generated=bool(generated_box.value),
+            pdf_show_summary=bool(summary_box.value),
+            pdf_show_source=bool(source_box.value),
+            pdf_show_note=bool(note_box.value),
+            pdf_show_disclaimer=bool(disclaimer_box.value),
+            pdf_source_text=(source_field.value or "").strip(),
+            pdf_note_text=(note_field.value or "").strip(),
+            pdf_disclaimer_text=(disclaimer_field.value or "").strip(),
+        )
+        if saved:
+            page.pop_dialog()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"PDF header details — {form_label}"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text(
+                    "These options change the printed PDF only. The on-screen "
+                    "table and Excel workbook keep their current header "
+                    "details. The totals / checkage line is always computed "
+                    "from the saved data; hide it or leave it visible, but it "
+                    "cannot be retyped.",
+                    size=11, color="#64748B",
+                ),
+                location_box,
+                generated_box,
+                summary_box,
+                ft.Divider(height=1, color="#E2E8F0"),
+                source_box,
+                source_field,
+                note_box,
+                note_field,
+                ft.Divider(height=1, color="#E2E8F0"),
+                disclaimer_box,
+                disclaimer_field,
+                status,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO, rtl=page_rtl),
+            width=640,
+        ),
+        actions=[
+            ft.TextButton(
+                "Cancel", on_click=lambda _: page.pop_dialog(),
+            ),
+            ft.FilledButton(
+                "Save header details", on_click=save_header,
+            ),
+        ],
+    ))
+
+
+def _open_pdf_columns_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    groups: list[tuple[str, str, list[tuple[str, str]]]],
+    form_label: str,
+    page_rtl: bool = False,
+) -> None:
+    """Choose which table columns are hidden in PDF output only.
+
+    Each group is ``(saved_key, label, [(column_key, column_label), ...])``.
+    Unchecked columns are stored in ``pdf_hidden_columns`` and dropped only
+    while building the PDF; the screen table and Excel workbooks keep every
+    column.
+    """
+    settings = get_settings() or {}
+    hidden_map = normalize_hidden_columns(settings.get("pdf_hidden_columns"))
+    boxes: dict[str, list[tuple[str, ft.Checkbox]]] = {}
+    group_controls: list[ft.Control] = []
+
+    def set_group_visible(group_key: str, visible: bool) -> None:
+        for _key, box in boxes.get(group_key, []):
+            box.value = visible
+        page.update()
+
+    for group_key, group_label, columns in groups:
+        hidden = set(hidden_map.get(group_key) or [])
+        group_boxes: list[tuple[str, ft.Checkbox]] = []
+        for column_key, column_label in columns:
+            box = ft.Checkbox(
+                label=column_label,
+                value=column_key not in hidden,
+            )
+            group_boxes.append((column_key, box))
+        boxes[group_key] = group_boxes
+        group_controls.append(ft.Container(
+            ft.Column([
+                ft.Row([
+                    ft.Text(
+                        group_label, size=12, weight=ft.FontWeight.BOLD,
+                        expand=True,
+                    ),
+                    ft.TextButton(
+                        "Show all",
+                        on_click=lambda _=None, key=group_key: (
+                            set_group_visible(key, True)
+                        ),
+                    ),
+                ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ft.Row(
+                    [box for _key, box in group_boxes],
+                    wrap=True, spacing=8, rtl=page_rtl,
+                ),
+            ], spacing=4),
+            padding=8,
+            border=ft.Border.all(1, "#E2E8F0"),
+            border_radius=6,
+        ))
+
+    def save_columns(_=None) -> None:
+        result: dict[str, list[str]] = {}
+        for group_key, group_boxes in boxes.items():
+            hidden_keys = [
+                key for key, box in group_boxes if not box.value
+            ]
+            if hidden_keys:
+                result[group_key] = hidden_keys
+        saved = on_save(pdf_hidden_columns=result)
+        if saved:
+            page.pop_dialog()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"PDF columns — {form_label}"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text(
+                    "Uncheck a column to leave it out of the PDF only. "
+                    "The on-screen table and Excel workbooks keep every "
+                    "column.",
+                    size=11, color="#64748B",
+                ),
+                *group_controls,
+            ], spacing=8, scroll=ft.ScrollMode.AUTO),
+            width=640,
+        ),
+        actions=[
+            ft.TextButton(
+                "Cancel", on_click=lambda _: page.pop_dialog(),
+            ),
+            ft.FilledButton(
+                "Save columns", on_click=save_columns,
             ),
         ],
     ))
@@ -957,6 +1589,45 @@ def _bay_custom_label(
             return f"{label_ur} / {label_en}"
         return label_ur or label_en or str(column.get("column_key") or "")
     return label_ur or label_en or str(column.get("column_key") or "")
+
+
+def _bay_pdf_column_group_list(
+    settings: dict[str, Any],
+    custom_columns: list[dict[str, Any]],
+):
+    """Return PDF column-picker groups with the saved heading labels."""
+    groups: list[tuple[str, str, list[tuple[str, str]]]] = []
+    for group_key, group_label, columns in BAY_PDF_COLUMN_GROUPS:
+        labelled: list[tuple[str, str]] = []
+        for column_key, fallback in columns:
+            try:
+                label = heading_for(column_key, settings) or fallback
+            except Exception:
+                label = fallback
+            labelled.append((column_key, label))
+        if group_key == "main":
+            for column in custom_columns:
+                labelled.append((
+                    f"custom:{column.get('column_key')}",
+                    _bay_custom_label(column, settings),
+                ))
+        groups.append((group_key, group_label, labelled))
+    return groups
+
+
+def _jeem_pdf_column_group_list(settings: dict[str, Any]):
+    """Return the Jeem PDF column-picker groups with heading labels."""
+    groups: list[tuple[str, str, list[tuple[str, str]]]] = []
+    for group_key, group_label, columns in JEEM_PDF_COLUMN_GROUPS:
+        labelled: list[tuple[str, str]] = []
+        for column_key, fallback in columns:
+            try:
+                label = jeem_heading_for(column_key, settings) or fallback
+            except Exception:
+                label = fallback
+            labelled.append((column_key, label))
+        groups.append((group_key, group_label, labelled))
+    return groups
 
 
 def _bay_status_label(value: Any) -> str:
@@ -4307,6 +4978,49 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     ),
                 ),
                 ft.OutlinedButton(
+                    "PDF columns…",
+                    tooltip="Leave selected columns out of the Bay PDF only.",
+                    on_click=lambda _=None: _open_pdf_columns_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        groups=_bay_pdf_column_group_list(
+                            settings_state["value"],
+                            columns_state["value"],
+                        ),
+                        form_label="Bay",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "Top heading…",
+                    tooltip=(
+                        "Edit the PDF top heading or reuse a saved template."
+                    ),
+                    on_click=lambda _=None: _open_top_heading_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Bay",
+                        default_title="Naqsha Bay",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "PDF header…",
+                    tooltip=(
+                        "Show, hide, or edit the PDF header details."
+                    ),
+                    on_click=lambda _=None: _open_pdf_header_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Bay",
+                        default_disclaimer=BAY_EXPORT_DISCLAIMER,
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
                     "Manage Bay columns…",
                     on_click=lambda _: open_columns_dialog(),
                 ),
@@ -6230,6 +6944,48 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                         get_settings=lambda: settings_state["value"],
                         on_save=_persist_settings,
                         form_label="Jeem",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "PDF columns…",
+                    tooltip="Leave selected columns out of the Jeem PDF only.",
+                    on_click=lambda _=None: _open_pdf_columns_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        groups=_jeem_pdf_column_group_list(
+                            settings_state["value"],
+                        ),
+                        form_label="Jeem",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "Top heading…",
+                    tooltip=(
+                        "Edit the PDF top heading or reuse a saved template."
+                    ),
+                    on_click=lambda _=None: _open_top_heading_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Jeem",
+                        default_title="Naqsha Jeem",
+                        page_rtl=page_rtl,
+                    ),
+                ),
+                ft.OutlinedButton(
+                    "PDF header…",
+                    tooltip=(
+                        "Show, hide, or edit the PDF header details."
+                    ),
+                    on_click=lambda _=None: _open_pdf_header_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Jeem",
+                        default_disclaimer=JEEM_EXPORT_DISCLAIMER,
                         page_rtl=page_rtl,
                     ),
                 ),
