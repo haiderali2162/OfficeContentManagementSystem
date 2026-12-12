@@ -3123,3 +3123,62 @@ def test_saved_lookup_sync_notes_skip_conditions(monkeypatch, rate_database):
         )
     note = schedule_lookup_service.sync_saved_lookup_to_registry("K-9", rural_mauza)
     assert "several RHZ-year" in note
+
+def test_locked_import_silently_truncates_at_the_stored_record_limit(rate_database):
+    """v0.2.75 lock mode: keep the first N records and never raise or delete."""
+    headers = [
+        "Tehsil", "Qanoongoi", "Mauza", "Classification", "Location",
+        "Square No", "Killa No", "DC Rate", "Unit",
+    ]
+    rows = [
+        [
+            "Tehsil Lock", "Qanoongoi Lock", f"Mauza Lock {index}",
+            "Agricultural", "Farm", str(index), "1", "1000", "per_marla",
+        ]
+        for index in range(1, 6)
+    ]
+    mapping = dc_rate_service.suggested_column_mapping(headers, rows)
+    preview = dc_rate_service.preview_mapped_schedule(
+        headers, rows, mapping, "rural_dc",
+        duplicate_rule="default:rural_dc_overlap",
+    )
+    assert preview["issues"] == []
+    assert len(preview["valid_records"]) == 5
+
+    outcome = dc_rate_service.import_dc_rate_records(
+        preview["valid_records"],
+        duplicate_rule="default:rural_dc_overlap",
+        lock_limit=3,
+    )
+    assert outcome["imported_count"] == 3
+    assert outcome["truncated_count"] == 2
+    assert outcome["lock_limit"] == 3
+    stored = dc_rate_service.list_dc_rates()
+    assert len(stored) == 3
+    assert {record["mauza"] for record in stored} == {
+        "Mauza Lock 1", "Mauza Lock 2", "Mauza Lock 3",
+    }
+
+    # A second locked import cannot exceed the cap and keeps existing rows.
+    outcome = dc_rate_service.import_dc_rate_records(
+        preview["valid_records"],
+        duplicate_rule="default:rural_dc_overlap",
+        lock_limit=3,
+    )
+    assert outcome["imported_count"] == 0
+    assert len(dc_rate_service.list_dc_rates()) == 3
+
+
+def test_locked_create_rate_stops_at_the_stored_record_limit(rate_database):
+    location_id, _created = dc_rate_service.create_location(**_location_values())
+    first = dc_rate_service.create_dc_rate(
+        location_id=location_id, lock_limit=1, **_rate_values()
+    )
+    assert first is not None
+    second = dc_rate_service.create_dc_rate(
+        location_id=location_id,
+        lock_limit=1,
+        **_rate_values(rate_value="13000", effective_from="2026-01-01"),
+    )
+    assert second is None
+    assert len(dc_rate_service.list_dc_rates()) == 1

@@ -16,3 +16,6 @@ data/
 
 # Local generated implementation notes and plans.
 change-notes/
+
+# v0.2.75: developer registration key. Never commit or bundle this file.
+REGISTRATION_KEY.txt

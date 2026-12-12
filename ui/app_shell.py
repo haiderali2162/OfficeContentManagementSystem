@@ -10,9 +10,12 @@ with the same visible warnings that the banner counted, including the full
 message, the exact fix, and the stable warning code.
 """
 
+from dataclasses import replace
+
 import flet as ft
 
 from core.config import APP_NAME, APP_VERSION
+from services import registration_service
 from services.setup_warning_service import visible_setup_warnings
 from ui.navigation import NavigationItem, build_navigation
 from ui.pages.valuation import build_valuation_page
@@ -21,8 +24,56 @@ from ui.pages.valuation import build_valuation_page
 class AppShell:
     def __init__(self, page: ft.Page):
         self.page = page
-        self.items: list[NavigationItem] = build_navigation()
-        self.current_key = "dashboard"
+        # v0.2.75: an unregistered copy only exposes Valuation & Taxes and a
+        # reduced Settings screen (which holds the hidden registration button).
+        self.registered = registration_service.is_registered()
+        self.items: list[NavigationItem] = self._build_items()
+        self.current_key = "dashboard" if self.registered else "valuation"
+        registration_service.add_listener(self._on_registration_changed)
+
+    def _build_items(self) -> list[NavigationItem]:
+        """Return the navigation items allowed by the current lock state."""
+        locked = not self.registered
+        items = list(build_navigation())
+        if locked:
+            items = [
+                item for item in items
+                if item.key in registration_service.LOCK_MODE_ALLOWED_PAGES
+            ]
+        prepared: list[NavigationItem] = []
+        for item in items:
+            if item.key == "settings":
+                # Settings receives the lock flag so an unregistered copy gets
+                # the reduced screen instead of database/backup controls.
+                prepared.append(
+                    replace(
+                        item,
+                        page_builder=self._settings_builder(locked),
+                    )
+                )
+            else:
+                prepared.append(item)
+        return prepared
+
+    @staticmethod
+    def _settings_builder(locked: bool):
+        def build(page: ft.Page) -> ft.Control:
+            from ui.pages.settings import build_settings_page
+
+            return build_settings_page(page, locked=locked)
+
+        return build
+
+    def _on_registration_changed(self) -> None:
+        """Rebuild navigation after the copy is registered (v0.2.75)."""
+        self.registered = registration_service.is_registered()
+        self.items = self._build_items()
+        available = {item.key for item in self.items}
+        if self.current_key not in available:
+            self.current_key = "valuation" if not self.registered else (
+                self.items[0].key if self.items else "dashboard"
+            )
+        self.render()
 
     def start(self) -> None:
         self.page.title = f"{APP_NAME} v{APP_VERSION}"
@@ -33,6 +84,9 @@ class AppShell:
         self.render()
 
     def navigate(self, key: str) -> None:
+        # v0.2.75: in locked mode the excluded pages are not in self.items.
+        if key not in {item.key for item in self.items}:
+            return
         self.current_key = key
         self.render()
 
@@ -126,10 +180,22 @@ class AppShell:
                     ),
                     ft.Divider(color="#334155", height=1),
                     ft.Container(
-                        content=ft.Text(
-                            f"Version {APP_VERSION}",
-                            size=11,
-                            color="#CBD5E1",
+                        content=ft.Column(
+                            controls=[
+                                ft.Text(
+                                    f"Version {APP_VERSION}",
+                                    size=11,
+                                    color="#CBD5E1",
+                                ),
+                                ft.Text(
+                                    "LOCKED — not registered",
+                                    size=10,
+                                    color="#FBBF24",
+                                    visible=not self.registered,
+                                ),
+                            ],
+                            spacing=2,
+                            tight=True,
                         ),
                         padding=16,
                     ),
@@ -347,6 +413,7 @@ class AppShell:
             page_content = build_valuation_page(
                 self.page,
                 on_rates_tab_change=set_rates_tab_chrome,
+                locked=not self.registered,
             )
         else:
             page_content = item.page_builder(self.page)

@@ -1,9 +1,8 @@
 # NAQ plan — Naqsha Alif / Bay / Jeem
 
 **Last updated:** 2026-12-12
-**Current authorized stage:** v0.2.74 PDF header detail visibility and text
-overrides is implemented on top of v0.2.73, completing the new four-item Naqsha
-wishlist from `improvements.txt`. Stage 9E (Jeem land-area improvements) is at
+**Current authorized stage:** v0.2.75 offline registration lock is implemented
+on top of v0.2.74. Stage 9E (Jeem land-area improvements) is at
 v0.2.66,
 Stage 9D (remaining-area/live-totals) is at v0.2.65, Stage 9C (Jeem
 screen/outputs) is at v0.2.64, Stage 9B (Bay screen/outputs) is at v0.2.63, and
@@ -15,6 +14,46 @@ explicitly approves it and supplies the required field/rule definitions.
 This file is a reminder of what has already been decided and what remains. The
 current work request is the eight issues written by the developer in
 `improvements.txt`; that file must be preserved exactly as written.
+
+## v0.2.75 — Offline registration lock
+
+Implemented the security lock from `improvements.txt`:
+
+- Added `services/registration_service.py`: validates the 1000-character key
+  (`LO1SEC01` + 928 hex body + 64-char HMAC-SHA256 signature), signs a
+  registration record with a second secret, and stores it in an OS-native
+  per-user location — Windows registry `HKCU\Software\LandOffice\Registration`,
+  macOS preferences, or an XDG JSON file on Linux. The app database and app
+  folder are never used. The record is version-independent so registration
+  survives future versions. Only a SHA-256 hash of the key is stored.
+- Added `core/security_flags.py` for a build-time switch. Normal builds are
+  locked; `build_portable_exe.bat --no-security` sets
+  `LANDOFFICE_BUILD_NO_SECURITY=1`, and `app.spec` adds the
+  `build_tools/rthook_no_security.py` runtime hook to disable the lock in that
+  EXE without any source change. Source runs can use
+  `LANDOFFICE_NO_SECURITY=1`.
+- `ui/app_shell.py` shows only **Valuation & Taxes** and a reduced **Settings**
+  page in lock mode, and blocks navigation to every other page.
+- `ui/pages/valuation.py` keeps the Calculate tab usable but disables save,
+  export, print, batch export, history export, khewat save, and saved-estimate
+  export actions. The Tax / fee rules tab stays fully usable.
+- `ui/pages/dc_rates.py` allows exactly one schedule import in lock mode,
+  passes `lock_limit=25_000` to the service, and keeps existing rows. The
+  service silently drops rows above the cap and returns `truncated_count`.
+- The reduced Settings page holds the hidden registration target: 20 clicks
+  within 20 seconds opens the dialog to paste the key or enter the developer
+  name/phone/email.
+- Added `tools/generate_registration_key.py` (developer deliverable) and
+  `REGISTRATION_KEY.txt` (gitignored). The app never reads or creates the key
+  file.
+- Added tests for the service, build switch, locked navigation, locked
+  valuation controls, locked settings, and locked DC-rate cap. No database
+  schema change was needed.
+
+- Tests: `19 passed` for registration/security services; `2 passed` for the
+  locked DC-rate service cap; `50 passed` for settings and app-shell; `66
+  passed` for the valuation page; `28 passed` for the DC-rate page; `841
+  passed, 4 pre-existing warnings` for the full suite.
 
 ## v0.2.74 — PDF header detail visibility and text overrides
 

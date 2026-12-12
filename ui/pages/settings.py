@@ -35,11 +35,13 @@ from __future__ import annotations
 import asyncio
 from datetime import date
 from pathlib import Path
+from time import monotonic as _monotonic
 from typing import Any
 
 import flet as ft
 
 from core import database_config
+from core.config import APP_VERSION
 # Imported as a module (not ``from ... import engine``) so the live engine is
 # looked up at save time: ``reconfigure_database`` reassigns the module's
 # ``engine`` global after a successful switch to another database.
@@ -61,7 +63,7 @@ from services.client_format_service import (
     format_client_date,
     generate_client_email,
 )
-from services import logging_service, setup_warning_service
+from services import logging_service, registration_service, setup_warning_service
 from services.atl_psid_archive_service import (
     AtlArchiveError,
     archive_summary,
@@ -771,7 +773,202 @@ def build_atl_psid_archive_section(page: ft.Page) -> ft.Column:
     )
 
 
-def build_settings_page(page: ft.Page) -> ft.Control:
+def _registration_click_target(
+    page: ft.Page,
+    *,
+    on_unlocked: Any = None,
+) -> ft.Control:
+    """Hidden Settings control: 20 clicks within 20 seconds.
+
+    v0.2.75: the target looks like the version footer. It opens the
+    registration dialog only when the developer's click pattern is met; there
+    is deliberately no visible "Register" button for ordinary users.
+    """
+    clicks: list[float] = []
+
+    def handle(_=None) -> None:
+        now = _monotonic()
+        clicks[:] = [stamp for stamp in clicks if now - stamp <= 20.0]
+        clicks.append(now)
+        if len(clicks) >= 20:
+            clicks.clear()
+            _open_registration_dialog(page, on_unlocked=on_unlocked)
+
+    return ft.Container(
+        content=ft.Text(
+            f"Version {APP_VERSION}",
+            size=11,
+            color="#64748B",
+        ),
+        padding=ft.Padding(8, 8, 8, 8),
+        ink=True,
+        on_click=handle,
+        data="registration_click_target",
+    )
+
+
+def _open_registration_dialog(
+    page: ft.Page,
+    *,
+    on_unlocked: Any = None,
+) -> None:
+    """Show the key/developer unlock dialog (v0.2.75)."""
+    status = registration_service.get_status()
+    message = ft.Text("", size=12)
+    if status.registered:
+        message.value = (
+            f"This copy is registered ({status.method or 'key'}"
+            + (f", {status.unlocked_at}" if status.unlocked_at else "")
+            + ")."
+        )
+        message.color = "#15803D"
+    else:
+        message.value = "This copy is not registered."
+        message.color = "#B45309"
+
+    key_field = ft.TextField(
+        label="Registration key (1000 characters)",
+        hint_text=(
+            "Paste the whole key. Line breaks, spaces, and dashes are ignored."
+        ),
+        multiline=True,
+        min_lines=4,
+        max_lines=8,
+        data="registration_key_field",
+    )
+    name_field = ft.TextField(label="Developer name", data="registration_admin_name")
+    phone_field = ft.TextField(label="Developer phone", data="registration_admin_phone")
+    email_field = ft.TextField(label="Developer email", data="registration_admin_email")
+
+    def finish(ok: bool, text: str) -> None:
+        message.value = text
+        message.color = "#15803D" if ok else "#B91C1C"
+        if ok:
+            page.pop_dialog()
+            if on_unlocked is not None:
+                on_unlocked()
+            registration_service.notify_registration_changed()
+        page.update()
+
+    def unlock_key(_=None) -> None:
+        ok, text = registration_service.unlock_with_key(key_field.value or "")
+        finish(ok, text)
+
+    def unlock_admin(_=None) -> None:
+        if not all(
+            (control.value or "").strip()
+            for control in (name_field, phone_field, email_field)
+        ):
+            finish(False, "Enter the developer name, phone number, and email.")
+            return
+        ok, text = registration_service.unlock_with_admin(
+            name_field.value or "",
+            phone_field.value or "",
+            email_field.value or "",
+        )
+        finish(ok, text)
+
+    dialog = ft.AlertDialog(
+        modal=True,
+        data="registration_dialog",
+        title=ft.Text("Application registration"),
+        content=ft.Container(
+            width=720,
+            content=ft.Column(
+                controls=[
+                    message,
+                    ft.Text(
+                        "Paste the 1000-character key",
+                        weight=ft.FontWeight.BOLD,
+                    ),
+                    key_field,
+                    ft.Row(
+                        [ft.Button("Unlock with key", on_click=unlock_key)],
+                        wrap=True,
+                    ),
+                    ft.Divider(),
+                    ft.Text("Developer unlock", weight=ft.FontWeight.BOLD),
+                    ft.Text(
+                        "Enter the name, phone number, and email used when this "
+                        "application was built.",
+                        size=12,
+                        color="#64748B",
+                    ),
+                    name_field,
+                    phone_field,
+                    email_field,
+                    ft.Row(
+                        [ft.Button("Unlock as developer", on_click=unlock_admin)],
+                        wrap=True,
+                    ),
+                    ft.Text(
+                        f"Registration is stored in {registration_service.describe_storage()}.",
+                        size=11,
+                        color="#64748B",
+                        selectable=True,
+                    ),
+                ],
+                spacing=8,
+                tight=True,
+                scroll=ft.ScrollMode.AUTO,
+            ),
+        ),
+        actions=[
+            ft.TextButton("Close", on_click=lambda _: page.pop_dialog()),
+        ],
+    )
+    page.show_dialog(dialog)
+
+
+def _build_locked_settings_page(page: ft.Page) -> ft.Control:
+    """Reduced Settings screen for an unregistered copy (v0.2.75)."""
+    return ft.Column(
+        controls=[
+            ft.Text("Settings", size=25, weight=ft.FontWeight.BOLD),
+            ft.Container(
+                bgcolor="#FFFBEB",
+                border=ft.Border.all(1, "#FDE68A"),
+                border_radius=9,
+                padding=16,
+                content=ft.Column(
+                    controls=[
+                        ft.Text(
+                            "Settings are locked",
+                            weight=ft.FontWeight.BOLD,
+                            color="#9A3412",
+                        ),
+                        ft.Text(
+                            "This copy of LandOffice is not registered. In "
+                            "locked mode only Valuation & Taxes is available: "
+                            "Calculate cannot save, export, or print, and the "
+                            "schedule import is limited to one run and "
+                            f"{registration_service.LOCK_RECORD_LIMIT:,} stored "
+                            "records.",
+                            size=12,
+                            color="#9A3412",
+                            selectable=True,
+                        ),
+                        ft.Text(
+                            "Registration status: not registered.",
+                            size=12,
+                            color="#475569",
+                        ),
+                    ],
+                    spacing=6,
+                    tight=True,
+                ),
+            ),
+            ft.Container(expand=True),
+            _registration_click_target(page),
+        ],
+        spacing=12,
+        expand=True,
+    )
+
+
+def build_settings_page(
+    page: ft.Page, *, locked: bool = False
+) -> ft.Control:
     """Build the settings page as collapsible categories.
 
     Categories (see :func:`_category_tile`):
@@ -787,6 +984,9 @@ def build_settings_page(page: ft.Page) -> ft.Control:
     another, and collapsed categories stay collapsed while other controls
     repaint themselves.
     """
+    if locked:
+        return _build_locked_settings_page(page)
+
     appearance = get_card_appearance()
     database_card = build_database_section(
         page, _adopted_file_picker(page)
@@ -3134,6 +3334,9 @@ def build_settings_page(page: ft.Page) -> ft.Control:
                 "How to write formula expressions, available variables (area, DC/FBR values), percentage syntax, and conditional slabs.",
                 guide_card,
             ),
+            ft.Divider(),
+            # v0.2.75: inconspicuous registration target (20 clicks in 20s).
+            _registration_click_target(page),
         ],
         spacing=12,
         scroll=ft.ScrollMode.AUTO,

@@ -84,6 +84,7 @@ from services.settings_service import (
     get_default_file_location,
     set_cadastral_storage_mode,
 )
+from services import registration_service
 from ui.file_location import ask_location_choice, write_export_to_folder
 
 
@@ -172,8 +173,16 @@ def build_dc_rates_page(
     *,
     defer_initial_load: bool = False,
     on_load_ready: Callable[[Callable[[], Awaitable[None]]], None] | None = None,
+    locked: bool = False,
 ) -> ft.Control:
-    """Build rate controls and connect UI events to the rate service."""
+    """Build rate controls and connect UI events to the rate service.
+
+    v0.2.75: ``locked`` (unregistered copy) allows one schedule import and
+    silently caps the stored rate count at
+    ``registration_service.LOCK_RECORD_LIMIT``.
+    """
+    lock_limit = registration_service.LOCK_RECORD_LIMIT if locked else None
+    lock_import_used = locked and not registration_service.lock_import_available()
     file_picker = ft.FilePicker()
     existing_picker = next(
         (service for service in page.services if isinstance(service, ft.FilePicker)),
@@ -1077,7 +1086,23 @@ def build_dc_rates_page(
                     "verified_by": existing.get("verified_by") if existing else None,
                 }
                 if rate_id is None:
-                    create_dc_rate(location_id=int(location_field.value), **data)
+                    created = create_dc_rate(
+                        location_id=int(location_field.value),
+                        lock_limit=lock_limit,
+                        **data,
+                    )
+                    # ``create_dc_rate`` returns ``None`` only to signal the
+                    # locked stored-record cap, so treat that as a stop only
+                    # when a lock limit is active. Unlocked callers keep the
+                    # normal save flow regardless of the return value.
+                    if lock_limit is not None and created is None:
+                        close_dialog()
+                        status_text.value = (
+                            "The locked stored-record limit was reached, so this "
+                            "rate was not added. Existing rates are kept."
+                        )
+                        page.update()
+                        return
                 else:
                     update_dc_rate(
                         rate_id=rate_id,
@@ -1148,6 +1173,13 @@ def build_dc_rates_page(
         # accounted for and spreadsheet columns are never guessed silently.
         # Multiple files can be selected at once; every file's worksheets join
         # one queue that is walked in order (developer request).
+        if locked and not registration_service.lock_import_available():
+            status_text.value = (
+                "This unregistered copy has already used its single schedule "
+                "import. Register the application to import more schedules."
+            )
+            page.update()
+            return
         try:
             files = await pick_import_file(
                 action="schedule import",
@@ -1610,6 +1642,14 @@ def build_dc_rates_page(
                             status_text.value = "A schedule import is already running. Please wait for it to finish."
                             page.update()
                             return
+                        if locked and not registration_service.lock_import_available():
+                            status_text.value = (
+                                "This unregistered copy has already used its single "
+                                "schedule import. Register the application to import "
+                                "more schedules."
+                            )
+                            page.update()
+                            return
                         year_text = (import_year.value or "").strip()
                         if year_text:
                             try:
@@ -1658,6 +1698,7 @@ def build_dc_rates_page(
                                     storage_mode=chosen_storage,
                                     max_per_source=chosen_per_row_cap,
                                     max_total=chosen_total_cap,
+                                    lock_limit=lock_limit,
                                 )
                                 picker = await asyncio.to_thread(list_location_picker)
                                 refresh_locations(
@@ -1698,6 +1739,28 @@ def build_dc_rates_page(
                                     status_text.value += (
                                         f" {outcome['duplicates_kept']:,} duplicate row(s) were kept "
                                         "for later cleanup."
+                                    )
+                                if outcome.get("truncated_count"):
+                                    status_text.value += (
+                                        f" The locked stored-record limit was reached, so "
+                                        f"{outcome['truncated_count']:,} further record(s) were "
+                                        "not stored."
+                                    )
+                                if locked:
+                                    # Locked copies get exactly one import. Mark it used
+                                    # even when the file was fully truncated.
+                                    registration_service.mark_lock_import_used(
+                                        rows=outcome.get("imported_count", 0)
+                                    )
+                                    import_button.disabled = True
+                                    import_button.tooltip = (
+                                        "Locked copy: the single schedule import was already used."
+                                    )
+                                    import_lock_note.value = (
+                                        "Locked copy: its single schedule import has been "
+                                        "used. Up to "
+                                        f"{registration_service.LOCK_RECORD_LIMIT:,} stored "
+                                        "rate records are kept."
                                     )
                                 if index + 1 < len(queue):
                                     next_opened = True
@@ -3740,8 +3803,34 @@ def build_dc_rates_page(
         scroll=ft.ScrollMode.AUTO,
         spacing=6,
     )
+    import_lock_note = ft.Text(
+        (
+            "Locked copy: one schedule import is allowed and at most "
+            f"{registration_service.LOCK_RECORD_LIMIT:,} rate records are stored. "
+            "Rows above that limit are silently ignored; existing rows are kept."
+            if locked
+            else ""
+        ),
+        visible=locked,
+        size=11,
+        color="#9A3412",
+        selectable=True,
+        data="lock_import_note",
+    )
+    import_button = ft.OutlinedButton(
+        "Import CSV / Excel / ODS",
+        on_click=import_excel,
+        disabled=lock_import_used,
+        tooltip=(
+            "Locked copy: the single schedule import was already used."
+            if lock_import_used
+            else None
+        ),
+        data="import_schedule_button",
+    )
     import_export_toolbar = ft.Column(
         controls=[
+            import_lock_note,
             ft.Text(
                 "Import mapped CSV, XLSX, or ODS schedules; export the current records in these formats.",
                 size=12,
@@ -3749,7 +3838,7 @@ def build_dc_rates_page(
             ),
             ft.Row(
                 controls=[
-                    ft.OutlinedButton("Import CSV / Excel / ODS", on_click=import_excel),
+                    import_button,
                     *[
                         ft.OutlinedButton(
                             f"Export {file_format.upper()}",

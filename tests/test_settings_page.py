@@ -1089,3 +1089,122 @@ def test_settings_database_section_uses_responsive_layout(settings_database):
 
     responsive_rows = [c for c in controls if isinstance(c, ft.ResponsiveRow)]
     assert len(responsive_rows) >= 5
+
+# ---------------------------------------------------------------------------
+# v0.2.75 registration lock
+# ---------------------------------------------------------------------------
+
+
+def test_locked_settings_page_shows_lock_notice_and_hidden_target():
+    page = FakePage()
+    root = settings.build_settings_page(page, locked=True)
+
+    texts = [control.value for control in _walk(root) if isinstance(control, ft.Text)]
+    assert "Settings are locked" in texts
+    target = next(
+        control for control in _walk(root)
+        if getattr(control, "data", None) == "registration_click_target"
+    )
+    assert target is not None
+    # The reduced page must not expose database/backup controls.
+    assert not any(
+        getattr(control, "data", None) == "settings_database_section"
+        for control in _walk(root)
+    )
+
+
+def test_full_settings_page_keeps_the_hidden_registration_target(settings_database):
+    root = settings.build_settings_page(FakePage())
+    assert any(
+        getattr(control, "data", None) == "registration_click_target"
+        for control in _walk(root)
+    )
+
+
+def test_twenty_clicks_open_the_registration_dialog(monkeypatch):
+    page = FakePage()
+    root = settings.build_settings_page(page, locked=True)
+    target = next(
+        control for control in _walk(root)
+        if getattr(control, "data", None) == "registration_click_target"
+    )
+    monkeypatch.setattr(
+        settings.registration_service,
+        "get_status",
+        lambda store=None: settings.registration_service.RegistrationStatus(
+            enabled=True, registered=False
+        ),
+    )
+
+    for _ in range(19):
+        target.on_click(None)
+    assert page.dialogs == []
+
+    target.on_click(None)
+    assert len(page.dialogs) == 1
+    assert page.dialogs[0].data == "registration_dialog"
+
+
+def test_click_target_ignores_clicks_spread_beyond_twenty_seconds(monkeypatch):
+    page = FakePage()
+    root = settings.build_settings_page(page, locked=True)
+    target = next(
+        control for control in _walk(root)
+        if getattr(control, "data", None) == "registration_click_target"
+    )
+    clock = {"now": 0.0}
+    monkeypatch.setattr(settings, "_monotonic", lambda: clock["now"])
+    monkeypatch.setattr(
+        settings.registration_service,
+        "get_status",
+        lambda store=None: settings.registration_service.RegistrationStatus(
+            enabled=True, registered=False
+        ),
+    )
+
+    for _ in range(19):
+        target.on_click(None)
+    clock["now"] = 21.0
+    target.on_click(None)
+
+    assert page.dialogs == []
+
+
+def test_registration_dialog_unlocks_with_developer_details(monkeypatch):
+    page = FakePage()
+    monkeypatch.setattr(
+        settings.registration_service,
+        "get_status",
+        lambda store=None: settings.registration_service.RegistrationStatus(
+            enabled=True, registered=False
+        ),
+    )
+    monkeypatch.setattr(
+        settings.registration_service,
+        "unlock_with_admin",
+        lambda name, phone, email, store=None: (True, "registered"),
+    )
+    notified = []
+    monkeypatch.setattr(
+        settings.registration_service,
+        "notify_registration_changed",
+        lambda: notified.append(True),
+    )
+
+    settings._open_registration_dialog(page)
+    dialog = page.dialogs[0]
+    controls = {
+        getattr(control, "data", None): control for control in _walk(dialog)
+    }
+    controls["registration_admin_name"].value = settings.registration_service.ADMIN_NAME
+    controls["registration_admin_phone"].value = settings.registration_service.ADMIN_PHONE
+    controls["registration_admin_email"].value = settings.registration_service.ADMIN_EMAIL
+
+    button = next(
+        control for control in _walk(dialog)
+        if getattr(control, "content", None) == "Unlock as developer"
+    )
+    button.on_click(None)
+
+    assert notified == [True]
+    assert page.dialogs == []

@@ -2846,3 +2846,67 @@ def test_history_filters_selection_and_batch_reports(monkeypatch):
     )
     print_batch.on_click(None)
     assert print_jobs and "valuation_batch_" in print_jobs[0]
+
+# ---------------------------------------------------------------------------
+# v0.2.75 registration lock on the Calculate tab
+# ---------------------------------------------------------------------------
+
+
+def test_locked_valuation_page_disables_save_export_and_print(monkeypatch):
+    from services import registration_service
+
+    monkeypatch.setattr(registration_service, "lock_import_available", lambda: True)
+    root = valuation.build_valuation_page(FakePage(), locked=True)
+    controls = list(walk_controls(root))
+
+    banner = next(
+        control for control in controls
+        if getattr(control, "data", None) == "valuation_lock_banner"
+    )
+    assert banner.visible is True
+
+    disabled = {
+        getattr(control, "content", None)
+        for control in controls
+        if getattr(control, "disabled", False)
+    }
+    assert {
+        "Save estimate",
+        "CSV",
+        "Excel",
+        "PDF",
+        "ODS",
+        "JSON",
+        "Print estimate",
+        "Print batch",
+        "Combined PDF",
+        "Individual PDFs (ZIP)",
+        "Export history CSV",
+        "Export history Excel",
+        "Export history PDF",
+        "Export history JSON",
+        "Save current schedule",
+    } <= disabled
+
+    calculate = next(
+        control for control in controls
+        if getattr(control, "content", None) == "Calculate estimate"
+    )
+    assert calculate.disabled is False
+
+
+def test_unlocked_valuation_page_keeps_save_and_export_enabled():
+    root = valuation.build_valuation_page(FakePage())
+    controls = list(walk_controls(root))
+
+    banner = next(
+        control for control in controls
+        if getattr(control, "data", None) == "valuation_lock_banner"
+    )
+    assert banner.visible is False
+
+    save = next(
+        control for control in controls
+        if getattr(control, "content", None) == "Save estimate"
+    )
+    assert save.disabled is False

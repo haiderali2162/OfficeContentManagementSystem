@@ -6,15 +6,20 @@ rem ===========================================================================
 rem build_portable_exe.bat - one-click portable EXE build (developer tooling).
 rem Previous builds were manual commands from BUILD-EXE-QUICK.md. This script
 rem keeps the same app.spec / dist_new / build_new recipe and adds safeguards.
-rem Usage: build_portable_exe.bat [--skip-tests] [--no-pause]
+rem Usage: build_portable_exe.bat [--skip-tests] [--no-pause] [--no-security]
+rem   --no-security builds the SAME source without the registration lock:
+rem   no key and no developer details are required in that EXE. Normal builds
+rem   always keep the lock; no source code changes are needed to switch.
 rem ===========================================================================
 
 set "PYTHON=.env\Scripts\python.exe"
 set "SKIP_TESTS="
 set "NO_PAUSE="
+set "NO_SECURITY="
 for %%A in (%*) do (
     if /I "%%~A"=="--skip-tests" set "SKIP_TESTS=1"
     if /I "%%~A"=="--no-pause" set "NO_PAUSE=1"
+    if /I "%%~A"=="--no-security" set "NO_SECURITY=1"
 )
 
 echo ============================================================
@@ -63,6 +68,15 @@ set "APP_VERSION=%APP_VERSION:"=%"
 if not defined APP_VERSION set "APP_VERSION=unknown"
 echo Current APP_VERSION: %APP_VERSION%
 echo If you changed the app, bump APP_VERSION in core\config.py first.
+
+if defined NO_SECURITY (
+    set "LANDOFFICE_BUILD_NO_SECURITY=1"
+    echo Security lock: DISABLED for this build ^(--no-security^).
+    echo This EXE will not ask for a key or developer details.
+) else (
+    set "LANDOFFICE_BUILD_NO_SECURITY="
+    echo Security lock: ENABLED for this build.
+)
 
 if not defined SKIP_TESTS (
     echo.

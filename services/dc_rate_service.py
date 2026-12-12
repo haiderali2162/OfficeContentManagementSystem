@@ -2831,11 +2831,28 @@ def _duplicate_rate(
     return None
 
 
-def create_dc_rate(*, location_id: int, **values: Any) -> int:
+def create_dc_rate(
+    *,
+    location_id: int,
+    lock_limit: int | None = None,
+    **values: Any,
+) -> int | None:
+    """Create one rate row.
+
+    ``lock_limit`` enforces the unregistered lock-mode stored-record cap.
+    When adding the row would exceed it, nothing is written and ``None`` is
+    returned; existing rows are never removed.
+    """
     rate_data = _rate_data(values)
     with SessionLocal.begin() as session:
         if session.get(PropertyLocation, location_id) is None:
             raise DCRateServiceError("Select a valid property location.")
+        if lock_limit is not None:
+            existing_rates = int(
+                session.scalar(select(func.count(DCValuationRate.id))) or 0
+            )
+            if existing_rates >= int(lock_limit):
+                return None
         duplicate = _duplicate_rate(session, rate_data, location_id)
         if duplicate:
             raise DCRateServiceError(
@@ -4503,6 +4520,7 @@ def import_dc_rate_records(
     storage_mode: str = "ranges",
     max_per_source: int | None = None,
     max_total: int | None = None,
+    lock_limit: int | None = None,
 ) -> dict[str, Any]:
     """Batch-insert previewed rows using the chosen storage and duplicate policy.
 
@@ -4511,6 +4529,11 @@ def import_dc_rate_records(
     ``duplicate_policy='import_all'`` inserts exact duplicates too so they can be
     removed later with the duplicate tools. ``max_per_source`` lifts the
     per-row expansion cap when the developer accepted very large rows.
+
+    ``lock_limit`` is the unregistered lock-mode stored-record cap. Unlike
+    ``max_total`` (which raises), rows beyond the cap are silently dropped and
+    existing rows are never deleted. The number dropped is returned as
+    ``truncated_count``.
     """
     if duplicate_policy not in {"check_now", "import_all"}:
         raise DCRateServiceError("Choose whether to check duplicates now or later.")
@@ -4521,10 +4544,19 @@ def import_dc_rate_records(
     duplicates_removed = 0
     duplicates_kept = 0
     expanded_total = 0
+    truncated_count = 0
     with SessionLocal.begin() as session:
         profile = duplicate_rules.get_profile(
             session, duplicate_rule or duplicate_rules.EXACT_ALL_REFERENCE
         )
+        # Locked mode keeps at most ``lock_limit`` stored rates. Count what is
+        # already stored so the cap covers the whole schedule, not one file.
+        remaining: int | None = None
+        if lock_limit is not None:
+            existing_rates = int(
+                session.scalar(select(func.count(DCValuationRate.id))) or 0
+            )
+            remaining = max(0, int(lock_limit) - existing_rates)
         # Cache all known locations by their normalized identity so thousands
         # of rows do not repeatedly scan/query the table.
         location_by_key = {
@@ -4536,6 +4568,10 @@ def import_dc_rate_records(
         ] = []
         new_locations: list[PropertyLocation] = []
         for candidate in records:
+            if remaining is not None and len(prepared) >= remaining:
+                # Silent truncation: the locked copy simply stops storing.
+                truncated_count += 1
+                continue
             base_location = _location_data(
                 candidate["location"], reference_mode=storage_mode
             )
@@ -4547,6 +4583,11 @@ def import_dc_rate_records(
                     base_location, source_row=candidate.get("row"),
                     max_per_source=max_per_source,
                 )
+            if remaining is not None:
+                room = remaining - len(prepared)
+                if len(expanded_locations) > room:
+                    truncated_count += len(expanded_locations) - room
+                    expanded_locations = expanded_locations[:room]
             expanded_total += len(expanded_locations)
             if max_total is not None and expanded_total > max_total:
                 # The developer's own whole-import cap; without one there is
@@ -4641,5 +4682,7 @@ def import_dc_rate_records(
         "storage_mode": storage_mode,
         "expanded_count": expanded_total,
         "source_records": len(records),
+        "truncated_count": truncated_count,
+        "lock_limit": lock_limit,
         "duplicate_rule": duplicate_rules.profile_to_dict(profile),
     }

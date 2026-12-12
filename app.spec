@@ -19,9 +19,22 @@ the first window appears a few seconds slower than an onedir build.
 
 from datetime import datetime
 from pathlib import Path
+import os
 import re
 
 block_cipher = None
+
+# v0.2.75: build a restriction-free EXE from the same source without editing
+# any code. ``build_portable_exe.bat --no-security`` sets this environment
+# variable before PyInstaller runs; the runtime hook below then tells
+# core.security_flags that this build intentionally has no registration lock.
+_NO_SECURITY = (
+    os.environ.get("LANDOFFICE_BUILD_NO_SECURITY") or ""
+).strip().lower() in {"1", "true", "yes", "on"}
+if _NO_SECURITY:
+    print("Security: DISABLED for this build (--no-security).")
+else:
+    print("Security: registration lock ENABLED for this build.")
 
 # Portable builds carry their version and build time in the file name so an
 # older EXE can never be mistaken for a newer distribution copy.
@@ -42,6 +55,8 @@ first_party_modules = [
     "core.models",
     "core.search",
     "core.security",
+    # v0.2.75: build-time registration-lock switch.
+    "core.security_flags",
     "ui.__init__",
     "ui.app_shell",
     "ui.file_location",
@@ -75,6 +90,8 @@ first_party_modules = [
     "services.naqsha_layout_service",
     "services.naqsha_service",
     "services.registry_fee_service",
+    # v0.2.75: offline registration lock and OS-native unlock storage.
+    "services.registration_service",
     "services.schedule_lookup_service",
     "services.settings_service",
     # v0.2.30: app-wide setup warning collector used by the shell/Settings.
@@ -135,7 +152,9 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=(
+        ["build_tools/rthook_no_security.py"] if _NO_SECURITY else []
+    ),
     excludes=[
         # Large frameworks the app never imports.
         "tkinter",

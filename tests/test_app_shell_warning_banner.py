@@ -195,3 +195,39 @@ def test_view_details_dialog_lists_every_counted_warning_with_fixes(
     )
     close_button.on_click(None)
     assert shell_page.dialogs == []
+
+# ---------------------------------------------------------------------------
+# v0.2.75 registration lock navigation
+# ---------------------------------------------------------------------------
+
+
+def test_locked_shell_only_exposes_valuation_and_settings(shell_page, monkeypatch):
+    monkeypatch.setattr(
+        app_shell.registration_service,
+        "is_registered",
+        lambda store=None: False,
+    )
+    shell = AppShell(shell_page)
+
+    assert [item.key for item in shell.items] == ["valuation", "settings"]
+    assert shell.current_key == "valuation"
+
+    shell.navigate("dashboard")
+    assert shell.current_key == "valuation"
+
+    shell.navigate("settings")
+    assert shell.current_key == "settings"
+
+
+def test_registered_shell_exposes_every_page(shell_page, monkeypatch):
+    monkeypatch.setattr(
+        app_shell.registration_service,
+        "is_registered",
+        lambda store=None: True,
+    )
+    shell = AppShell(shell_page)
+
+    keys = {item.key for item in shell.items}
+    assert {"dashboard", "clients", "area_calculator", "valuation", "naqsha",
+            "settings"} <= keys
+    assert shell.current_key == "dashboard"

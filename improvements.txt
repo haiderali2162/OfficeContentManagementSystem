@@ -1,0 +1,9 @@
+i need to add a security system for the application to restrict user who does not have a key:
+	1. lock the whole application working if it is not registered.
+		1. only one page will be working in lock mode but with strong restriction. the "valuation and taxes page will work but with maximum of 5000 records import limit for schedule. rule page will still be visible and useable as usual. all the save options for anything does not work on calculate page.
+		2. make import strict only 1 time import is allowed and if import has more then 25k rows or records it should silently cut or leave the above that limit.
+	2. generate me a unique 1k characters key to remove all the restrictions on the app. this key must tightly be bound to the app and should not be in any db. it is only for the public to share with trusted ones. for now store that key in the root of the app and i will store it somewhere else or keep it there.
+	3. for me i need my name, phone no and email address to unlock the whole application. which i will provide while you develop just ask me.
+	4. a button in the setting must be created and user will click on it for 20 times within 20 or less seconds to show the registration dialog where user either paste the 1k chars long string or an admin will enter his details as i said to unlock the whole application.
+
+we will continue naqsha thing after that.

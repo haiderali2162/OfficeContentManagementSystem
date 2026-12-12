@@ -256,14 +256,27 @@ def build_valuation_page(
     page: ft.Page,
     *,
     on_rates_tab_change: Callable[[bool], None] | None = None,
+    locked: bool = False,
 ) -> ft.Control:
-    """Build the estimate workflow plus the existing rates and tax-rule pages."""
+    """Build the estimate workflow plus the existing rates and tax-rule pages.
+
+    v0.2.75: ``locked`` (unregistered copy) disables every save/export/print
+    action on the Calculate tab. The tax/fee rule tab stays fully usable and
+    the DC/FBR rates page enforces the locked-mode schedule-import limit.
+    """
     # Populate this list asynchronously after the lightweight control tree is
     # attached; schedule location hints are queried directly from the database.
     clients: list[dict[str, Any]] = []
 
     status = ft.Text("", size=12, color="#475569")
     form_error = ft.Text("", color="#B91C1C", size=12)
+
+    def _lock_notice() -> None:
+        """Explain why a save/export/print action did nothing (v0.2.75)."""
+        status.value = (
+            "This action is disabled until the application is registered."
+        )
+        page.update()
     result_panel = ft.Column(
         spacing=8,
         scroll=ft.ScrollMode.AUTO,
@@ -343,6 +356,9 @@ def build_valuation_page(
         page.services.append(file_picker)
 
     async def save_report(payload: bytes, filename: str, extension: str) -> None:
+        if locked:
+            _lock_notice()
+            return
         destination = await file_picker.save_file(
             dialog_title=f"Save {extension.upper()} valuation report",
             file_name=filename,
@@ -362,6 +378,9 @@ def build_valuation_page(
 
     def save_report_to_folder(payload: bytes, filename: str) -> None:
         """Save a PDF without a picker so portable exports work reliably."""
+        if locked:
+            _lock_notice()
+            return
         folder = get_default_file_location() or str(DATA_DIR / "exports")
         destination = write_export_to_folder(folder, filename, payload)
         status.value = f"Report saved to {destination}."
@@ -400,6 +419,9 @@ def build_valuation_page(
 
     def estimate_export_handler(estimate_id: int, file_format: str):
         async def export(_):
+            if locked:
+                _lock_notice()
+                return
             try:
                 saved = get_estimate(estimate_id)
                 if saved is None:
@@ -461,6 +483,9 @@ def build_valuation_page(
 
     def current_print_handler(_=None):
         """Print the current calculation directly to the default Windows printer."""
+        if locked:
+            _lock_notice()
+            return
         form_error.value = ""
         if not last_calculation:
             form_error.value = "Calculate an estimate before printing it."
@@ -561,6 +586,9 @@ def build_valuation_page(
         return run
 
     def _run_batch_report(mode: str) -> None:
+        if locked:
+            _lock_notice()
+            return
         status.value = ""
         try:
             source = str(report_source.value or "selected")
@@ -2074,11 +2102,11 @@ def build_valuation_page(
             content=ft.Column([ft.Text(line, selectable=True) for line in details],
                               tight=True, scroll=ft.ScrollMode.AUTO, width=640, height=500),
             actions=[
-                ft.OutlinedButton("Export CSV", on_click=estimate_export_handler(estimate_id, "csv")),
-                ft.OutlinedButton("Export Excel", on_click=estimate_export_handler(estimate_id, "xlsx")),
-                ft.OutlinedButton("Export PDF", on_click=estimate_export_handler(estimate_id, "pdf")),
-                ft.OutlinedButton("Export ODS", on_click=estimate_export_handler(estimate_id, "ods")),
-                ft.OutlinedButton("Export JSON", on_click=estimate_export_handler(estimate_id, "json")),
+                ft.OutlinedButton("Export CSV", on_click=estimate_export_handler(estimate_id, "csv"), disabled=locked),
+                ft.OutlinedButton("Export Excel", on_click=estimate_export_handler(estimate_id, "xlsx"), disabled=locked),
+                ft.OutlinedButton("Export PDF", on_click=estimate_export_handler(estimate_id, "pdf"), disabled=locked),
+                ft.OutlinedButton("Export ODS", on_click=estimate_export_handler(estimate_id, "ods"), disabled=locked),
+                ft.OutlinedButton("Export JSON", on_click=estimate_export_handler(estimate_id, "json"), disabled=locked),
                 ft.TextButton("Close", on_click=lambda _: page.pop_dialog()),
             ],
         ))
@@ -2669,6 +2697,9 @@ def build_valuation_page(
         page.update()
 
     def save_current(_):
+        if locked:
+            _lock_notice()
+            return
         if not last_calculation:
             status.value = "Calculate an estimate before saving it."
             page.update()
@@ -3072,7 +3103,13 @@ def build_valuation_page(
         ft.Text("Mauza (auto-filled)", size=12, weight=ft.FontWeight.W_500),
         khewat_mauza_scope,
     ], spacing=4)
-    khewat_save_button = ft.OutlinedButton("Save current schedule")
+    khewat_save_button = ft.OutlinedButton(
+        "Save current schedule",
+        disabled=locked,
+        tooltip=(
+            "Register the application to save schedule rows." if locked else None
+        ),
+    )
     khewat_load_button = ft.OutlinedButton("Load from khewat no.")
     khewat_view_button = ft.OutlinedButton("View all khewats")
     khewat_duplicates_button = ft.OutlinedButton(
@@ -3211,6 +3248,9 @@ def build_valuation_page(
             ]
 
     def save_current_to_khewat(_=None, *, allow_duplicate: bool = False):
+        if locked:
+            _lock_notice()
+            return
         number = (khewat_no_field.value or "").strip()
         try:
             entry = _current_schedule_entry()
@@ -3705,6 +3745,9 @@ def build_valuation_page(
         ))
 
     def edit_saved_row(record: dict[str, Any]):
+        if locked:
+            _lock_notice()
+            return
         page.pop_dialog()
         # Only the identifying fields are editable here; the rest of the
         # stored snapshot (rate selection etc.) is kept untouched.
@@ -3772,6 +3815,10 @@ def build_valuation_page(
         ))
 
     def confirm_delete_row(record: dict[str, Any], fingerprint: str):
+        if locked:
+            _lock_notice()
+            return
+
         def do_delete(_=None):
             try:
                 deleted = delete_schedule_lookup(
@@ -4114,6 +4161,34 @@ def build_valuation_page(
     estimate_form = ft.Column([
         ft.Text("Estimate inputs", size=19, weight=ft.FontWeight.BOLD),
         ft.Text("Choose Rural or Urban, enter schedule-backed location details, then enter the area in K-M-F format. Matching DC and FBR rates are fetched from saved schedules.", size=12, color="#9A3412"),
+        ft.Container(
+            visible=locked,
+            data="valuation_lock_banner",
+            bgcolor="#FFFBEB",
+            border=ft.Border.all(1, "#FDE68A"),
+            border_radius=9,
+            padding=12,
+            content=ft.Column(
+                controls=[
+                    ft.Text(
+                        "Locked mode",
+                        weight=ft.FontWeight.BOLD,
+                        color="#9A3412",
+                    ),
+                    ft.Text(
+                        "This copy is not registered. Calculating, searching, "
+                        "and the Tax / fee rules tab work normally, but saving, "
+                        "exporting, printing, and saved-schedule changes are "
+                        "disabled.",
+                        size=12,
+                        color="#9A3412",
+                        selectable=True,
+                    ),
+                ],
+                spacing=4,
+                tight=True,
+            ),
+        ),
         ft.ResponsiveRow([
             ft.Container(task_no, col={"xs": 12, "sm": 6, "md": 3}),
             ft.Container(waseeka_name_field, col={"xs": 12, "sm": 6, "md": 3}),
@@ -4179,18 +4254,29 @@ def build_valuation_page(
         custom_field_controls,
         ft.Row([
             ft.Button("Calculate estimate", on_click=calculate),
-            ft.OutlinedButton("Save estimate", on_click=save_current),
+            ft.OutlinedButton(
+                "Save estimate",
+                on_click=save_current,
+                disabled=locked,
+                tooltip=(
+                    "Register the application to save estimates."
+                    if locked
+                    else None
+                ),
+            ),
             clear_all_button,
         ], wrap=True, spacing=8),
         ft.Row([
             ft.Text("Export current result:", size=12, color="#475569"),
-            ft.OutlinedButton("CSV", on_click=current_export_handler("csv")),
-            ft.OutlinedButton("Excel", on_click=current_export_handler("xlsx")),
+            ft.OutlinedButton("CSV", on_click=current_export_handler("csv"), disabled=locked),
+            ft.OutlinedButton("Excel", on_click=current_export_handler("xlsx"), disabled=locked),
             ft.OutlinedButton("PDF", on_click=current_export_handler("pdf"),
+                              disabled=locked,
                               tooltip="Save PDF to the default export folder"),
-            ft.OutlinedButton("ODS", on_click=current_export_handler("ods")),
-            ft.OutlinedButton("JSON", on_click=current_export_handler("json")),
+            ft.OutlinedButton("ODS", on_click=current_export_handler("ods"), disabled=locked),
+            ft.OutlinedButton("JSON", on_click=current_export_handler("json"), disabled=locked),
             ft.OutlinedButton("Print estimate", on_click=current_print_handler,
+                              disabled=locked,
                               tooltip="Print the current calculation with Task no. at the top"),
         ], wrap=True, spacing=6),
         form_error,
@@ -4226,26 +4312,29 @@ def build_valuation_page(
             ft.Container(report_source, col={"xs": 12, "sm": 6, "md": 3}),
             ft.Container(
                 ft.Button("Print batch", on_click=_batch_report_handler("print"),
+                          disabled=locked,
                           tooltip="Print all estimates from the chosen source in one job"),
                 col={"xs": 12, "sm": 6, "md": 3},
             ),
             ft.Container(
                 ft.OutlinedButton("Combined PDF", on_click=_batch_report_handler("pdf"),
+                                  disabled=locked,
                                   tooltip="Save all chosen estimates in one PDF"),
                 col={"xs": 12, "sm": 6, "md": 3},
             ),
             ft.Container(
                 ft.OutlinedButton("Individual PDFs (ZIP)", on_click=_batch_report_handler("zip"),
+                                  disabled=locked,
                                   tooltip="Save one PDF per estimate inside a ZIP file"),
                 col={"xs": 12, "sm": 6, "md": 3},
             ),
         ], run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ft.Row([
             ft.Text("History summary exports:", size=12, color="#475569"),
-            ft.OutlinedButton("Export history CSV", on_click=history_export_handler("csv")),
-            ft.OutlinedButton("Export history Excel", on_click=history_export_handler("xlsx")),
-            ft.OutlinedButton("Export history PDF", on_click=history_export_handler("pdf")),
-            ft.OutlinedButton("Export history JSON", on_click=history_export_handler("json")),
+            ft.OutlinedButton("Export history CSV", on_click=history_export_handler("csv"), disabled=locked),
+            ft.OutlinedButton("Export history Excel", on_click=history_export_handler("xlsx"), disabled=locked),
+            ft.OutlinedButton("Export history PDF", on_click=history_export_handler("pdf"), disabled=locked),
+            ft.OutlinedButton("Export history JSON", on_click=history_export_handler("json"), disabled=locked),
         ], wrap=True, spacing=6),
     ], spacing=12, scroll=ft.ScrollMode.AUTO, expand=True)
     history_list.controls.append(ft.Text("Loading estimate history…", color="#64748B"))
@@ -4644,6 +4733,7 @@ def build_valuation_page(
         page,
         defer_initial_load=True,
         on_load_ready=lambda loader: rate_page_loader.update(load=loader),
+        locked=locked,
     )
     rates_load_started = False
 
