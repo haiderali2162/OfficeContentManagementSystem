@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from core.build_profile import enforce_limit
 from core.database import SessionLocal
 from core.search import like_pattern
 from core.models import (
@@ -465,6 +466,14 @@ def create_client(
         raise ClientServiceError("Password is required.")
 
     with SessionLocal.begin() as session:
+        # v0.2.80: enforce the optional build-profile client limit. v0.2.81
+        # scopes it to the FBR Clients page so a profile can restrict that
+        # page without changing an unrelated global limit.
+        enforce_limit(
+            "clients",
+            session.scalar(select(func.count(Client.id))) or 0,
+            page="clients",
+        )
         client = Client(
             name=name,
             father_name=father_name.strip() or None,

@@ -1,0 +1,38 @@
+{
+  "$comment": "Restriction-free full build: every page normal, every feature on, no record limits, no action cooldowns, and no registration lock. Build with build_full.bat.",
+  "profile_format": 1,
+  "profile_name": "full",
+  "application": {
+    "show_locked_pages_in_navigation": true
+  },
+  "pages": {
+    "dashboard": "normal",
+    "clients": "normal",
+    "area_calculator": "normal",
+    "valuation": "normal",
+    "naqsha": "normal",
+    "inheritance": "normal",
+    "drawings": "normal",
+    "extensions": "normal",
+    "settings": "normal"
+  },
+  "features": {
+    "security_lock": false,
+    "database_switch": true,
+    "backup": true,
+    "imports": true,
+    "exports": true,
+    "printing": true
+  },
+  "limits": {
+    "clients": 0,
+    "area_calculations": 0,
+    "valuation_estimates": 0,
+    "naqsha_records": 0,
+    "import_rows": 0
+  },
+  "cooldowns": {
+    "area_calculation_seconds": 0,
+    "valuation_estimate_seconds": 0
+  }
+}

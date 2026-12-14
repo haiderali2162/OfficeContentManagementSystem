@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from core import build_profile
 from core.database import Base
 from services import (
     backup_service,
@@ -1208,3 +1209,75 @@ def test_registration_dialog_unlocks_with_developer_details(monkeypatch):
 
     assert notified == [True]
     assert page.dialogs == []
+
+def _settings_titles(root):
+    return [
+        control.title.value
+        for control in _walk(root)
+        if isinstance(control, ft.ExpansionTile)
+    ]
+
+
+def test_build_profile_hides_categories_for_unavailable_pages(settings_database):
+    build_profile.use_profile({
+        "profile_name": "restricted",
+        "pages": {
+            "clients": "hidden",
+            "valuation": "locked",
+            "naqsha": "hidden",
+        },
+        "features": {
+            "database_switch": False,
+            "backup": False,
+            "imports": False,
+            "exports": False,
+        },
+    })
+    root = settings.build_settings_page(FakePage())
+    titles = _settings_titles(root)
+
+    assert not any(title.startswith("Database") for title in titles)
+    assert not any(title.startswith("Files") for title in titles)
+    assert not any(title.startswith("Automatic backups") for title in titles)
+    assert not any(title.startswith("FBR Clients") for title in titles)
+    assert not any(title.startswith("Rate cards") for title in titles)
+    assert not any(title.startswith("Valuation reports") for title in titles)
+    assert not any(title.startswith("Valuation estimates") for title in titles)
+    assert not any(title.startswith("Naqsha") for title in titles)
+    assert not any(title.startswith("Custom registry formulas") for title in titles)
+    # Safety and diagnostics settings stay available.
+    assert any(title.startswith("Logs") for title in titles)
+    assert any(title.startswith("Warnings") for title in titles)
+
+    notice = next(
+        control.value for control in _walk(root)
+        if isinstance(control, ft.Text)
+        and (control.value or "").startswith("This build profile hides settings for:")
+    )
+    assert "FBR Clients" in notice
+    assert "Rate cards and Valuation" in notice
+    assert "Naqsha" in notice
+    assert "Database" in notice
+    assert "Files" in notice
+    assert "Automatic backups" in notice
+
+
+def test_unrestricted_profile_shows_every_settings_category(settings_database):
+    build_profile.use_profile({"profile_name": "full"})
+    root = settings.build_settings_page(FakePage())
+    titles = _settings_titles(root)
+
+    assert any(title.startswith("Database") for title in titles)
+    assert any(title.startswith("Files") for title in titles)
+    assert any(title.startswith("Automatic backups") for title in titles)
+    assert any(title.startswith("FBR Clients") for title in titles)
+    assert any(title.startswith("Rate cards") for title in titles)
+    assert any(title.startswith("Valuation reports") for title in titles)
+    assert any(title.startswith("Valuation estimates") for title in titles)
+    assert any(title.startswith("Naqsha") for title in titles)
+    assert any(title.startswith("Custom registry formulas") for title in titles)
+    assert not any(
+        (control.value or "").startswith("This build profile hides settings for:")
+        for control in _walk(root)
+        if isinstance(control, ft.Text)
+    )

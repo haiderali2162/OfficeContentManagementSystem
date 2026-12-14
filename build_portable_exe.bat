@@ -81,8 +81,16 @@ if defined NO_SECURITY (
 if not defined SKIP_TESTS (
     echo.
     echo [1/3] Running the full pytest suite before building...
-    "%PYTHON%" -m pytest -q
-    if errorlevel 1 (
+    rem v0.2.81: use a writable temp folder inside the project. The previous
+    rem plain "pytest -q" let pytest pick the system temp directory, which can
+    rem be unwritable/locked on Windows and made with-tests builds fail even
+    rem though the suite itself was green with an explicit --basetemp.
+    set "TEST_TEMP=%CD%\.pytest_temp_build"
+    if exist "%TEST_TEMP%" rmdir /s /q "%TEST_TEMP%"
+    "%PYTHON%" -m pytest -q --basetemp="%TEST_TEMP%"
+    set "TEST_EXIT=%ERRORLEVEL%"
+    if exist "%TEST_TEMP%" rmdir /s /q "%TEST_TEMP%"
+    if not "%TEST_EXIT%"=="0" (
         echo ERROR: Tests failed. The EXE was not built.
         goto fail
     )

@@ -21,8 +21,26 @@ from datetime import datetime
 from pathlib import Path
 import os
 import re
+import shutil
 
 block_cipher = None
+
+# v0.2.80: bundle the developer's build profile (page locks, feature switches,
+# limits). build_with_profile.bat validates the file and points
+# LANDOFFICE_BUILD_PROFILE at it. The fixed bundled name is what
+# core.build_profile looks for inside the frozen EXE.
+_PROFILE_SOURCE = Path(
+    os.environ.get("LANDOFFICE_BUILD_PROFILE") or "build_profile.json"
+)
+if not _PROFILE_SOURCE.exists():
+    raise SystemExit(
+        f"Build profile not found: {_PROFILE_SOURCE}. "
+        "Run build_with_profile.bat or restore build_profile.json."
+    )
+_PROFILE_BUNDLE = Path("build_tools/build_profile.bundled.json")
+_PROFILE_BUNDLE.parent.mkdir(parents=True, exist_ok=True)
+shutil.copyfile(_PROFILE_SOURCE, _PROFILE_BUNDLE)
+print(f"Build profile: {_PROFILE_SOURCE} -> {_PROFILE_BUNDLE}")
 
 # v0.2.75: build a restriction-free EXE from the same source without editing
 # any code. ``build_portable_exe.bat --no-security`` sets this environment
@@ -48,6 +66,8 @@ print(f"Portable build output: {EXE_NAME}.exe")
 first_party_modules = [
     "core.__init__",
     "core.area_engine",
+    # v0.2.80: runtime reader for the bundled build profile.
+    "core.build_profile",
     "core.config",
     "core.database",
     "core.database_config",
@@ -77,6 +97,8 @@ first_party_modules = [
     "services.atl_psid_archive_service",
     "services.atl_psid_service",
     "services.backup_service",
+    # v0.2.81: per-build wait time between calculator/estimate actions.
+    "services.build_cooldown_service",
     # v0.2.31: built-in client field formatting for one-click copy buttons.
     "services.client_copy_service",
     "services.client_import_service",
@@ -148,6 +170,8 @@ a = Analysis(
         ),
         # App icon in PNG form (the .ico is applied to the exe itself).
         ("icon1.png", "."),
+        # v0.2.80: the validated build profile (pages/features/limits).
+        (str(_PROFILE_BUNDLE), "."),
     ],
     hiddenimports=hiddenimports,
     hookspath=[],

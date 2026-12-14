@@ -3,6 +3,24 @@
 Short version of `BUILD-EXE.md`: just the commands, in order, plus how to
 find the import problems that break a build. Follow top to bottom.
 
+> **Per-client pages/features/limits/cooldowns?** Use
+> `build_with_profile.bat` instead of the raw PyInstaller command. It reads
+> `build_profile.json`, validates it, and builds a portable EXE with pages
+> `normal`/`locked`/`hidden`, per-page feature/limit overrides, feature
+> switches, record limits, and calculation cooldowns applied. For a rebuild
+> that always skips the test suite, use `build_with_profile_no_tests.bat`.
+>
+> Ready-made presets:
+>
+> ```bat
+> build_full.bat                     rem unrestricted, no registration lock
+> build_full_no_tests.bat            rem same, tests skipped
+> build_valuation_limited.bat        rem 5000-row imports, 10-minute cooldowns
+> build_valuation_limited_no_tests.bat
+> ```
+>
+> See `BUILD-PROFILE.md` for every option.
+
 ---
 
 ## A. Build the portable exe (every time)
@@ -24,6 +42,11 @@ cd D:\Projects\Python\LandOffice
 
 Build takes 1–3 minutes. Result: **one single file** `dist_new\LandOfficeManager.exe`
 (~145 MB). Distribute only that file — nothing else is needed.
+
+The with-tests BAT runs pytest with a writable project-local
+`--basetemp=.pytest_temp_build` and deletes it afterwards. This avoids the
+Windows system-temp permission/lock problem that used to make with-tests
+builds fail while a manually run suite passed.
 
 ## B. Verify the exe before giving it out
 

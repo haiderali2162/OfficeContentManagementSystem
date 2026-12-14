@@ -14,6 +14,7 @@ from dataclasses import replace
 
 import flet as ft
 
+from core import build_profile
 from core.config import APP_NAME, APP_VERSION
 from services import registration_service
 from services.setup_warning_service import visible_setup_warnings
@@ -28,18 +29,31 @@ class AppShell:
         # reduced Settings screen (which holds the hidden registration button).
         self.registered = registration_service.is_registered()
         self.items: list[NavigationItem] = self._build_items()
-        self.current_key = "dashboard" if self.registered else "valuation"
+        self.current_key = (
+            "valuation" if not self.registered
+            else (self.items[0].key if self.items else "dashboard")
+        )
         registration_service.add_listener(self._on_registration_changed)
 
     def _build_items(self) -> list[NavigationItem]:
-        """Return the navigation items allowed by the current lock state."""
+        """Return the navigation items allowed by the lock and build profile."""
         locked = not self.registered
-        items = list(build_navigation())
+        all_items = list(build_navigation())
+        items = all_items
         if locked:
             items = [
                 item for item in items
                 if item.key in registration_service.LOCK_MODE_ALLOWED_PAGES
             ]
+        allowed_items = items
+        # v0.2.80: the bundled build profile hides or locks pages per build.
+        items = [
+            item for item in items if build_profile.page_visible(item.key)
+        ]
+        if not items:
+            # Never leave the shell with no page: opening an empty sidebar
+            # would crash before the developer saw the profile problem.
+            items = (allowed_items or all_items)[:1]
         prepared: list[NavigationItem] = []
         for item in items:
             if item.key == "settings":
@@ -126,6 +140,20 @@ class AppShell:
                 ),
             )
         )
+        # v0.2.80: a locked page stays visible but cannot be opened.
+        if build_profile.page_locked(item.key):
+            lock_icon = getattr(ft.Icons, "LOCK", None)
+            if lock_icon is not None:
+                icon_controls.append(
+                    ft.Icon(
+                        lock_icon,
+                        size=14,
+                        color=(
+                            "#FFFFFF" if selected
+                            else "#B45309"
+                        ),
+                    )
+                )
 
         return ft.Container(
             content=ft.Row(
@@ -400,6 +428,50 @@ class AppShell:
             dialog.open = False
             self.page.update()
 
+    def build_locked_page(self, item: NavigationItem) -> ft.Control:
+        """Explain that this build profile locks the selected page (v0.2.80)."""
+        lock_icon = getattr(ft.Icons, "LOCK", None)
+        controls: list[ft.Control] = []
+        if lock_icon is not None:
+            controls.append(ft.Icon(lock_icon, size=46, color="#B45309"))
+        controls.extend([
+            ft.Text(
+                f"{item.title} is locked",
+                size=20,
+                weight=ft.FontWeight.BOLD,
+                color="#172033",
+            ),
+            ft.Text(
+                f"This copy was built with profile "
+                f"'{build_profile.profile_name()}', which keeps the page "
+                "visible but does not allow it to open.",
+                size=13,
+                color="#475569",
+                text_align=ft.TextAlign.CENTER,
+            ),
+            ft.Text(
+                "To enable the page, set it to \"normal\" in "
+                "build_profile.json and rebuild the portable EXE with "
+                "build_with_profile.bat.",
+                size=12,
+                color="#64748B",
+                text_align=ft.TextAlign.CENTER,
+            ),
+        ])
+        return ft.Container(
+            data="page_locked_notice",
+            bgcolor="#FFFFFF",
+            border=ft.Border.all(1, "#FDE68A"),
+            border_radius=12,
+            padding=40,
+            content=ft.Column(
+                controls=controls,
+                spacing=12,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                tight=True,
+            ),
+        )
+
     def render(self) -> None:
         item = self.get_current_item()
         topbar = self.build_topbar(item)
@@ -409,7 +481,9 @@ class AppShell:
             topbar.visible = not is_rates_tab
             self.page.update()
 
-        if item.key == "valuation":
+        if build_profile.page_locked(item.key):
+            page_content = self.build_locked_page(item)
+        elif item.key == "valuation":
             page_content = build_valuation_page(
                 self.page,
                 on_rates_tab_change=set_rates_tab_chrome,

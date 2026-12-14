@@ -22,6 +22,7 @@ from core.area_engine import (
     sum_areas,
     subtract_areas,
 )
+from core.build_profile import BuildCooldownError
 from services.area_export_service import export_area_history
 from services.area_history_service import (
     get_calculation,
@@ -29,6 +30,7 @@ from services.area_history_service import (
     save_calculation,
     clear_calculations,
 )
+from services.build_cooldown_service import check_cooldown, record_cooldown
 
 
 DISPLAY_UNITS = ["Kanal-Marla-Foot", "Acres", "Kilas"]
@@ -453,6 +455,10 @@ def build_area_calculator_page(page: ft.Page) -> ft.Control:
     async def import_area_list(e=None):
         """Read a one-area-value-per-row text or spreadsheet and total it."""
         try:
+            # v0.2.81: a build profile can limit how often the calculator is
+            # used. Importing a list is still a calculation, so it shares the
+            # same cooldown as the Calculate button.
+            check_cooldown("area_calculation")
             selected_files = await file_picker.pick_files(
                 dialog_title="Import area values",
                 allowed_extensions=["txt", "csv", "xlsx", "ods"],
@@ -546,9 +552,12 @@ def build_area_calculator_page(page: ft.Page) -> ft.Control:
                 result=result_text.value,
                 details=details_text.value,
             )
+            record_cooldown("area_calculation")
             status_text.value = f"Imported and totaled {len(parsed)} values from {selected.name}."
             update_area_previews()
             refresh_history()
+        except BuildCooldownError as exc:
+            status_text.value = str(exc)
         except Exception as exc:
             status_text.value = f"Could not import area values: {exc}"
         page.update()
@@ -612,6 +621,10 @@ def build_area_calculator_page(page: ft.Page) -> ft.Control:
     async def calculate(e=None):
         """Calculate using K-M-F areas and preserve area results in field A."""
         try:
+            # v0.2.81: reject the action before any parsing work when a build
+            # profile cooldown is still active. The cooldown is recorded only
+            # after a successful calculation below.
+            check_cooldown("area_calculation")
             settings = make_settings()
             display_unit = conversion_dropdown.value or "Kanal-Marla-Foot"
             operation = operation_dropdown.value or "Convert"
@@ -702,11 +715,14 @@ def build_area_calculator_page(page: ft.Page) -> ft.Control:
                 result=result_text.value,
                 details=details_text.value,
             )
+            record_cooldown("area_calculation")
             status_text.value = "Calculation completed and saved to history."
             # Keep the calculated area in A for chaining; B is the next operand.
             value_b.value = ""
             update_area_previews()
             refresh_history()
+        except BuildCooldownError as exc:
+            status_text.value = str(exc)
         except (AreaError, ValueError, TypeError) as exc:
             status_text.value = f"Please check your inputs: {exc}"
         except Exception as exc:

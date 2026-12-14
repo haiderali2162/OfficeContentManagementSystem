@@ -27,6 +27,7 @@ from sqlalchemy import select, func
 # from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
+from core.build_profile import enforce_limit
 from core.database import SessionLocal
 from services.settings_service import format_estimate_template, get_estimate_naming
 from core.models import (
@@ -234,6 +235,13 @@ def save_estimate(
 
         # Persist the canonical area plus original input text in the snapshot;
         # this supports K-M-F inputs and keeps the database numeric column valid.
+        # v0.2.80: enforce the optional build-profile estimate limit. v0.2.81
+        # scopes it to the Valuation & Taxes page.
+        enforce_limit(
+            "valuation_estimates",
+            session.scalar(select(func.count(ValuationEstimate.id))) or 0,
+            page="valuation",
+        )
         estimate = ValuationEstimate(
             client_id=client_id,
             location_id=location.id,

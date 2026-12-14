@@ -40,7 +40,7 @@ from typing import Any
 
 import flet as ft
 
-from core import database_config
+from core import build_profile, database_config
 from core.config import APP_VERSION
 # Imported as a module (not ``from ... import engine``) so the live engine is
 # looked up at save time: ``reconfigure_database`` reassigns the module's
@@ -988,8 +988,13 @@ def build_settings_page(
         return _build_locked_settings_page(page)
 
     appearance = get_card_appearance()
-    database_card = build_database_section(
-        page, _adopted_file_picker(page)
+    # v0.2.80: a build profile can remove database switching and backups.
+    show_database = build_profile.feature_enabled("database_switch")
+    show_backup = build_profile.feature_enabled("backup")
+    database_card = (
+        build_database_section(page, _adopted_file_picker(page))
+        if show_database
+        else None
     )
     atl_archive_card = build_atl_psid_archive_section(page)
 
@@ -3239,105 +3244,155 @@ def build_settings_page(
         spacing=10, tight=True,
     )
 
+    # v0.2.81: a build profile that locks or hides a page also hides the
+    # Settings categories that only configure that page. The user cannot
+    # reach the related feature anywhere else, so showing its settings would
+    # be misleading.
+    show_clients_settings = build_profile.page_available("clients")
+    show_valuation_settings = build_profile.page_available("valuation")
+    show_naqsha_settings = build_profile.page_available("naqsha")
+    show_files_settings = (
+        build_profile.feature_enabled("imports")
+        or build_profile.feature_enabled("exports")
+    )
+
+    restricted_categories: list[str] = []
+    if not show_database:
+        restricted_categories.append("Database")
+    if not show_files_settings:
+        restricted_categories.append("Files")
+    if not show_backup:
+        restricted_categories.append("Automatic backups")
+    if not show_clients_settings:
+        restricted_categories.append("FBR Clients")
+    if not show_valuation_settings:
+        restricted_categories.append("Rate cards and Valuation")
+    if not show_naqsha_settings:
+        restricted_categories.append("Naqsha")
+
+    controls: list[ft.Control] = [
+        ft.Text("Settings", size=25, weight=ft.FontWeight.BOLD),
+        ft.Text(
+            "Application preferences in collapsible categories. Open a "
+            "category, change what you need; saved preferences keep "
+            "between launches.",
+            color="#64748B",
+        ),
+    ]
+    if restricted_categories:
+        controls.append(ft.Container(
+            content=ft.Text(
+                "This build profile hides settings for: "
+                + ", ".join(restricted_categories)
+                + ". Rebuild with a profile that opens those pages to change "
+                "their preferences.",
+                size=12,
+                color="#92400E",
+            ),
+            bgcolor="#FEF3C7",
+            padding=10,
+            border_radius=8,
+        ))
+
+    if show_database:
+        controls.append(_category_tile(
+            "Database",
+            "SQLite file, PostgreSQL, MySQL, SQL Server, or a custom "
+            "URL — applied live with Save & connect.",
+            database_card,
+            # Opened by default so the newest settings area is visible.
+            expanded=True,
+        ))
+    if show_files_settings:
+        controls.append(_category_tile(
+            "Files — default import / export folder",
+            "Where exports go by default, and whether the app asks "
+            "before every import/export action.",
+            location_card,
+        ))
+    if show_backup:
+        controls.append(_category_tile(
+            "Automatic backups",
+            "On/off, backup frequency, folder, how many old backups "
+            "to keep, a quick manual backup, and safe restore into a "
+            "new database (SQLite databases).",
+            backup_card,
+        ))
+    controls.append(_category_tile(
+        "Logs — backend errors and crash reports",
+        "Rotating error log, automatic crash reports, folder choice, "
+        "and a button to open the active log folder.",
+        log_card,
+    ))
+    controls.append(_category_tile(
+        "Warnings — missing data and setup checks",
+        "Choose which app-wide warnings appear, review current "
+        "missing-data/setup findings, and ignore stable warning codes.",
+        warning_card,
+    ))
+    if show_clients_settings:
+        controls.append(_category_tile(
+            "FBR Clients — direct copy fields",
+            "Choose which built-in client fields get a one-click Copy "
+            "button, including email, phone, address, CNIC, and password.",
+            copy_fields_card,
+        ))
+        controls.append(_category_tile(
+            "FBR Clients — date format and email generator",
+            "Choose how dates are typed/shown, and build the auto-generated "
+            "email template and provider used by the client form.",
+            client_format_card,
+        ))
+        controls.append(_category_tile(
+            "FBR Clients — ATL PSID archive",
+            "Set per-record/default expiry, archived-PDF retention, and "
+            "run the separate archive cleanup without touching live data.",
+            atl_archive_card,
+        ))
+    if show_valuation_settings:
+        controls.append(_category_tile(
+            "Rate cards — appearance",
+            "Card heading text and the colours used by the DC/FBR "
+            "rate list.",
+            editor_card,
+        ))
+        controls.append(_category_tile(
+            "Rate cards — shown fields and formulas",
+            "Which schedule fields appear on each card, plus formula "
+            "lines such as a per-kanal equivalent.",
+            content_card,
+        ))
+        controls.append(_category_tile(
+            "Valuation reports — table template and PDF content",
+            "Table style, PDF/print sections, charge columns, and "
+            "fee-comparison columns. Saved separately from calculations.",
+            report_card,
+        ))
+        controls.append(_category_tile(
+            "Valuation estimates — task numbers and naming",
+            "Strict reporting mode, automatic task numbers, and token-based "
+            "estimate names using task, date, time, waseeka, and registry area.",
+            naming_card,
+        ))
+    if show_naqsha_settings:
+        controls.append(_category_tile(
+            "Naqsha — preview defaults",
+            "Default totals/share units, share sources, unit labels, "
+            "clear behavior, and rounding for new Naqsha previews.",
+            naqsha_card,
+        ))
+    if show_valuation_settings:
+        controls.append(_category_tile(
+            "Custom registry formulas — user guide",
+            "How to write formula expressions, available variables (area, DC/FBR values), percentage syntax, and conditional slabs.",
+            guide_card,
+        ))
+    controls.append(ft.Divider())
+    # v0.2.75: inconspicuous registration target (20 clicks in 20s).
+    controls.append(_registration_click_target(page))
+
     return ft.Column(
-        controls=[
-            ft.Text("Settings", size=25, weight=ft.FontWeight.BOLD),
-            ft.Text(
-                "Application preferences in collapsible categories. Open a "
-                "category, change what you need; saved preferences keep "
-                "between launches.",
-                color="#64748B",
-            ),
-            _category_tile(
-                "Database",
-                "SQLite file, PostgreSQL, MySQL, SQL Server, or a custom "
-                "URL — applied live with Save & connect.",
-                database_card,
-                # Opened by default so the newest settings area is visible.
-                expanded=True,
-            ),
-            _category_tile(
-                "Files — default import / export folder",
-                "Where exports go by default, and whether the app asks "
-                "before every import/export action.",
-                location_card,
-            ),
-            _category_tile(
-                "Automatic backups",
-                "On/off, backup frequency, folder, how many old backups to "
-                "keep, a quick manual backup, and safe restore into a new "
-                "database (SQLite databases).",
-                backup_card,
-            ),
-            _category_tile(
-                "Logs — backend errors and crash reports",
-                "Rotating error log, automatic crash reports, folder choice, "
-                "and a button to open the active log folder.",
-                log_card,
-            ),
-            _category_tile(
-                "Warnings — missing data and setup checks",
-                "Choose which app-wide warnings appear, review current "
-                "missing-data/setup findings, and ignore stable warning codes.",
-                warning_card,
-            ),
-            _category_tile(
-                "FBR Clients — direct copy fields",
-                "Choose which built-in client fields get a one-click Copy "
-                "button, including email, phone, address, CNIC, and password.",
-                copy_fields_card,
-            ),
-            _category_tile(
-                "FBR Clients — date format and email generator",
-                "Choose how dates are typed/shown, and build the auto-generated "
-                "email template and provider used by the client form.",
-                client_format_card,
-            ),
-            _category_tile(
-                "FBR Clients — ATL PSID archive",
-                "Set per-record/default expiry, archived-PDF retention, and "
-                "run the separate archive cleanup without touching live data.",
-                atl_archive_card,
-            ),
-            _category_tile(
-                "Rate cards — appearance",
-                "Card heading text and the colours used by the DC/FBR "
-                "rate list.",
-                editor_card,
-            ),
-            _category_tile(
-                "Rate cards — shown fields and formulas",
-                "Which schedule fields appear on each card, plus formula "
-                "lines such as a per-kanal equivalent.",
-                content_card,
-            ),
-            _category_tile(
-                "Valuation reports — table template and PDF content",
-                "Table style, PDF/print sections, charge columns, and "
-                "fee-comparison columns. Saved separately from calculations.",
-                report_card,
-            ),
-            _category_tile(
-                "Valuation estimates — task numbers and naming",
-                "Strict reporting mode, automatic task numbers, and token-based "
-                "estimate names using task, date, time, waseeka, and registry area.",
-                naming_card,
-            ),
-            _category_tile(
-                "Naqsha — preview defaults",
-                "Default totals/share units, share sources, unit labels, "
-                "clear behavior, and rounding for new Naqsha previews.",
-                naqsha_card,
-            ),
-            _category_tile(
-                "Custom registry formulas — user guide",
-                "How to write formula expressions, available variables (area, DC/FBR values), percentage syntax, and conditional slabs.",
-                guide_card,
-            ),
-            ft.Divider(),
-            # v0.2.75: inconspicuous registration target (20 clicks in 20s).
-            _registration_click_target(page),
-        ],
+        controls=controls,
         spacing=12,
         scroll=ft.ScrollMode.AUTO,
         expand=True,

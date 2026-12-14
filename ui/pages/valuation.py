@@ -24,7 +24,9 @@ from typing import Any, Callable
 import flet as ft
 
 from core import database_config
+from core.build_profile import BuildCooldownError
 from core.config import DATA_DIR
+from services.build_cooldown_service import check_cooldown, record_cooldown
 from services.settings_service import (
     ESTIMATE_REQUIRED_IDENTITY_FIELDS,
     format_estimate_template,
@@ -2368,6 +2370,11 @@ def build_valuation_page(
         form_error.value = ""
         last_calculation.clear()
         try:
+            # v0.2.81: a build profile can require a wait between two
+            # "Calculate estimate" actions. The wait is consumed only after a
+            # successful calculation, so fixing a validation error never
+            # starts the clock.
+            check_cooldown("valuation_estimate")
             refresh_rate_matches()
             dc_rate = next((row for row in rate_records["dc"]
                             if str(row["id"]) == dc_rate_choice.value), None)
@@ -2689,7 +2696,10 @@ def build_valuation_page(
                 "table_template": get_valuation_table_template(),
             })
             draw_result(valuation, charges)
+            record_cooldown("valuation_estimate")
             status.value = "Estimate calculated. Review warnings before relying on any charge." 
+        except BuildCooldownError as exc:
+            form_error.value = str(exc)
         except (ValuationError, TaxRuleError, RegistryFeeFormulaError, ValueError, TypeError, StopIteration) as exc:
             form_error.value = str(exc)
         except Exception as exc:

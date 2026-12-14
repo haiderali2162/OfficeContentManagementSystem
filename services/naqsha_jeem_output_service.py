@@ -41,6 +41,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from core.build_profile import require_feature
 from services.naqsha_layout_service import (
     pdf_file_token,
     print_naqsha_pdf,
@@ -740,6 +741,7 @@ def jeem_pdf_page_size(document: dict[str, Any]) -> tuple[float, float]:
 
 def build_jeem_pdf(document: dict[str, Any]) -> bytes:
     """Render one frozen Jeem document as a print-ready PDF."""
+    require_feature("exports", "naqsha")
     output = BytesIO()
     page_size = jeem_pdf_page_size(document)
     pdf = SimpleDocTemplate(
@@ -1116,6 +1118,7 @@ def _write_section(sheet, row: int, text: str, *, columns: int) -> int:
 
 def build_jeem_excel(document: dict[str, Any]) -> bytes:
     """Build a formatted Jeem workbook from one frozen Jeem document."""
+    require_feature("exports", "naqsha")
     generated = _display_datetime(document.get("generated_at"))
     headings = document.get("headings") or {}
     wandas = list(document.get("wandas") or [])

@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import joinedload
 
 from core.area_engine import AreaError, LandArea
+from core.build_profile import check_import_rows, require_feature
 from core.database import SessionLocal
 from core.search import like_pattern, matches_pattern
 from core.models import (
@@ -933,6 +934,8 @@ def export_schedule_records(
     range segments, and ``individual`` expands each range into one exported row
     per combination. The export mode never changes stored data.
     """
+    # v0.2.80: build-profile export switch.
+    require_feature("exports", "valuation")
     if reference_mode not in {"stored", "ranges", "individual"}:
         raise DCRateServiceError(
             "Export reference mode must be 'stored', 'ranges', or 'individual'."
@@ -1026,6 +1029,8 @@ def export_import_issues(issues: list[dict[str, Any]]) -> bytes:
     original row number, issue kind, reason, suggested fix, and raw values so
     nothing is silently lost during an import.
     """
+    # v0.2.80: build-profile export switch.
+    require_feature("exports", "valuation")
     output = StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow([
@@ -2079,6 +2084,8 @@ def summarize_mauza_references(
 
 def export_khewat_summary(rows: list[dict[str, Any]], file_format: str) -> bytes:
     """Export Khewat summary rows as PDF, CSV, XLSX, or ODS."""
+    # v0.2.80: build-profile export switch.
+    require_feature("exports", "valuation")
     normalized = (file_format or "").strip().lower().lstrip(".")
     headers = [label for _key, label in KHEWAT_SUMMARY_COLUMNS]
     values = [[str(row.get(key, "") or "") for key, _label in KHEWAT_SUMMARY_COLUMNS]
@@ -2143,6 +2150,8 @@ def export_khewat_summary(rows: list[dict[str, Any]], file_format: str) -> bytes
 
 def export_khewat_import_template(file_format: str) -> bytes:
     """Create a blank, headered Khewat import sheet in a supported format."""
+    # v0.2.80: build-profile export switch.
+    require_feature("exports", "valuation")
     columns = [
         ("mauza", "Mauza"), ("district", "District"), ("tehsil", "Tehsil"),
         ("khewat_number", "Khewat number"), ("rhz_year", "RHZ year"),
@@ -2236,6 +2245,10 @@ def preview_khewat_import(
 
 def import_khewat_assignments(assignments: list[dict[str, Any]]) -> dict[str, int]:
     """Validate and import a complete grouped spreadsheet atomically."""
+    # v0.2.80: build-profile import switch. v0.2.81 also applies the import
+    # row limit here, matching the DC schedule importer.
+    require_feature("imports", "valuation")
+    check_import_rows(len(assignments), "valuation")
     if not assignments:
         raise DCRateServiceError("The import contains no Khewat assignments.")
     normalized = []
@@ -4535,6 +4548,10 @@ def import_dc_rate_records(
     existing rows are never deleted. The number dropped is returned as
     ``truncated_count``.
     """
+    # v0.2.80: build-profile import switch and per-import row limit. v0.2.81
+    # scopes both to the Valuation & Taxes page.
+    require_feature("imports", "valuation")
+    check_import_rows(len(records), "valuation")
     if duplicate_policy not in {"check_now", "import_all"}:
         raise DCRateServiceError("Choose whether to check duplicates now or later.")
     if storage_mode not in REFERENCE_STORAGE_MODES:

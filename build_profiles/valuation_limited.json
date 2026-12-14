@@ -1,0 +1,43 @@
+{
+  "$comment": "Valuation & Taxes build: DC/FBR imports are capped at 5000 rows. Area Calculator and Calculate estimate allow one action every 10 minutes (600 seconds). Only Dashboard, Area Calculator, Valuation & Taxes, and Settings are visible. Registration lock is off so the Area Calculator is reachable without a key. Build with build_valuation_limited.bat.",
+  "profile_format": 1,
+  "profile_name": "valuation-limited",
+  "application": {
+    "show_locked_pages_in_navigation": true
+  },
+  "pages": {
+    "dashboard": "normal",
+    "clients": "hidden",
+    "area_calculator": "normal",
+    "valuation": {
+      "mode": "normal",
+      "limits": {
+        "import_rows": 5000
+      }
+    },
+    "naqsha": "hidden",
+    "inheritance": "hidden",
+    "drawings": "hidden",
+    "extensions": "hidden",
+    "settings": "normal"
+  },
+  "features": {
+    "security_lock": false,
+    "database_switch": true,
+    "backup": true,
+    "imports": true,
+    "exports": true,
+    "printing": true
+  },
+  "limits": {
+    "clients": 0,
+    "area_calculations": 0,
+    "valuation_estimates": 0,
+    "naqsha_records": 0,
+    "import_rows": 0
+  },
+  "cooldowns": {
+    "area_calculation_seconds": 600,
+    "valuation_estimate_seconds": 600
+  }
+}

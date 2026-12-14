@@ -18,6 +18,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from core.build_profile import require_feature
 from services.naqsha_service import (
     AREA_UNIT_LABELS,
     format_area_in_unit,
@@ -520,6 +521,7 @@ def build_naqsha_preview_excel(
     generated_at: datetime | None = None,
 ) -> bytes:
     """Build an Excel workbook for the current Naqsha preview."""
+    require_feature("exports", "naqsha")
     entries = _entries_from_groups(
         groups, location=location, source_note=source_note,
         rounding=rounding, sources=sources, issues=issues,
@@ -541,6 +543,7 @@ def build_naqsha_records_excel(
     generated_at: datetime | None = None,
 ) -> bytes:
     """Build an Excel workbook for the saved-khewat search result."""
+    require_feature("exports", "naqsha")
     entries: list[dict[str, Any]] = []
     for record in records:
         group = summarize_naqsha_record(record)

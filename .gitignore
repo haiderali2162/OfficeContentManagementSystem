@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .pytest_temp/
+.pytest_temp*/
 
 # Build outputs (PyInstaller artefacts are huge and must never be pushed).
 build/
@@ -19,3 +20,6 @@ change-notes/
 
 # v0.2.75: developer registration key. Never commit or bundle this file.
 REGISTRATION_KEY.txt
+
+# v0.2.80: app.spec copies the selected profile here for the bundled build.
+build_tools/build_profile.bundled.json

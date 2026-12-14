@@ -36,6 +36,7 @@ from reportlab.platypus import (
     PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
 )
 
+from core.build_profile import require_feature
 from services.settings_service import (
     DEFAULT_VALUATION_REPORT_OPTIONS,
     REPORT_CHARGE_COLUMN_LABELS,
@@ -470,6 +471,7 @@ def export_estimate_json(estimate: dict[str, Any]) -> bytes:
     rule snapshots) machine-readable, so the report can be re-processed
     later without lossy flattening.
     """
+    require_feature("exports", "valuation")
     return json.dumps(
         estimate, ensure_ascii=False, indent=2, sort_keys=True, default=str,
     ).encode("utf-8")
@@ -477,6 +479,7 @@ def export_estimate_json(estimate: dict[str, Any]) -> bytes:
 
 def export_estimate_csv(estimate: dict[str, Any]) -> bytes:
     """Return UTF-8 CSV with labeled estimate data and itemized charges."""
+    require_feature("exports", "valuation")
     output = StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(["Valuation estimate", "Value"])
@@ -508,6 +511,7 @@ def _style_sheet(sheet, rows: list[list[str]]) -> None:
 
 def export_estimate_xlsx(estimate: dict[str, Any]) -> bytes:
     """Return a workbook with estimate details, charges, and calculation trace."""
+    require_feature("exports", "valuation")
     workbook = Workbook()
     details = workbook.active
     details.title = "Estimate"
@@ -546,6 +550,7 @@ def export_estimate_ods(estimate: dict[str, Any]) -> bytes:
     The first sheet mirrors the CSV layout: estimate key/value rows, the
     itemized charge table, totals, the calculation explanation, and warnings.
     """
+    require_feature("exports", "valuation")
     try:
         from odf.opendocument import OpenDocumentSpreadsheet
         from odf.table import Table, TableCell, TableRow
@@ -766,6 +771,7 @@ def export_estimate_pdf(
     omitted, the built-in defaults keep standalone calls and older tests
     working without touching any database.
     """
+    require_feature("exports", "valuation")
     output = BytesIO()
     document = SimpleDocTemplate(
         output, pagesize=A4, rightMargin=16 * mm, leftMargin=16 * mm,
@@ -890,6 +896,7 @@ def export_estimates_combined_pdf(
     renderer reuses the same section builder as a single-estimate PDF, adding
     a page break between records and an identity header for each one.
     """
+    require_feature("exports", "valuation")
     selected = [record for record in records if isinstance(record, dict)]
     if not selected:
         raise ValuationReportError("Select at least one saved estimate to print.")
@@ -995,6 +1002,7 @@ def export_estimates_zip(
     now: datetime | None = None,
 ) -> bytes:
     """Package one full PDF per selected estimate in a single ZIP download."""
+    require_feature("exports", "valuation")
     selected = [record for record in records if isinstance(record, dict)]
     if not selected:
         raise ValuationReportError("Select at least one saved estimate to export.")
@@ -1029,12 +1037,19 @@ def prepare_print_pdf(payload: bytes, job_name: str = "valuation") -> Path:
     return target
 
 
-def print_pdf(payload: bytes, job_name: str = "valuation") -> Path:
+def print_pdf(
+    payload: bytes, job_name: str = "valuation", *, page: str = "valuation"
+) -> Path:
     """Send a generated PDF to the Windows default printer.
 
     The spooler needs the file after this call returns, so the temporary PDF is
-    intentionally left in place for the print subsystem to finish.
+    intentionally left in place for the print subsystem to finish. ``page`` is
+    the build-profile page whose per-page printing switch applies; the Naqsha
+    family passes ``"naqsha"``.
     """
+    # v0.2.80: build-profile printing switch (also covers Naqsha/Alif/Bay/Jeem).
+    # v0.2.81: the caller names its page so per-page printing restrictions work.
+    require_feature("printing", page)
     if os.name != "nt":
         raise ValuationReportError("Direct printing is available on Windows only.")
     target = prepare_print_pdf(payload, job_name)
@@ -1047,6 +1062,7 @@ def print_pdf(payload: bytes, job_name: str = "valuation") -> Path:
 
 def export_estimate_history(records: list[dict[str, Any]], file_format: str) -> bytes:
     """Export a compact estimate-history summary to CSV, XLSX, PDF, or JSON."""
+    require_feature("exports", "valuation")
     normalized = file_format.strip().lower()
     # v0.2.26 headers stay in their original positions so existing spreadsheet
     # columns/reports do not move; v0.2.28 identity columns are appended.

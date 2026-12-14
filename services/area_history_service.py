@@ -3,8 +3,9 @@
 
 import json
 
-from sqlalchemy import select, desc, delete
+from sqlalchemy import func, select, desc, delete
 
+from core.build_profile import enforce_limit
 from core.database import SessionLocal
 from core.models import AreaCalculationHistory
 
@@ -30,6 +31,13 @@ def save_calculation(
     )
 
     with SessionLocal() as session:
+        # v0.2.80: enforce the optional build-profile history limit. v0.2.81
+        # scopes it to the Area Calculator page.
+        enforce_limit(
+            "area_calculations",
+            session.scalar(select(func.count(AreaCalculationHistory.id))) or 0,
+            page="area_calculator",
+        )
         session.add(record)
         session.commit()
         session.refresh(record)

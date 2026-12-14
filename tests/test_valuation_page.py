@@ -9,7 +9,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
-from services import settings_service
+from core import build_profile
+from services import build_cooldown_service, settings_service
 from services.settings_service import VALUATION_TABLE_TEMPLATES
 from ui.pages import dc_rates
 from ui.pages import valuation
@@ -2910,3 +2911,87 @@ def test_unlocked_valuation_page_keeps_save_and_export_enabled():
         if getattr(control, "content", None) == "Save estimate"
     )
     assert save.disabled is False
+
+def _memory_cooldowns(monkeypatch):
+    store = {}
+    monkeypatch.setattr(
+        build_cooldown_service,
+        "get_setting",
+        lambda key, default=None: store.get(key, default),
+    )
+    monkeypatch.setattr(
+        build_cooldown_service,
+        "set_setting",
+        lambda key, value: store.__setitem__(key, value),
+    )
+    return store
+
+
+def test_calculate_estimate_cooldown_blocks_the_second_action(monkeypatch):
+    _patch_estimate_services(
+        monkeypatch,
+        matches=[_location_row(7)],
+        rates={"dc": [_dc_rate(11, 7)]},
+    )
+    monkeypatch.setattr(
+        valuation,
+        "get_valuation_table_template",
+        lambda: {**VALUATION_TABLE_TEMPLATES["classic"], "id": "classic"},
+    )
+
+    def fake_dual_valuation(**_kwargs):
+        return {
+            "area_square_feet": Decimal("5440"),
+            "property_value": Decimal("100"),
+            "transferred_value": Decimal("100"),
+            "dc_value": Decimal("100"),
+            "fbr_value": None,
+            "registry_written_value": None,
+            "declared_consideration": None,
+            "comparison": None,
+            "explanation": ["Area: 1-0-0."],
+            "warnings": [],
+            "rate_quantity": Decimal("1"),
+            "rate_unit": "per_kanal",
+            "dc_rate": {}, "fbr_rate": None, "rate_id": 11, "rate": {},
+            "fbr_valuation": None, "rate_snapshot": {"dc": {}, "fbr": None},
+            "fbr_warning": None,
+        }
+
+    def fake_charges(**_kwargs):
+        return {
+            "charges": [], "totals_by_currency": {}, "total_currency": "PKR",
+            "warnings": [], "skipped_rules": [],
+        }
+
+    monkeypatch.setattr(valuation, "calculate_dual_valuation", fake_dual_valuation)
+    monkeypatch.setattr(valuation, "calculate_charges_for_parties", fake_charges)
+    store = _memory_cooldowns(monkeypatch)
+    build_profile.use_profile({
+        "cooldowns": {"valuation_estimate_seconds": 600}
+    })
+
+    root = valuation.build_valuation_page(LoadingPage())
+    controls = list(walk_controls(root))
+    mauza = _auto(controls, "mauza")
+    mauza.value = "Chak 1"
+    mauza.on_change(SimpleNamespace(control=mauza))
+    next(
+        control for control in controls
+        if isinstance(control, ft.TextField)
+        and control.label == "Area (K-M-F or 10k5m)"
+    ).value = "1-0-0"
+    calculate_button = next(
+        control for control in controls
+        if isinstance(control, ft.Button)
+        and control.content == "Calculate estimate"
+    )
+
+    calculate_button.on_click(SimpleNamespace(control=calculate_button))
+    assert store, "A successful estimate must record the cooldown."
+
+    calculate_button.on_click(SimpleNamespace(control=calculate_button))
+    assert "valuation estimate calculation is limited" in (
+        _form_error(root).value.lower()
+    )
+    assert "Please wait" in _form_error(root).value

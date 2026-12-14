@@ -27,6 +27,7 @@ from reportlab.platypus import (
     LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle,
 )
 
+from core.build_profile import require_feature
 from services.naqsha_service import (
     NaqshaError,
     expand_header_placeholders,
@@ -507,6 +508,7 @@ def _pdf_table(
 
 def build_naqsha_pdf(document: dict[str, Any]) -> bytes:
     """Render one Naqsha layout document as a print-ready PDF."""
+    require_feature("exports", "naqsha")
     output = BytesIO()
     page_size = landscape(A4)
     pdf = SimpleDocTemplate(
@@ -685,6 +687,6 @@ def naqsha_pdf_filename(
 def print_naqsha_pdf(payload: bytes, job_name: str = "naqsha") -> str:
     """Send a Naqsha PDF to the Windows default printer."""
     try:
-        return str(print_pdf(payload, job_name=job_name))
+        return str(print_pdf(payload, job_name=job_name, page="naqsha"))
     except ValuationReportError as exc:
         raise NaqshaError(str(exc)) from exc

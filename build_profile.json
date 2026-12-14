@@ -1,0 +1,38 @@
+{
+  "$comment": "Portable EXE build profile. pages = normal | locked | hidden, or an object {\"mode\": ..., \"features\": {...}, \"limits\": {...}}. features = true | false. limits = 0 for unlimited. cooldowns are seconds between actions (0 = off). Edit this file, then run build_with_profile.bat.",
+  "profile_format": 1,
+  "profile_name": "default",
+  "application": {
+    "show_locked_pages_in_navigation": true
+  },
+  "pages": {
+    "dashboard": "normal",
+    "clients": "locked",
+    "area_calculator": "normal",
+    "valuation": "normal",
+    "naqsha": "hidden",
+    "inheritance": "hidden",
+    "drawings": "hidden",
+    "extensions": "hidden",
+    "settings": "normal"
+  },
+  "features": {
+    "security_lock": true,
+    "database_switch": true,
+    "backup": true,
+    "imports": true,
+    "exports": true,
+    "printing": true
+  },
+  "limits": {
+    "clients": 0,
+    "area_calculations": 100,
+    "valuation_estimates": 50,
+    "naqsha_records": 0,
+    "import_rows": 50000
+  },
+  "cooldowns": {
+    "area_calculation_seconds": 0,
+    "valuation_estimate_seconds": 0
+  }
+}

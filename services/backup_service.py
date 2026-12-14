@@ -37,6 +37,7 @@ from sqlalchemy.engine import Engine
 
 # Resolve the engine through the module: ``reconfigure_database`` replaces
 # ``core.database.engine`` when the user switches databases in Settings.
+from core import build_profile
 from core import database as core_database
 from core.database_copy import (
     DatabaseCopyError,
@@ -370,6 +371,9 @@ def run_backup_if_due() -> dict[str, Any] | None:
 def start_backup_scheduler() -> None:
     """Start the once-per-minute due-check daemon thread (idempotent)."""
     global _scheduler_started
+    # v0.2.80: the build profile can remove automatic backups entirely.
+    if not build_profile.feature_enabled("backup"):
+        return
     if _scheduler_started:
         return
     _scheduler_started = True

@@ -64,7 +64,7 @@ from decimal import (
 from fractions import Fraction
 from typing import Any, Iterable
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
 from core.area_engine import (
@@ -73,6 +73,7 @@ from core.area_engine import (
     LandArea,
     parse_area_expression,
 )
+from core.build_profile import BuildLimitError, limit
 from core.database import SessionLocal
 from core.models import (
     NaqshaLandRow,
@@ -2944,6 +2945,44 @@ def save_naqsha_records(
     """
     if not groups:
         raise NaqshaError("Nothing to save: the preview is empty.")
+    # v0.2.80: reject the whole save before any group is committed when the
+    # build-profile khewat limit would be exceeded. Re-saving an existing
+    # khewat is always allowed, because it does not add a record.
+    max_records = limit("naqsha_records", "naqsha")
+    if max_records > 0:
+        match_fields = (
+            "district", "tehsil", "qanoongoi", "mauza", "khewat_no",
+        )
+        new_keys: set[tuple[str, ...]] = set()
+        with SessionLocal() as session:
+            existing_count = (
+                session.scalar(select(func.count(NaqshaRecord.id))) or 0
+            )
+            for group in groups:
+                khewat_no = _clean_cell(group.get("khewat_no"))
+                if not khewat_no or khewat_no.startswith("("):
+                    continue
+                values = _validated_context(
+                    {**context, "khewat_no": khewat_no}
+                )
+                key = tuple(str(values[field]) for field in match_fields)
+                if key in new_keys:
+                    continue
+                found = session.scalar(
+                    select(NaqshaRecord.id).where(*(
+                        getattr(NaqshaRecord, field) == values[field]
+                        for field in match_fields
+                    ))
+                )
+                if found is None:
+                    new_keys.add(key)
+        if existing_count + len(new_keys) > max_records:
+            raise BuildLimitError(
+                f"This build allows at most {max_records} saved Naqsha "
+                f"khewat records; saving this preview would add "
+                f"{len(new_keys)} new record(s) to the {existing_count} "
+                "already stored."
+            )
     saved_records = 0
     land_added = 0
     owner_added = 0

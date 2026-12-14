@@ -26,6 +26,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from core.build_profile import check_import_rows, require_feature
 from core.database import SessionLocal
 from core.models import Client
 from services import client_service
@@ -431,6 +432,10 @@ def import_clients(
     first (the UI shows every problem before importing). Returns
     ``{"created", "skipped", "errors": [...]}``.
     """
+    # v0.2.80: build-profile import switch and per-import row limit. v0.2.81
+    # scopes both to the FBR Clients page.
+    require_feature("imports", "clients")
+    check_import_rows(len(rows), "clients")
     created = 0
     skipped = 0
     errors: list[str] = []
@@ -554,6 +559,8 @@ def export_clients(
     ``records`` are Client model objects or any objects with the standard
     client attributes.
     """
+    # v0.2.80: build-profile export switch (v0.2.81: FBR Clients page scope).
+    require_feature("exports", "clients")
     from services.dc_rate_service import _export_simple_table
 
     headers = [CLIENT_FIELD_LABELS[field] for field in EXPORT_FIELD_ORDER]

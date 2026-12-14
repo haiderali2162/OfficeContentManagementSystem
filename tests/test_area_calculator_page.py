@@ -4,6 +4,8 @@ import asyncio
 
 import flet as ft
 
+from core import build_profile
+from services import build_cooldown_service
 from ui.pages import area_calculator
 
 
@@ -138,3 +140,64 @@ def test_area_calculator_layout_is_responsive(monkeypatch):
 
     responsive_rows = [c for c in _walk(root) if isinstance(c, ft.ResponsiveRow)]
     assert len(responsive_rows) >= 4
+
+def _memory_cooldowns(monkeypatch):
+    store = {}
+    monkeypatch.setattr(
+        build_cooldown_service,
+        "get_setting",
+        lambda key, default=None: store.get(key, default),
+    )
+    monkeypatch.setattr(
+        build_cooldown_service,
+        "set_setting",
+        lambda key, value: store.__setitem__(key, value),
+    )
+    return store
+
+
+def test_calculate_cooldown_blocks_the_second_action(monkeypatch):
+    monkeypatch.setattr(area_calculator, "save_calculation", lambda **kwargs: 1)
+    monkeypatch.setattr(area_calculator, "list_calculations", lambda limit=100: [])
+    store = _memory_cooldowns(monkeypatch)
+    build_profile.use_profile({
+        "cooldowns": {"area_calculation_seconds": 600}
+    })
+    _page, root, value_a, _value_b, operation, button = _page_and_button()
+
+    value_a.value = "1k"
+    operation.value = "Convert"
+    asyncio.run(button.on_click(None))
+    assert any(
+        (control.value or "").startswith("Calculation completed")
+        for control in _walk(root)
+        if isinstance(control, ft.Text)
+    )
+    assert store, "A successful calculation must record the cooldown."
+
+    value_a.value = "2k"
+    asyncio.run(button.on_click(None))
+    status = _find(
+        root, ft.Text, text_prefix="Area Calculator calculation is limited"
+    )
+    assert "Please wait" in status.value
+
+
+def test_invalid_calculation_does_not_consume_the_cooldown(monkeypatch):
+    monkeypatch.setattr(area_calculator, "save_calculation", lambda **kwargs: 1)
+    monkeypatch.setattr(area_calculator, "list_calculations", lambda limit=100: [])
+    store = _memory_cooldowns(monkeypatch)
+    build_profile.use_profile({
+        "cooldowns": {"area_calculation_seconds": 600}
+    })
+    _page, root, value_a, _value_b, operation, button = _page_and_button()
+
+    value_a.value = "banana"
+    operation.value = "Convert"
+    asyncio.run(button.on_click(None))
+    _find(root, ft.Text, text_prefix="Please check your inputs:")
+    assert store == {}
+
+    value_a.value = "1k"
+    asyncio.run(button.on_click(None))
+    assert store, "The cooldown starts only after a successful calculation."

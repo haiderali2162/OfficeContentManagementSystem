@@ -83,5 +83,12 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # -> v0.2.64 (Naqsha Jeem Stage 9C: saved-khewat Jeem screen for manual Wanda
 # plans, owner/land-part split checks, owner-limit and multi-Wanda settings,
 # frozen snapshot, and Jeem PDF/Excel/print output).
+# -> v0.2.80 (build-profile portable EXE: per-page normal/locked/hidden modes,
+# feature switches for imports/exports/printing/backups/database switching/
+# registration lock, and record limits, all read from build_profile.json).
+# -> v0.2.81 (build-profile expansion: per-page feature/limit overrides,
+# Area Calculator and Calculate estimate cooldowns, page-aware Settings, full
+# and valuation-limited preset profiles with with-tests/no-tests BATs, and a
+# writable test temp folder in the portable build script).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.79"
+APP_VERSION = "0.2.81"

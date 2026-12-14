@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from core.build_profile import require_feature
+
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
@@ -83,6 +85,7 @@ def _row_values(record: dict) -> list[str]:
 
 def export_csv(records: list[dict] | None = None) -> Path:
     """Export calculation history as UTF-8 CSV."""
+    require_feature("exports", "area_calculator")
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     records = _get_records() if records is None else records
 
@@ -100,6 +103,7 @@ def export_csv(records: list[dict] | None = None) -> Path:
 
 def export_xlsx(records: list[dict] | None = None) -> Path:
     """Export history as a formatted Excel workbook."""
+    require_feature("exports", "area_calculator")
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     records = _get_records() if records is None else records
 
@@ -153,6 +157,7 @@ def export_xlsx(records: list[dict] | None = None) -> Path:
 
 def export_ods(records: list[dict] | None = None) -> Path:
     """Export history as an OpenDocument spreadsheet."""
+    require_feature("exports", "area_calculator")
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     records = _get_records() if records is None else records
 
@@ -208,6 +213,7 @@ def export_ods(records: list[dict] | None = None) -> Path:
 
 def export_pdf(records: list[dict] | None = None) -> Path:
     """Export history as a print-ready PDF report."""
+    require_feature("exports", "area_calculator")
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     records = _get_records() if records is None else records
 
@@ -469,6 +475,7 @@ def export_pdf(records: list[dict] | None = None) -> Path:
 
 def export_area_history(file_format: str) -> Path:
     """Export all available saved calculations in the requested format."""
+    require_feature("exports", "area_calculator")
     normalized = file_format.strip().lower()
     records = _get_records()
 
