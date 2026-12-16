@@ -180,7 +180,10 @@ def test_calculate_cooldown_blocks_the_second_action(monkeypatch):
     status = _find(
         root, ft.Text, text_prefix="Area Calculator calculation is limited"
     )
-    assert "Please wait" in status.value
+    assert "Please try again later." in status.value
+    # The UI must not expose the remaining cooldown time.
+    assert "minute" not in status.value.lower()
+    assert "second" not in status.value.lower()
 
 
 def test_invalid_calculation_does_not_consume_the_cooldown(monkeypatch):

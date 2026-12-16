@@ -178,6 +178,31 @@ def update_client_status(client_id: int, status: str) -> None:
         client.status_updated_date = date.today()
 
 
+def update_client_payment_received(client_id: int, received: bool) -> Decimal:
+    """Persist a card-level "Payment received" change (v0.2.83).
+
+    The card checkbox is derived from the existing ``payment_amount`` and
+    ``amount_received`` columns, so no new column or migration is needed.
+    Checking it records the full business amount as received; clearing it
+    records nothing received. A client without a total payment cannot be
+    marked received until that amount is entered in the edit form.
+    """
+    with SessionLocal.begin() as session:
+        client = session.get(Client, client_id)
+        if client is None:
+            raise ClientServiceError("Client record not found.")
+
+        if received:
+            if client.payment_amount is None:
+                raise ClientServiceError(
+                    "Enter the total payment before marking it received."
+                )
+            client.amount_received = client.payment_amount
+        else:
+            client.amount_received = Decimal("0.00")
+        return client.amount_received
+
+
 def list_referrers() -> list[str]:
     """Return distinct referral names for the editable form suggestions."""
     with SessionLocal() as session:

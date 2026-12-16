@@ -33,6 +33,7 @@ from services.client_service import (
     list_custom_fields,
     save_custom_values,
     update_client,
+    update_client_payment_received,
     update_client_status,
     update_asset,
 )
@@ -116,7 +117,9 @@ def build_clients_page(page: ft.Page) -> ft.Control:
     v0.2.30 cards hard-coded CNIC/address/password copy actions. v0.2.31
     builds those buttons from the saved built-in fields in Settings, adding
     email, phone, and every other stable client column. v0.2.33 adds a temporary
-    per-card checkbox to copy CNIC digits without dashes. Custom client columns
+    per-card CNIC format switch; v0.2.83 copies digits by default and the
+    dashed CNIC when that switch is ticked. The same card can now mark the full
+    payment as received without opening the edit form. Custom client columns
     remain under the existing column manager.
     """
     # v0.2.31: read the preference once so every card in this list shows the
@@ -289,13 +292,15 @@ def build_clients_page(page: ft.Page) -> ft.Control:
         full_address = ", ".join(part.strip() for part in address_parts if part and part.strip())
 
         # v0.2.33: a temporary, per-card format switch. It is held only in
-        # this card's checkbox state, so a page refresh returns to dashes.
+        # this card's checkbox state, so a page refresh returns to the default.
+        # v0.2.83: the default copy is digits only; ticking the checkbox copies
+        # the stored dashed CNIC instead.
         cnic_dash_checkbox = None
         if "cnic" in client_copy_fields:
             cnic_dash_checkbox = ft.Checkbox(
-                label="CNIC without dashes",
+                label="CNIC with dashes",
                 value=False,
-                data="cnic_without_dashes",
+                data="cnic_with_dashes",
             )
 
         # v0.2.31: one factory-made async handler per configured field. A
@@ -311,9 +316,13 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                 if (
                     field == "cnic"
                     and cnic_dash_checkbox is not None
-                    and cnic_dash_checkbox.value
                 ):
-                    value = cnic_copy_value(client, without_dashes=True)
+                    # v0.2.83: unchecked (the default) copies digits only;
+                    # checked copies the stored dashed CNIC.
+                    value = cnic_copy_value(
+                        client,
+                        without_dashes=not cnic_dash_checkbox.value,
+                    )
                 else:
                     value = client_copy_value(client, field)
                 label = client_copy_field_label(field)
@@ -392,6 +401,48 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                 f"PKR {pending:,.2f}"
             )
 
+        # v0.2.83: the card can record the full payment without opening Edit.
+        # The checked state is derived from the existing payment columns, so
+        # no new database flag is stored.
+        payment_received = (
+            client.payment_amount is not None
+            and (client.amount_received or Decimal("0"))
+            >= client.payment_amount
+        )
+        payment_received_checkbox = ft.Checkbox(
+            label="Payment received",
+            value=payment_received,
+            data="payment_received",
+            disabled=client.payment_amount is None,
+            tooltip=(
+                "Enter the total payment in Edit before marking it received."
+                if client.payment_amount is None
+                else "Marks the full business amount as received."
+            ),
+        )
+
+        def save_card_payment_received(
+            e, client_id=client.id, previous=payment_received
+        ):
+            """Save this card's payment checkbox and restore it on failure."""
+            selected = bool(e.control.value)
+            if selected == previous:
+                return
+            try:
+                update_client_payment_received(client_id, selected)
+                refresh_clients()
+                notify(
+                    page,
+                    f"{client.name}: payment marked as "
+                    f"{'received' if selected else 'not received'}.",
+                )
+            except Exception as exc:
+                e.control.value = previous
+                page.update()
+                notify(page, f"Could not update payment: {exc}")
+
+        payment_received_checkbox.on_change = save_card_payment_received
+
         return ft.Container(
             content=ft.Column(
                 controls=[
@@ -455,6 +506,7 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                         size=12,
                         color="#334155",
                     ),
+                    payment_received_checkbox,
                     ft.Divider(height=1, color="#E2E8F0"),
                     ft.Row(
                         controls=[

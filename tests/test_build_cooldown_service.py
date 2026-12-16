@@ -1,4 +1,4 @@
-"""Build-profile action cooldown service (v0.2.81)."""
+"""Build-profile action cooldown service (v0.2.81, message v0.2.82)."""
 
 from __future__ import annotations
 
@@ -54,8 +54,13 @@ def test_record_and_wait_cycle(memory_settings):
     ) == 300
     with pytest.raises(BuildCooldownError) as caught:
         build_cooldown_service.check_cooldown("area_calculation", now=1300)
-    assert "Area Calculator calculation is limited" in str(caught.value)
-    assert "5 minutes" in str(caught.value)
+    message = str(caught.value)
+    assert "Area Calculator calculation is limited" in message
+    assert message.endswith("Please try again later.")
+    # The limited build must not reveal how much of the wait is left.
+    assert "5 minutes" not in message
+    assert "minute" not in message.lower()
+    assert "second" not in message.lower()
 
     # Once the wait has elapsed, the action is allowed again.
     assert build_cooldown_service.remaining_seconds(
@@ -96,13 +101,6 @@ def test_clear_cooldown_removes_the_recorded_time(memory_settings):
     assert build_cooldown_service.remaining_seconds(
         "area_calculation", now=1000
     ) == 0
-
-
-def test_format_wait_uses_readable_minutes_and_seconds():
-    assert build_cooldown_service.format_wait(600) == "10 minutes"
-    assert build_cooldown_service.format_wait(61) == "1 minute 1 second"
-    assert build_cooldown_service.format_wait(59) == "59 seconds"
-    assert build_cooldown_service.format_wait(0) == "0 seconds"
 
 
 def test_cooldown_state_persists_in_the_settings_table(tmp_path, monkeypatch):

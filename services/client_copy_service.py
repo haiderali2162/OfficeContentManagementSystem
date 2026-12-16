@@ -3,9 +3,10 @@
 v0.2.30 cards hard-coded three copy actions (CNIC, full address, password).
 v0.2.31 makes those buttons configurable and adds all built-in client fields.
 v0.2.33 adds an optional digits-only CNIC copy format for a card's temporary
-checkbox. User-defined custom columns stay on the FBR Clients column manager:
-they have no stable identity, so a saved copy preference could not safely
-follow them if a definition is renamed or deleted.
+checkbox. v0.2.83 makes digits-only the card default, with the dashed stored
+value copied when that checkbox is ticked. User-defined custom columns stay on
+the FBR Clients column manager: they have no stable identity, so a saved copy
+preference could not safely follow them if a definition is renamed or deleted.
 
 Values are derived from the already-loaded list row except for the password.
 Encrypted credential bytes are never converted to text here; an encrypted

@@ -262,8 +262,8 @@ or alter existing records.
 
 - `0` = off. `600` = 10 minutes.
 - The check runs before any parsing. A blocked action shows, for example:
-  "Area Calculator calculation is limited in this build. Please wait
-  9 minutes 59 seconds before the next attempt."
+  "Area Calculator calculation is limited in this build. Please try again
+  later." The remaining time is deliberately not shown.
 - The clock starts only after a **successful** calculation. Invalid input does
   not consume the wait.
 - Saving an estimate does not start a second cooldown; calculating is the
@@ -523,7 +523,7 @@ Delete `.pytest_temp_full` afterwards.
 | EXE still has old restrictions after editing JSON | The profile is bundled at build time. Rebuild with the wrapper. |
 | No key prompt but pages are missing | The profile hides them. That is intentional; `security_lock` is not the page switch. |
 | Page still locked after registration unlock | The profile marks it `locked`. Rebuild with a profile that uses `normal`. |
-| Second calculation says “Please wait …” | The profile has a cooldown. Wait it out, or rebuild with `0`. |
+| Second calculation says “… is limited in this build” | The profile has a cooldown. Try again later, or rebuild with `0`. |
 | Import refused at 5000 rows | The Valuation page has a page-scoped `import_rows` limit. |
 | Antivirus flags or deletes the EXE | Common PyInstaller one-file false positive; restore/exclude the file. |
 | `WARNING: ignoring unknown option …` | The wrapper does not recognise that flag; check the flag list above. |

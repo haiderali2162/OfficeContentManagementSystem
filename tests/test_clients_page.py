@@ -99,7 +99,18 @@ def _cnic_checkbox(root):
         (
             control for control in _walk(root)
             if isinstance(control, ft.Checkbox)
-            and control.data == "cnic_without_dashes"
+            and control.data == "cnic_with_dashes"
+        ),
+        None,
+    )
+
+
+def _payment_checkbox(root):
+    return next(
+        (
+            control for control in _walk(root)
+            if isinstance(control, ft.Checkbox)
+            and control.data == "payment_received"
         ),
         None,
     )
@@ -287,7 +298,7 @@ def test_copy_buttons_follow_saved_selection(monkeypatch):
 
 
 def test_cnic_copy_checkbox_is_temporary_and_per_card(monkeypatch):
-    """v0.2.33: checked copies digits only; rebuilding resets to dashes."""
+    """v0.2.83: unchecked copies digits only; checking adds the dashes."""
     _patch_client_listing(monkeypatch)
     monkeypatch.setattr(clients, "get_client_copy_fields", lambda: ["cnic"])
     monkeypatch.setattr(ft, "Clipboard", FakeClipboard)
@@ -298,25 +309,79 @@ def test_cnic_copy_checkbox_is_temporary_and_per_card(monkeypatch):
 
     checkbox = _cnic_checkbox(root)
     assert checkbox is not None
-    assert checkbox.label == "CNIC without dashes"
+    assert checkbox.label == "CNIC with dashes"
     assert checkbox.value is False
 
     button = _copy_buttons(root)["cnic"]
     asyncio.run(button.on_click(None))
-    assert clipboard.copied == ["12345-6789012-3"]
+    assert clipboard.copied == ["1234567890123"]
 
     checkbox.value = True
     asyncio.run(button.on_click(None))
     assert clipboard.copied == [
-        "12345-6789012-3", "1234567890123",
+        "1234567890123", "12345-6789012-3",
     ]
 
     checkbox.value = False
     asyncio.run(button.on_click(None))
     assert clipboard.copied == [
-        "12345-6789012-3", "1234567890123", "12345-6789012-3",
+        "1234567890123", "12345-6789012-3", "1234567890123",
     ]
     assert _cnic_checkbox(clients.build_clients_page(FakePage())).value is False
+
+
+def test_card_payment_checkbox_saves_without_opening_edit(monkeypatch):
+    """v0.2.83: the card can mark the full payment as received."""
+    client = _fake_client()
+    monkeypatch.setattr(clients, "list_clients", lambda **kwargs: [client])
+    monkeypatch.setattr(clients, "get_referrer_payment_totals", lambda: [])
+    calls = []
+
+    def fake_update(client_id, received):
+        calls.append((client_id, received))
+        client.amount_received = (
+            client.payment_amount if received else Decimal("0.00")
+        )
+        return client.amount_received
+
+    monkeypatch.setattr(
+        clients, "update_client_payment_received", fake_update
+    )
+    page = FakePage()
+    root = clients.build_clients_page(page)
+
+    checkbox = _payment_checkbox(root)
+    assert checkbox is not None
+    assert checkbox.label == "Payment received"
+    assert checkbox.value is False  # the fixture has a partial payment
+    assert checkbox.disabled is False
+
+    checkbox.value = True
+    checkbox.on_change(SimpleNamespace(control=checkbox))
+    assert calls == [(7, True)]
+    refreshed = _payment_checkbox(root)
+    assert refreshed is not checkbox
+    assert refreshed.value is True
+
+    refreshed.value = False
+    refreshed.on_change(SimpleNamespace(control=refreshed))
+    assert calls == [(7, True), (7, False)]
+    assert _payment_checkbox(root).value is False
+
+
+def test_card_payment_checkbox_is_disabled_without_a_total(monkeypatch):
+    client = _fake_client()
+    client.payment_amount = None
+    client.amount_received = None
+    monkeypatch.setattr(clients, "list_clients", lambda **kwargs: [client])
+    monkeypatch.setattr(clients, "get_referrer_payment_totals", lambda: [])
+
+    root = clients.build_clients_page(FakePage())
+
+    checkbox = _payment_checkbox(root)
+    assert checkbox is not None
+    assert checkbox.disabled is True
+    assert checkbox.value is False
 
 
 def test_cnic_checkbox_is_absent_when_cnic_copy_is_not_configured(monkeypatch):

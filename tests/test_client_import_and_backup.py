@@ -2,6 +2,7 @@
 
 import sqlite3
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -686,6 +687,68 @@ def test_create_and_update_client_lifetime_cnic(import_database):
         client = session.get(Client, client_id)
         assert client.cnic_lifetime is False
         assert client.cnic_expiry_date == date(2030, 1, 2)
+
+
+def test_card_payment_received_uses_the_existing_payment_columns(
+    import_database,
+):
+    """v0.2.83: the card checkbox needs no new database column."""
+    client_id = client_service.create_client(
+        name="Payment Client",
+        cnic="35201-8888888-8",
+        cnic_expiry_date="2030-01-01",
+        phone_number="0300-8888888",
+        email="pay@example.com",
+        referred_by="Referral",
+        payment_amount="1000",
+        amount_received="250",
+        password="secret123",
+    )
+    with client_service.SessionLocal() as session:
+        client = session.get(Client, client_id)
+        assert client.amount_received == Decimal("250.00")
+
+    assert client_service.update_client_payment_received(
+        client_id, True
+    ) == Decimal("1000.00")
+    with client_service.SessionLocal() as session:
+        client = session.get(Client, client_id)
+        assert client.amount_received == Decimal("1000.00")
+        assert client.payment_amount == Decimal("1000.00")
+
+    assert client_service.update_client_payment_received(
+        client_id, False
+    ) == Decimal("0.00")
+    with client_service.SessionLocal() as session:
+        client = session.get(Client, client_id)
+        assert client.amount_received == Decimal("0.00")
+
+
+def test_card_payment_received_requires_a_total(import_database):
+    """A client without a total cannot be marked fully received."""
+    client_id = client_service.create_client(
+        name="No Total Client",
+        cnic="35201-9999998-8",
+        cnic_expiry_date="2030-01-01",
+        phone_number="0300-9999998",
+        email="nototal@example.com",
+        referred_by="Referral",
+        payment_amount="1000",
+        amount_received="250",
+        password="secret123",
+    )
+    with client_service.SessionLocal.begin() as session:
+        session.get(Client, client_id).payment_amount = None
+
+    with pytest.raises(
+        client_service.ClientServiceError,
+        match="Enter the total payment",
+    ):
+        client_service.update_client_payment_received(client_id, True)
+
+    with client_service.SessionLocal() as session:
+        client = session.get(Client, client_id)
+        assert client.amount_received == Decimal("250.00")
 
 
 def test_import_preview_and_record_recognise_lifetime_expiry(import_database):

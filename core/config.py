@@ -90,5 +90,10 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # Area Calculator and Calculate estimate cooldowns, page-aware Settings, full
 # and valuation-limited preset profiles with with-tests/no-tests BATs, and a
 # writable test temp folder in the portable build script).
+# -> v0.2.82 (limited builds hide the remaining cooldown time: a blocked action
+# says it is limited and to try again later, without a countdown).
+# -> v0.2.83 (FBR Clients card: mark the full payment as received without
+# opening Edit; CNIC copy is digits-only by default and dashed when the
+# adjacent checkbox is ticked).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.81"
+APP_VERSION = "0.2.83"

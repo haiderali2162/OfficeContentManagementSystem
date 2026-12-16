@@ -235,7 +235,8 @@ survives an application restart. No schema change is needed.
 ```
 
 - The check runs before any parsing. A blocked action shows: "… is limited in
-  this build. Please wait 9 minutes 59 seconds before the next attempt."
+  this build. Please try again later." The remaining time is deliberately not
+  shown.
 - The clock starts only after a **successful** calculation. Fixing a
   validation error does not consume the wait.
 - Saving an estimate does not start a second cooldown; the Calculation is the

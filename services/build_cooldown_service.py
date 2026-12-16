@@ -1,9 +1,10 @@
-"""Time-based action cooldowns for build profiles (v0.2.81).
+"""Time-based action cooldowns for build profiles (v0.2.81, message v0.2.82).
 
 A build profile can ask for a minimum wait between two Area Calculator
 calculations or two "Calculate estimate" actions (``cooldowns`` section in
 ``build_profile.json``). The wait is a per-database preference stored in the
-existing ``app_settings`` table, so it survives an application restart.
+existing ``app_settings`` table, so it survives an application restart. The
+blocked message deliberately does not reveal the remaining time (v0.2.82).
 
 The service deliberately keeps the check and the record apart:
 
@@ -44,18 +45,6 @@ def _action_label(action: str) -> str:
     return label[:1].upper() + label[1:]
 
 
-def format_wait(seconds: int) -> str:
-    """Return a short human-readable delay such as ``2 minutes 5 seconds``."""
-    remaining = max(0, int(seconds))
-    minutes, secs = divmod(remaining, 60)
-    parts: list[str] = []
-    if minutes:
-        parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
-    if secs or not parts:
-        parts.append(f"{secs} second{'s' if secs != 1 else ''}")
-    return " ".join(parts)
-
-
 def _last_action_at(action: str) -> float | None:
     value: Any = get_setting(_setting_key(action), None)
     if value is None:
@@ -93,9 +82,10 @@ def check_cooldown(action: str, *, now: float | None = None) -> None:
     if remaining <= 0:
         return
     label = _action_label(action)
+    # v0.2.82: deliberately do not reveal the remaining wait. The limited build
+    # should simply explain that the action is unavailable for now.
     raise BuildCooldownError(
-        f"{label} is limited in this build. Please wait "
-        f"{format_wait(remaining)} before the next attempt."
+        f"{label} is limited in this build. Please try again later."
     )
 
 

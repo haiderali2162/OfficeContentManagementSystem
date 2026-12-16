@@ -2991,7 +2991,9 @@ def test_calculate_estimate_cooldown_blocks_the_second_action(monkeypatch):
     assert store, "A successful estimate must record the cooldown."
 
     calculate_button.on_click(SimpleNamespace(control=calculate_button))
-    assert "valuation estimate calculation is limited" in (
-        _form_error(root).value.lower()
-    )
-    assert "Please wait" in _form_error(root).value
+    message = _form_error(root).value
+    assert "valuation estimate calculation is limited" in message.lower()
+    assert "Please try again later." in message
+    # The UI must not expose the remaining cooldown time.
+    assert "minute" not in message.lower()
+    assert "second" not in message.lower()
