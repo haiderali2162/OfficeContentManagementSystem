@@ -1760,7 +1760,38 @@ def build_valuation_page(
         loc_id = str(record.get("location_id") or "")
         unit = str(record.get("rate_unit") or "")
 
-        # Make the fetched schedule selectable even if current filters differ.
+        # Populate location/profile fields from the fetched schedule so the
+        # normal Calculate/refresh flow has the context it expects.
+        land_type = str(record.get("land_type") or "").strip().lower()
+        if land_type in {"urban", "rural"} and property_profile.value != land_type:
+            property_profile.value = land_type
+            try:
+                switch_property_profile()
+            except Exception:
+                pass
+
+        field_map = {
+            "district": district,
+            "tehsil": tehsil,
+            "qanoongoi": qanoongoi,
+            "mauza": mauza,
+            "committee_town": town,
+            "revenue_circle": revenue_circle,
+            "property_area": property_area,
+            "schedule_location": schedule_location,
+            "square_no": square_no,
+            "kila_no": kila_no,
+            "khasra_no": khasra_no,
+            "classification": classification,
+        }
+        for key, control in field_map.items():
+            value = record.get(key)
+            if value not in (None, ""):
+                control.value = str(value)
+
+        # Rebuild normal match/rate state, then force-select the fetched record.
+        refresh_rate_matches()
+
         if loc_id:
             option_keys = {str(opt.key) for opt in (location_match.options or [])}
             loc_option = ft.dropdown.Option(
@@ -1771,6 +1802,8 @@ def build_valuation_page(
                 location_match.options = [loc_option, *(location_match.options or [])]
             location_match.value = loc_id
             location_match.visible = True
+            # Re-run once so the rate pools align to the selected location.
+            refresh_rate_matches()
 
         if schedule == "fbr":
             rate_records.setdefault("fbr", [])
@@ -1795,7 +1828,6 @@ def build_valuation_page(
             rate_records.setdefault("dc", [])
             if all(str(row.get("id")) != str(record["id"]) for row in rate_records["dc"]):
                 rate_records["dc"].insert(0, record)
-            # Keep the DC unit menu complete; select the fetched unit.
             dc_rate_unit.options = _dc_unit_options()
             if unit:
                 dc_rate_unit.value = unit
@@ -2475,9 +2507,12 @@ def build_valuation_page(
             # successful calculation, so fixing a validation error never
             # starts the clock.
             check_cooldown("valuation_estimate")
-            refresh_rate_matches()
             dc_rate = next((row for row in rate_records["dc"]
                             if str(row["id"]) == dc_rate_choice.value), None)
+            if dc_rate is None:
+                refresh_rate_matches()
+                dc_rate = next((row for row in rate_records["dc"]
+                                if str(row["id"]) == dc_rate_choice.value), None)
             if dc_rate is None:
                 location_typed = (
                     _text_value(mauza) if property_profile.value == "rural"
