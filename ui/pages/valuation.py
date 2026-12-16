@@ -881,6 +881,14 @@ def build_valuation_page(
         label="Search by combined Square/Kila (e.g. 2/12)",
         value=False,
     )
+    # v0.2.83: a rate card can copy its schedule ID; pasting it here fetches
+    # that exact DC/FBR schedule without re-entering location filters.
+    schedule_id_field = ft.TextField(
+        label="Schedule ID",
+        hint_text="Paste copied schedule ID",
+        width=220,
+        keyboard_type=ft.KeyboardType.NUMBER,
+    )
     # Backend suggestion fetches report themselves so the user knows lists
     # are loading (developer request).
     suggestions_status = ft.Text("", size=11, color="#64748B")
@@ -1723,6 +1731,98 @@ def build_valuation_page(
 
     def fetch_highest_dc_rate(_=None):
         fetch_extreme_dc_rate(_=None, highest=True)
+
+    def fetch_schedule_by_id(_=None):
+        """Load a specific DC/FBR schedule by copied ID (v0.2.83)."""
+        raw = (schedule_id_field.value or "").strip()
+        if not raw:
+            rate_match_status.value = "Enter a schedule ID to fetch."
+            page.update()
+            return
+        try:
+            rate_id = int(raw)
+        except ValueError:
+            rate_match_status.value = "Schedule ID must be a number."
+            page.update()
+            return
+        try:
+            record = get_dc_rate(rate_id)
+        except Exception as exc:
+            rate_match_status.value = f"Could not load schedule ID #{rate_id}: {exc}"
+            page.update()
+            return
+        if record is None:
+            rate_match_status.value = f"No DC/FBR schedule found for ID #{rate_id}."
+            page.update()
+            return
+
+        schedule = str(record.get("schedule_type") or "dc").lower()
+        loc_id = str(record.get("location_id") or "")
+        unit = str(record.get("rate_unit") or "")
+
+        # Make the fetched schedule selectable even if current filters differ.
+        if loc_id:
+            option_keys = {str(opt.key) for opt in (location_match.options or [])}
+            loc_option = ft.dropdown.Option(
+                loc_id,
+                record.get("name") or record.get("location_name") or f"Location #{loc_id}",
+            )
+            if loc_id not in option_keys:
+                location_match.options = [loc_option, *(location_match.options or [])]
+            location_match.value = loc_id
+            location_match.visible = True
+
+        if schedule == "fbr":
+            rate_records.setdefault("fbr", [])
+            if all(str(row.get("id")) != str(record["id"]) for row in rate_records["fbr"]):
+                rate_records["fbr"].insert(0, record)
+            if unit:
+                existing_units = [str(opt.key) for opt in (fbr_rate_unit.options or [])]
+                if unit not in existing_units:
+                    fbr_rate_unit.options = [
+                        *(fbr_rate_unit.options or []),
+                        ft.dropdown.Option(unit, RATE_UNITS.get(unit, unit)),
+                    ]
+                fbr_rate_unit.value = unit
+                fbr_rate_unit.visible = True
+            fbr_rows = [row for row in rate_records["fbr"] if str(row.get("rate_unit")) == unit] or rate_records["fbr"]
+            fbr_rate_choice.options = [
+                ft.dropdown.Option(str(row["id"]), _rate_label(row)) for row in fbr_rows
+            ]
+            fbr_rate_choice.value = str(record["id"])
+            fbr_rate_choice.visible = True
+        else:
+            rate_records.setdefault("dc", [])
+            if all(str(row.get("id")) != str(record["id"]) for row in rate_records["dc"]):
+                rate_records["dc"].insert(0, record)
+            # Keep the DC unit menu complete; select the fetched unit.
+            dc_rate_unit.options = _dc_unit_options()
+            if unit:
+                dc_rate_unit.value = unit
+            dc_rows = [
+                row for row in rate_records["dc"]
+                if not unit or str(row.get("rate_unit")) == unit
+            ] or rate_records["dc"]
+            dc_rate_choice.options = [
+                ft.dropdown.Option(str(row["id"]), _rate_label(row)) for row in dc_rows
+            ]
+            dc_rate_choice.value = str(record["id"])
+            dc_rate_choice.visible = True
+            dc_rate_unit.visible = True
+
+        place = " ".join(
+            part for part in [
+                record.get("mauza"),
+                record.get("district"),
+                record.get("tehsil"),
+            ] if part
+        )
+        where = f" ({place})" if place else ""
+        rate_match_status.value = (
+            f"Fetched {schedule.upper()} schedule ID #{record['id']}{where}. "
+            "Review the selected rate before calculating."
+        )
+        page.update()
 
     def refresh_location_state(_=None):
         # Any location change starts a new search context: a previously
@@ -4244,6 +4344,11 @@ def build_valuation_page(
                 ft.Text("Fetch schedule by amount:", size=12, color="#64748B"),
                 ft.OutlinedButton("Lowest rate", on_click=fetch_lowest_dc_rate),
                 ft.OutlinedButton("Highest rate", on_click=fetch_highest_dc_rate),
+            ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Row([
+                ft.Text("Fetch schedule by ID:", size=12, color="#64748B"),
+                schedule_id_field,
+                ft.OutlinedButton("Fetch by ID", on_click=fetch_schedule_by_id),
             ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
         ], number=3),
         fbr_search_section,

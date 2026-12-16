@@ -2997,3 +2997,62 @@ def test_calculate_estimate_cooldown_blocks_the_second_action(monkeypatch):
     # The UI must not expose the remaining cooldown time.
     assert "minute" not in message.lower()
     assert "second" not in message.lower()
+
+def test_fetch_schedule_by_id_selects_dc_rate(monkeypatch):
+    """A copied schedule ID can be pasted on Calculate to fetch that rate."""
+    matches = [_location_row(7)]
+    dc = _dc_rate(11, 7)
+    dc["mauza"] = "Chak 1"
+    dc["district"] = "Lahore"
+    dc["tehsil"] = "Raiwind"
+    _patch_estimate_services(monkeypatch, matches=matches, rates={"dc": [dc]})
+    monkeypatch.setattr(valuation, "get_dc_rate", lambda rate_id: dc if int(rate_id) == 11 else None)
+
+    class LoadingPage(FakePage):
+        def run_task(self, handler):
+            asyncio.run(handler())
+
+    root = valuation.build_valuation_page(LoadingPage())
+    controls = list(walk_controls(root))
+    schedule_id = next(
+        control for control in controls
+        if isinstance(control, ft.TextField) and control.label == "Schedule ID"
+    )
+    fetch_button = next(
+        control for control in controls
+        if isinstance(control, ft.OutlinedButton) and control.content == "Fetch by ID"
+    )
+    rate = _dropdown(controls, "Matched DC rate")
+
+    schedule_id.value = "11"
+    fetch_button.on_click(SimpleNamespace(control=fetch_button))
+
+    assert rate.value == "11"
+    status = [c.value for c in walk_controls(root) if isinstance(c, ft.Text) and c.value and "Fetched DC schedule ID #11" in c.value]
+    assert status
+
+
+def test_fetch_schedule_by_id_reports_missing(monkeypatch):
+    _patch_estimate_services(monkeypatch, matches=[], rates={"dc": []})
+    monkeypatch.setattr(valuation, "get_dc_rate", lambda rate_id: None)
+
+    class LoadingPage(FakePage):
+        def run_task(self, handler):
+            asyncio.run(handler())
+
+    root = valuation.build_valuation_page(LoadingPage())
+    controls = list(walk_controls(root))
+    schedule_id = next(
+        control for control in controls
+        if isinstance(control, ft.TextField) and control.label == "Schedule ID"
+    )
+    fetch_button = next(
+        control for control in controls
+        if isinstance(control, ft.OutlinedButton) and control.content == "Fetch by ID"
+    )
+
+    schedule_id.value = "99999"
+    fetch_button.on_click(SimpleNamespace(control=fetch_button))
+
+    status = [c.value for c in walk_controls(root) if isinstance(c, ft.Text) and c.value and "No DC/FBR schedule found for ID #99999" in c.value]
+    assert status

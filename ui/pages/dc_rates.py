@@ -192,6 +192,39 @@ def build_dc_rates_page(
         page.services.append(file_picker)
     else:
         file_picker = existing_picker
+    # v0.2.83: "Copy ID" on a rate card uses the page clipboard service.
+    clipboard = next(
+        (service for service in getattr(page, "services", [])
+         if isinstance(service, ft.Clipboard)),
+        None,
+    )
+    if clipboard is None:
+        clipboard = ft.Clipboard()
+        services = getattr(page, "services", None)
+        if services is not None and clipboard not in services:
+            services.append(clipboard)
+
+    def notify(message: str) -> None:
+        snackbar = ft.SnackBar(content=ft.Text(message))
+        if hasattr(page, "show_dialog"):
+            page.show_dialog(snackbar)
+        elif hasattr(page, "open"):
+            page.open(snackbar)
+        else:
+            page.snack_bar = snackbar
+            snackbar.open = True
+            page.update()
+
+    async def copy_to_clipboard(value: str, label: str) -> None:
+        if not value:
+            notify(f"No {label.lower()} is available to copy.")
+            return
+        try:
+            await clipboard.set(value)
+            notify(f"{label} copied to clipboard.")
+        except Exception as exc:
+            notify(f"Could not copy {label.lower()}: {exc}")
+
     import_in_progress = False
     visible_rate_limit = 40
     visible_location_limit = 500
@@ -753,6 +786,9 @@ def build_dc_rates_page(
         def open_edit(_):
             open_rate_dialog(rate_id=record["id"])
 
+        async def copy_schedule_id(_):
+            await copy_to_clipboard(str(record["id"]), "Schedule ID")
+
         if custom_lines:
             body_texts = [
                 ft.Text(
@@ -819,6 +855,7 @@ def build_dc_rates_page(
                         ft.Row(
                             controls=[
                                 ft.TextButton("Details", on_click=open_details),
+                                ft.TextButton("Copy ID", on_click=copy_schedule_id),
                                 ft.TextButton("Edit", on_click=open_edit),
                             ],
                             spacing=4,

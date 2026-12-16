@@ -1349,3 +1349,24 @@ def test_schedule_import_starts_in_the_default_folder(monkeypatch):
     assert picker_calls[-1]["initial_directory"] == "D:\\default"
     assert picker_calls[-1]["allowed_extensions"] == ["csv", "xlsx", "ods"]
     assert picker_calls[-1]["with_data"] is True
+
+def test_rate_card_copy_id_copies_schedule_id(monkeypatch):
+    record = _rate_record()
+    monkeypatch.setattr(dc_rates, "list_location_picker", lambda **_: {"locations": [], "qanoongoi": [], "has_more": False})
+    monkeypatch.setattr(dc_rates, "list_dc_rates", lambda **_: [record])
+    monkeypatch.setattr(dc_rates, "get_dc_rate", lambda _rate_id: record)
+    copied = []
+
+    class FakeClipboard(ft.Clipboard):
+        async def set(self, value):
+            copied.append(value)
+
+    page = FakePage()
+    page.services = [FakeClipboard()]
+    root = dc_rates.build_dc_rates_page(page)
+    copy_button = next(
+        control for control in _walk(root)
+        if isinstance(control, ft.TextButton) and control.content == "Copy ID"
+    )
+    asyncio.run(copy_button.on_click(None))
+    assert copied == [str(record["id"])]

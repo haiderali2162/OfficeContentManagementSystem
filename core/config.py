@@ -95,5 +95,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # -> v0.2.83 (FBR Clients card: mark the full payment as received without
 # opening Edit; CNIC copy is digits-only by default and dashed when the
 # adjacent checkbox is ticked).
+# -> v0.2.84 (Valuation & Taxes: copy a DC/FBR schedule ID from the rates tab
+# and fetch that exact schedule on the Calculate tab by ID).
 APP_NAME = "Land Office Manager"
-APP_VERSION = "0.2.83"
+APP_VERSION = "0.2.84"
