@@ -108,6 +108,11 @@ DEFAULT_BAY_SETTINGS = {
     # on-screen read-only summary tables, Excel, and the PDF. Editable entry
     # rows (possession input and so on) keep every field.
     "hidden_columns": {},
+    # v0.2.84 (Stage A): default direction is LTR; RTL remains available.
+    "pdf_direction": "ltr",
+    # Stage A plumbing: "legacy" keeps existing output; "new" reserved for the
+    # rewritten layout and currently falls back to legacy.
+    "pdf_export_mode": "legacy",
     # v0.2.69: arrangeable A/B/C/D status sections. The current-land section
     # (B) is optional for Bay and hidden by default because Bay has no separate
     # current land entry; when enabled it shows the saved land rows read-only.
@@ -121,6 +126,10 @@ DEFAULT_BAY_SETTINGS = {
     "headings": BAY_HEADING_DEFAULTS,
 }
 HEADING_LANGUAGES = ("urdu", "english", "both")
+PDF_DIRECTIONS = ("auto", "ltr", "rtl")
+DEFAULT_PDF_DIRECTION = "ltr"
+PDF_EXPORT_MODES = ("legacy", "new")
+DEFAULT_PDF_EXPORT_MODE = "legacy"
 AREA_FORMATS = ("kmf", "marla")
 BAY_EXPORT_AREA_FORMATS = naqsha_service.AREA_DISPLAY_UNITS
 _AREA_SETTINGS = AreaSettings()
@@ -222,6 +231,16 @@ def normalize_bay_settings(raw: Any = None) -> dict[str, Any]:
             defaults["show_current_land"]
         ),
     )
+    pdf_direction = str(
+        source.get("pdf_direction") or defaults["pdf_direction"]
+    ).strip().lower()
+    if pdf_direction not in PDF_DIRECTIONS:
+        pdf_direction = defaults["pdf_direction"]
+    pdf_export_mode = str(
+        source.get("pdf_export_mode") or defaults["pdf_export_mode"]
+    ).strip().lower()
+    if pdf_export_mode not in PDF_EXPORT_MODES:
+        pdf_export_mode = defaults["pdf_export_mode"]
     return {
         "show_negative_sign": _as_bool(
             source.get("show_negative_sign"),
@@ -244,6 +263,8 @@ def normalize_bay_settings(raw: Any = None) -> dict[str, Any]:
         "hidden_columns": naqsha_pdf_service.normalize_hidden_columns(
             source.get("hidden_columns"),
         ),
+        "pdf_direction": pdf_direction,
+        "pdf_export_mode": pdf_export_mode,
         **status_layout,
         "headings": _normalize_headings(source.get("headings")),
     }

@@ -1377,6 +1377,68 @@ def _open_top_heading_dialog(
     refresh_templates()
 
 
+def _open_bay_pdf_options_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    form_label: str,
+    page_rtl: bool = False,
+) -> None:
+    """Choose Bay PDF/Excel export mode and reading direction (Stage A)."""
+    settings = get_settings() or {}
+    mode_dropdown = ft.Dropdown(
+        label="Export mode",
+        value=str(settings.get("pdf_export_mode") or "legacy"),
+        options=[
+            ft.DropdownOption(key="legacy", text="Legacy (current output)"),
+            ft.DropdownOption(key="new", text="New layout (rewritten; falls back to legacy until ready)"),
+        ],
+        width=440,
+    )
+    direction_dropdown = ft.Dropdown(
+        label="PDF direction",
+        value=str(settings.get("pdf_direction") or "ltr"),
+        options=[
+            ft.DropdownOption(key="ltr", text="Left to right (default)"),
+            ft.DropdownOption(key="rtl", text="Right to left"),
+            ft.DropdownOption(key="auto", text="Auto (follow heading language)"),
+        ],
+        width=440,
+    )
+
+    def save_layout(_=None) -> None:
+        saved = on_save(
+            pdf_export_mode=str(mode_dropdown.value or "legacy"),
+            pdf_direction=str(direction_dropdown.value or "ltr"),
+        )
+        if saved:
+            page.pop_dialog()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"PDF options - {form_label}"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text(
+                    "Legacy keeps the current Bay PDF/Excel output. New layout "
+                    "is reserved for the rewritten export and currently uses "
+                    "the legacy output until Stage B/C is completed. Direction "
+                    "applies to PDF output (default: left to right).",
+                    size=11, color="#64748B", selectable=True,
+                ),
+                mode_dropdown,
+                direction_dropdown,
+            ], spacing=10, tight=True, rtl=page_rtl),
+            width=520,
+        ),
+        actions=[
+            ft.TextButton("Cancel", on_click=lambda _: page.pop_dialog()),
+            ft.FilledButton("Save PDF options", on_click=save_layout),
+        ],
+    ))
+
+
 def _open_pdf_layout_dialog(
     page: ft.Page,
     *,
@@ -1389,7 +1451,7 @@ def _open_pdf_layout_dialog(
 
     ``classic`` keeps the existing A/B/C/D section order. ``grouped`` prints
     the saved previous owners/land first, then each Wanda's owners and assigned
-    land together. ``auto`` direction follows the heading language.
+    land together. Direction defaults to LTR (v0.2.84); RTL remains available.
     """
     settings = get_settings() or {}
     layout_options = [
@@ -1402,13 +1464,22 @@ def _open_pdf_layout_dialog(
         options=layout_options,
         width=440,
     )
+    mode_dropdown = ft.Dropdown(
+        label="Export mode",
+        value=str(settings.get("pdf_export_mode") or "legacy"),
+        options=[
+            ft.DropdownOption(key="legacy", text="Legacy (current output)"),
+            ft.DropdownOption(key="new", text="New layout (side-by-side)"),
+        ],
+        width=440,
+    )
     direction_dropdown = ft.Dropdown(
         label="PDF direction",
-        value=str(settings.get("pdf_direction") or "auto"),
+        value=str(settings.get("pdf_direction") or "ltr"),
         options=[
-            ft.DropdownOption(key="auto", text="Auto (follow heading language)"),
-            ft.DropdownOption(key="ltr", text="Left to right"),
+            ft.DropdownOption(key="ltr", text="Left to right (default)"),
             ft.DropdownOption(key="rtl", text="Right to left"),
+            ft.DropdownOption(key="auto", text="Auto (follow heading language)"),
         ],
         width=440,
     )
@@ -1416,35 +1487,34 @@ def _open_pdf_layout_dialog(
     def save_layout(_=None) -> None:
         saved = on_save(
             pdf_section_layout=str(layout_dropdown.value or "classic"),
-            pdf_direction=str(direction_dropdown.value or "auto"),
+            pdf_direction=str(direction_dropdown.value or "ltr"),
+            pdf_export_mode=str(mode_dropdown.value or "legacy"),
         )
         if saved:
             page.pop_dialog()
 
     page.show_dialog(ft.AlertDialog(
         modal=True,
-        title=ft.Text(f"PDF layout — {form_label}"),
+        title=ft.Text(f"PDF layout - {form_label}"),
         content=ft.Container(
             ft.Column([
                 ft.Text(
                     "Classic keeps the current A/B/C/D section order. "
                     "Grouped prints the previous owners and land first, then "
-                    "each Wanda's owners and assigned land. Auto direction "
-                    "uses right-to-left when the heading language is Urdu.",
+                    "each Wanda's owners and assigned land. Legacy keeps the "
+                    "current PDF/Excel output; New layout uses the side-by-side "
+                    "previous-vs-wanda export (Jeem). Direction defaults to left to right.",
                     size=11, color="#64748B", selectable=True,
                 ),
                 layout_dropdown,
+                mode_dropdown,
                 direction_dropdown,
             ], spacing=10, tight=True, rtl=page_rtl),
             width=520,
         ),
         actions=[
-            ft.TextButton(
-                "Cancel", on_click=lambda _: page.pop_dialog(),
-            ),
-            ft.FilledButton(
-                "Save PDF layout", on_click=save_layout,
-            ),
+            ft.TextButton("Cancel", on_click=lambda _: page.pop_dialog()),
+            ft.FilledButton("Save PDF layout", on_click=save_layout),
         ],
     ))
 
@@ -5574,6 +5644,16 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ),
                 ft.OutlinedButton(
                     "Create / refresh snapshot", on_click=create_snapshot,
+                ),
+                ft.OutlinedButton(
+                    "Bay PDF options.",
+                    on_click=lambda _=None: _open_bay_pdf_options_dialog(
+                        page,
+                        get_settings=lambda: settings_state["value"],
+                        on_save=_persist_settings,
+                        form_label="Bay",
+                        page_rtl=page_rtl,
+                    ),
                 ),
                 ft.OutlinedButton(
                     "Save Bay PDF…", on_click=save_bay_pdf,

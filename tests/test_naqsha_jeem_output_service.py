@@ -657,7 +657,13 @@ def test_jeem_pdf_direction_resolution_and_grouped_build(naqsha_database):
             "pdf_section_layout": "grouped",
         },
     )
-    assert output._pdf_rtl(document) is True
+    # v0.2.84 Stage A: default direction is LTR (even for Urdu headings).
+    assert output._pdf_rtl(document) is False
+
+    # Explicit auto preserves the old heading-language behavior.
+    auto_urdu = dict(document)
+    auto_urdu["settings"] = {**document["settings"], "pdf_direction": "auto"}
+    assert output._pdf_rtl(auto_urdu) is True
 
     english = dict(document)
     english["settings"] = {
@@ -675,7 +681,7 @@ def test_jeem_pdf_direction_resolution_and_grouped_build(naqsha_database):
 
     both = dict(document)
     both["settings"] = {
-        **document["settings"], "heading_language": "both",
+        **document["settings"], "heading_language": "both", "pdf_direction": "auto",
     }
     assert output._pdf_rtl(both) is True
 
@@ -694,6 +700,41 @@ def test_jeem_grouped_layout_is_default_and_classic_still_outputs(
         **document["settings"], "pdf_section_layout": "classic",
     }
     assert output.build_jeem_pdf(classic).startswith(b"%PDF")
+
+
+def test_jeem_new_export_mode_builds_side_by_side_pdf_and_excel(naqsha_database):
+    document = _document(
+        naqsha_database,
+        settings={"pdf_export_mode": "new", "pdf_direction": "ltr"},
+    )
+    pdf_bytes = output.build_jeem_pdf(document)
+    assert pdf_bytes.startswith(b"%PDF")
+
+    workbook = load_workbook(BytesIO(output.build_jeem_excel(document)))
+    sheet = workbook["Jeem"]
+    left_texts = []
+    right_texts = []
+    for row in sheet.iter_rows():
+        for cell in row:
+            if not cell.value:
+                continue
+            text = str(cell.value)
+            if cell.column <= 4:
+                left_texts.append(text)
+            if cell.column >= 7:
+                right_texts.append(text)
+    # Left side has previous/owner/land context; right side has wanda blocks.
+    assert any("Ali" in t for t in left_texts)
+    assert any("Ali" in t for t in right_texts)
+    # Right side includes wanda totals/checkage content.
+    assert any(s in t for t in right_texts for s in ("0", "Barabar", "Kami", "Beshi", "Missing"))
+
+    # RTL mode also builds (same document, direction overridden).
+    rtl_doc = dict(document)
+    rtl_doc["settings"] = {**(document.get("settings") or {}), "pdf_direction": "rtl", "pdf_export_mode": "new"}
+    assert output.build_jeem_pdf(rtl_doc).startswith(b"%PDF")
+    wb_rtl = load_workbook(BytesIO(output.build_jeem_excel(rtl_doc)))
+    assert "Jeem" in wb_rtl.sheetnames
 
 
 def test_jeem_pdf_applies_saved_font_files_and_sizes(naqsha_database):

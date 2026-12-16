@@ -101,6 +101,9 @@ def test_bay_settings_defaults_and_updates(naqsha_database):
     assert defaults["show_negative_sign"] is False
     assert defaults["heading_language"] == "urdu"
     assert defaults["area_format"] == "kmf"
+    # v0.2.84 Stage A: direction defaults to LTR; export mode plumbing exists.
+    assert defaults["pdf_direction"] == "ltr"
+    assert defaults["pdf_export_mode"] == "legacy"
     assert defaults["headings"]["owner_name"]["ur"] == "مالک کا نام"
 
     updated = bay.set_bay_settings({

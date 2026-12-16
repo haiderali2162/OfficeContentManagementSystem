@@ -152,25 +152,32 @@ def test_jeem_settings_defaults_and_updates(naqsha_database):
 def test_jeem_pdf_layout_settings_default_and_roundtrip(naqsha_database):
     defaults = jeem.get_jeem_settings()
     assert defaults["pdf_section_layout"] == "grouped"
-    assert defaults["pdf_direction"] == "auto"
+    # v0.2.84 Stage A: default direction is LTR; export mode plumbing added.
+    assert defaults["pdf_direction"] == "ltr"
+    assert defaults["pdf_export_mode"] == "legacy"
 
     updated = jeem.set_jeem_settings({
         **defaults,
         "pdf_section_layout": "classic",
         "pdf_direction": "rtl",
+        "pdf_export_mode": "new",
     })
     assert updated["pdf_section_layout"] == "classic"
     assert updated["pdf_direction"] == "rtl"
+    assert updated["pdf_export_mode"] == "new"
     assert jeem.get_jeem_settings()["pdf_section_layout"] == "classic"
     assert jeem.get_jeem_settings()["pdf_direction"] == "rtl"
+    assert jeem.get_jeem_settings()["pdf_export_mode"] == "new"
 
     invalid = jeem.set_jeem_settings({
         **defaults,
         "pdf_section_layout": "unknown",
         "pdf_direction": "diagonal",
+        "pdf_export_mode": "sideways",
     })
     assert invalid["pdf_section_layout"] == "grouped"
-    assert invalid["pdf_direction"] == "auto"
+    assert invalid["pdf_direction"] == "ltr"
+    assert invalid["pdf_export_mode"] == "legacy"
 
 
 def test_jeem_plan_roundtrip_and_valid_checkage(naqsha_database):

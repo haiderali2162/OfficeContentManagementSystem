@@ -153,7 +153,11 @@ DEFAULT_JEEM_SETTINGS = {
     # ``auto`` direction follows the heading language (Urdu prints
     # right-to-left).
     "pdf_section_layout": "grouped",
-    "pdf_direction": "auto",
+    # v0.2.84: default direction is LTR; RTL remains available (both modes).
+    "pdf_direction": "ltr",
+    # Stage A plumbing: "legacy" keeps the existing output. "new" is reserved
+    # for the rewritten layout (Stages B/C) and currently falls back to legacy.
+    "pdf_export_mode": "legacy",
 }
 HEADING_LANGUAGES = ("urdu", "english", "both")
 JEEM_WANDA_UNITS = naqsha_service.AREA_DISPLAY_UNITS
@@ -164,7 +168,9 @@ PDF_SECTION_LAYOUTS = {
 }
 DEFAULT_PDF_SECTION_LAYOUT = "grouped"
 PDF_DIRECTIONS = ("auto", "ltr", "rtl")
-DEFAULT_PDF_DIRECTION = "auto"
+DEFAULT_PDF_DIRECTION = "ltr"
+PDF_EXPORT_MODES = ("legacy", "new")
+DEFAULT_PDF_EXPORT_MODE = "legacy"
 
 _MAX_LABEL_LENGTH = 120
 _MAX_URDU_LABEL_LENGTH = 200
@@ -251,6 +257,11 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
     ).strip().lower()
     if pdf_direction not in PDF_DIRECTIONS:
         pdf_direction = defaults["pdf_direction"]
+    pdf_export_mode = str(
+        source.get("pdf_export_mode") or defaults["pdf_export_mode"]
+    ).strip().lower()
+    if pdf_export_mode not in PDF_EXPORT_MODES:
+        pdf_export_mode = defaults["pdf_export_mode"]
     status_layout = naqsha_service.normalize_status_layout(
         source, show_current_land_default=bool(
             defaults["show_current_land"]
@@ -287,6 +298,7 @@ def normalize_jeem_settings(raw: Any = None) -> dict[str, Any]:
         ),
         "pdf_section_layout": pdf_section_layout,
         "pdf_direction": pdf_direction,
+        "pdf_export_mode": pdf_export_mode,
         **status_layout,
     }
 

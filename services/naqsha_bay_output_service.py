@@ -23,7 +23,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
@@ -197,6 +197,18 @@ def _pdf_show_title(document: dict[str, Any]) -> bool:
     """Return whether the saved top heading should print in the PDF."""
     settings = document.get("settings") or {}
     return bool(settings.get("pdf_show_title", True))
+
+
+def _pdf_rtl(document: dict[str, Any]) -> bool:
+    """Resolve saved PDF direction (v0.2.84 default: LTR)."""
+    settings = document.get("settings") or {}
+    direction = _text(settings.get("pdf_direction")).strip().lower()
+    if direction == "rtl":
+        return True
+    if direction == "ltr":
+        return False
+    # Legacy saved values may be missing/unknown; default is LTR from now on.
+    return False
 
 
 def _all_hidden_columns(document: dict[str, Any], group: str) -> list[str]:
@@ -475,13 +487,30 @@ def _pdf_block(
     font_name: str,
     header_style: ParagraphStyle,
     cell_style: ParagraphStyle,
+    rtl: bool = False,
 ) -> LongTable:
     column_count = max(1, len(headers))
     column_width = width / column_count
-    data = [[_pdf_cell(header, header_style) for header in headers]]
-    data.extend([_pdf_cell(value, cell_style) for value in row] for row in rows)
-    if total_row is not None:
-        data.append([_pdf_cell(value, cell_style) for value in total_row])
+    head = list(headers)
+    body_rows = [list(row) for row in rows]
+    total = list(total_row) if total_row is not None else None
+    head_style = header_style
+    body_style = cell_style
+    if rtl:
+        head = list(reversed(head))
+        body_rows = [list(reversed(row)) for row in body_rows]
+        if total is not None:
+            total = list(reversed(total))
+        head_style = ParagraphStyle(
+            f"{header_style.name}Rtl", parent=header_style, alignment=TA_RIGHT,
+        )
+        body_style = ParagraphStyle(
+            f"{cell_style.name}Rtl", parent=cell_style, alignment=TA_RIGHT,
+        )
+    data = [[_pdf_cell(header, head_style) for header in head]]
+    data.extend([_pdf_cell(value, body_style) for value in row] for row in body_rows)
+    if total is not None:
+        data.append([_pdf_cell(value, body_style) for value in total])
     table = LongTable(
         data, colWidths=[column_width] * column_count, repeatRows=1,
     )
@@ -503,7 +532,7 @@ def _pdf_block(
             "ROWBACKGROUNDS", (0, 1), (-1, -2),
             [colors.white, colors.HexColor("#F8FAFC")],
         ))
-    if total_row is not None:
+    if total is not None:
         style.append((
             "BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#E2E8F0"),
         ))
@@ -518,16 +547,32 @@ def _bay_pdf_main_table(
     font_name: str,
     header_style: ParagraphStyle,
     cell_style: ParagraphStyle,
+    rtl: bool = False,
 ) -> LongTable | None:
     """Build the full editable-table equivalent used as section A."""
     headers, rows, total_row = bay_pdf_main_table_data(document)
     if not headers or not rows:
         return None
-    column_count = max(1, len(headers))
+    head = list(headers)
+    body_rows = [list(row) for row in rows]
+    total = list(total_row)
+    head_style = header_style
+    body_style = cell_style
+    if rtl:
+        head = list(reversed(head))
+        body_rows = [list(reversed(row)) for row in body_rows]
+        total = list(reversed(total))
+        head_style = ParagraphStyle(
+            f"{header_style.name}RtlMain", parent=header_style, alignment=TA_RIGHT,
+        )
+        body_style = ParagraphStyle(
+            f"{cell_style.name}RtlMain", parent=cell_style, alignment=TA_RIGHT,
+        )
+    column_count = max(1, len(head))
     column_width = width / column_count
-    data = [[_pdf_cell(header, header_style) for header in headers]]
-    data.extend([_pdf_cell(value, cell_style) for value in row] for row in rows)
-    data.append([_pdf_cell(value, cell_style) for value in total_row])
+    data = [[_pdf_cell(header, head_style) for header in head]]
+    data.extend([_pdf_cell(value, body_style) for value in row] for row in body_rows)
+    data.append([_pdf_cell(value, body_style) for value in total])
     table = LongTable(
         data, colWidths=[column_width] * column_count, repeatRows=1,
     )
@@ -634,6 +679,21 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
         spaceAfter=1 * mm,
     )
 
+    rtl = _pdf_rtl(document)
+    if rtl:
+        body = ParagraphStyle(
+            "BayBodyRtl", parent=body, alignment=TA_RIGHT, wordWrap="RTL",
+        )
+        cell_style = ParagraphStyle(
+            "BayCellRtl", parent=cell_style, alignment=TA_RIGHT, wordWrap="RTL",
+        )
+        header_style = ParagraphStyle(
+            "BayHeaderRtl", parent=header_style, alignment=TA_RIGHT, wordWrap="RTL",
+        )
+        wanda_style = ParagraphStyle(
+            "BaySectionRtl", parent=wanda_style, alignment=TA_RIGHT, wordWrap="RTL",
+        )
+
     story: list[Any] = []
     if _pdf_show_title(document):
         story.append(Paragraph(
@@ -672,7 +732,7 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
             ))
             table = _bay_pdf_main_table(
                 document, width=table_width, font_name=font_name,
-                header_style=header_style, cell_style=cell_style,
+                header_style=header_style, cell_style=cell_style, rtl=rtl,
             )
             if table is not None:
                 story.append(table)
@@ -690,7 +750,7 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
         story.append(_pdf_block(
             headers_block, rows_block, None,
             width=table_width, font_name=font_name,
-            header_style=header_style, cell_style=cell_style,
+            header_style=header_style, cell_style=cell_style, rtl=rtl,
         ))
         story.append(Spacer(1, 1.5 * mm))
 
