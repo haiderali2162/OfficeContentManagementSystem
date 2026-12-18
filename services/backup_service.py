@@ -64,6 +64,23 @@ _BACKUP_NAME_RE = re.compile(
 )
 
 
+def _local_timezone() -> Any:
+    """Return the machine's current local timezone for filename timestamps."""
+    return datetime.now().astimezone().tzinfo or timezone.utc
+
+
+def _naive_local_to_utc(stamp: datetime, tz: Any | None = None) -> datetime:
+    """Convert a local wall-clock stamp to an aware UTC comparison value.
+
+    Backup filenames intentionally use local time so the file name matches the
+    developer's clock. The due check compares them with UTC settings, so they
+    must be converted with the local offset rather than tagged as UTC.
+    """
+    zone = _local_timezone() if tz is None else tz
+    aware = stamp.replace(tzinfo=zone or timezone.utc)
+    return aware.astimezone(timezone.utc)
+
+
 def _live_engine() -> Engine:
     """Return the engine currently selected by the running application."""
     return core_database.engine
@@ -179,17 +196,24 @@ def _apply_retention(location: str, keep_count: int) -> list[str]:
     return removed
 
 
-def _parse_backup_name_time(name: str) -> datetime | None:
-    """Read the UTC creation time embedded in a backup file name."""
+def _parse_backup_name_time(
+    name: str, *, tz: Any | None = None
+) -> datetime | None:
+    """Read the local creation time embedded in a backup file name.
+
+    Older builds wrote local time into the file name. Treating that value as
+    UTC made a one-hour backup appear several hours in the future in UTC+5,
+    so ``run_backup_if_due`` never fired. The optional ``tz`` argument is used
+    by tests; production uses the machine's current local timezone.
+    """
     match = _BACKUP_NAME_RE.match(str(name or ""))
     if not match:
         return None
     try:
-        return datetime.strptime(match.group(1), "%Y%m%d_%H%M%S").replace(
-            tzinfo=timezone.utc
-        )
+        local_stamp = datetime.strptime(match.group(1), "%Y%m%d_%H%M%S")
     except ValueError:
         return None
+    return _naive_local_to_utc(local_stamp, tz)
 
 
 def _last_backup_datetime(location: str | None = None) -> datetime | None:
@@ -248,7 +272,10 @@ def create_backup_now(*, reason: str = "manual") -> dict[str, Any]:
             f"The backup folder does not exist: {location} — create it or "
             "pick it with Browse folder in Settings."
         )
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    created_at = datetime.now(timezone.utc)
+    # The visible file name stays in local wall-clock time; the settings value
+    # and every due check use UTC. Both refer to the same instant.
+    stamp = created_at.astimezone().strftime("%Y%m%d_%H%M%S_%f")
     target = folder / f"land_office_backup_{stamp}.sqlite3"
     try:
         # v0.2.27: read the live engine here instead of the import-time copy.
@@ -257,14 +284,13 @@ def create_backup_now(*, reason: str = "manual") -> dict[str, Any]:
     except DatabaseCopyError as exc:
         raise BackupServiceError(str(exc)) from exc
     removed = _apply_retention(location, settings["keep_count"])
-    set_setting(_LAST_RUN_KEY, datetime.now(timezone.utc).isoformat(
-        timespec="seconds"
-    ))
+    set_setting(_LAST_RUN_KEY, created_at.isoformat(timespec="seconds"))
     return {
         "reason": reason,
         "target": summary.get("target", str(target)),
         "tables": summary.get("tables"),
         "removed_old": removed,
+        "created_at": _format_local_time(created_at),
     }
 
 

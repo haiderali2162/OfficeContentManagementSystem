@@ -1193,11 +1193,14 @@ def build_settings_page(
             backup_status.value = f"Could not save backup settings: {exc}"
             backup_status.color = "#B91C1C"
         else:
+            # Show the schedule and the real last/next times so the developer
+            # can see that automatic backups are active after saving.
+            status = describe_backup_status()
             backup_status.value = (
                 "Automatic backups "
                 + ("enabled" if saved["enabled"] else "disabled")
                 + f" — every {saved['frequency_hours']} hour(s), keeping "
-                f"the newest {saved['keep_count']}."
+                f"the newest {saved['keep_count']}. {status['message']}"
             )
             backup_status.color = "#15803D"
             refresh_backup_list()
@@ -1219,9 +1222,11 @@ def build_settings_page(
                 logging_service.log_error("Manual backup failed", exc)
             else:
                 removed = ", ".join(summary.get("removed_old") or []) or "none"
+                created_at = summary.get("created_at")
+                when = f" at {created_at}" if created_at else ""
                 backup_status.value = (
                     "Backup created: "
-                    f"{Path(str(summary.get('target', ''))).name} "
+                    f"{Path(str(summary.get('target', ''))).name}{when} "
                     f"(old backups removed: {removed})."
                 )
                 backup_status.color = "#15803D"

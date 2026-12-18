@@ -676,6 +676,28 @@ def _pdf_cell(value: Any, style: ParagraphStyle) -> Paragraph:
     return Paragraph(escape(shape_pdf_text(value)), style)
 
 
+def _pdf_layout(document: dict[str, Any]) -> dict[str, Any]:
+    s = (document or {}).get("settings") or {}
+    def _f(key, default, lo, hi):
+        try:
+            v = float(s.get(key, default))
+        except Exception:
+            v = default
+        return max(lo, min(hi, v))
+    extra = s.get("pdf_extra_footer_lines") or []
+    if isinstance(extra, str):
+        extra = [line for line in extra.splitlines()]
+    return {
+        "row_padding": _f("pdf_row_padding", 2.0, 0.5, 10.0),
+        "col_width_scale": _f("pdf_col_width_scale", 100.0, 60.0, 180.0) / 100.0,
+        "title_bold": bool(s.get("pdf_title_bold", True)),
+        "title_underline": bool(s.get("pdf_title_underline", False)),
+        "header_bold": bool(s.get("pdf_header_bold", True)),
+        "body_leading": _f("pdf_body_leading", 1.25, 1.0, 2.0),
+        "extra_footer_lines": [str(x) for x in extra if str(x).strip()][:20],
+    }
+
+
 def _pdf_block(
     headers: list[str],
     rows: list[list[str]],
@@ -687,9 +709,15 @@ def _pdf_block(
     cell_style: ParagraphStyle,
     total_row_style: ParagraphStyle | None = None,
     rtl: bool = False,
+    layout: dict[str, Any] | None = None,
 ) -> LongTable:
+    layout = layout or {}
     column_count = max(1, len(headers))
-    column_width = width / column_count
+    column_width = (width / column_count) * float(layout.get("col_width_scale", 1.0) or 1.0)
+    # keep total width bounded to requested width
+    total = column_width * column_count
+    if total > 0:
+        column_width = column_width * (width / total)
     if rtl:
         header_style = ParagraphStyle(
             f"{header_style.name}Rtl", parent=header_style, alignment=TA_RIGHT,
@@ -705,6 +733,7 @@ def _pdf_block(
         )
     if rtl:
         data = [list(reversed(row)) for row in data]
+    pad = float(layout.get("row_padding", 2.0) or 2.0)
     table = LongTable(
         data, colWidths=[column_width] * column_count, repeatRows=1,
     )
@@ -718,8 +747,8 @@ def _pdf_block(
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
         ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("TOPPADDING", (0, 0), (-1, -1), pad),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), pad),
     ]
     if len(data) > 2:
         style.append((
@@ -742,29 +771,18 @@ def jeem_pdf_page_size(document: dict[str, Any]) -> tuple[float, float]:
 def _jeem_new_layout_blocks(
     document: dict[str, Any],
     *,
-    font_name: str,
-    header_style: ParagraphStyle,
-    cell_style: ParagraphStyle,
     body_style: ParagraphStyle,
     section_style: ParagraphStyle,
-    rtl: bool,
-) -> tuple[list[Any], list[Any]]:
+) -> tuple[list[list[Any]], list[list[Any]]]:
     """Build side-by-side flowable blocks for the new Jeem layout (Stage B).
 
+    Returns chunk lists for left/right columns. Each chunk becomes a row in the
+    outer side-by-side table so content can split across pages (avoids a single
+    giant row that ReportLab cannot split).
     Left: previous/old owners + complete-khewat land.
     Right: all wandas stacked (each with full info + total), then grand totals.
     """
     headings = document.get("headings") or {}
-
-    def make_table(headers, rows, total_row, width):
-        if not headers:
-            return None
-        return _pdf_block(
-            headers, rows, total_row,
-            width=width, font_name=font_name,
-            header_style=header_style, cell_style=cell_style,
-            rtl=rtl,
-        )
 
     def caption(text, style=section_style):
         return Paragraph(escape(shape_pdf_text(_text(text))), style)
@@ -772,9 +790,9 @@ def _jeem_new_layout_blocks(
     def note(text):
         return Paragraph(escape(shape_pdf_text(_text(text))), body_style)
 
-    # Left side: previous owners + complete khewat land
-    left: list[Any] = []
-    left.append(caption(_heading(headings, "previous_status", "Previous status")))
+    # Left side chunks
+    left: list[list[Any]] = []
+    left_header: list[Any] = [caption(_heading(headings, "previous_status", "Previous status"))]
     owner_headers, owner_rows = jeem_previous_tables(document)[0]
     land_headers, land_rows = jeem_previous_tables(document)[1]
     owner_headers, owner_rows, _ = naqsha_pdf_service.filter_columns(
@@ -788,75 +806,111 @@ def _jeem_new_layout_blocks(
         _hidden_columns(document, "previous_land"),
     )
     if owner_rows:
-        left.append(caption(_heading(headings, "previous_owners", "Previous owners"), body_style))
-        left.append(("table", owner_headers, owner_rows, None))
+        left_header.append(caption(_heading(headings, "previous_owners", "Previous owners"), body_style))
+        left_header.append(("table", owner_headers, owner_rows, None))
     else:
-        left.append(note("No previous owners."))
+        left_header.append(note("No previous owners."))
+    left.append(left_header)
 
+    land_chunk: list[Any] = []
     if land_rows:
-        left.append(caption(_heading(headings, "previous_land", "Previous land details"), body_style))
-        left.append(("table", land_headers, land_rows, None))
+        land_chunk.append(caption(_heading(headings, "previous_land", "Previous land details"), body_style))
+        land_chunk.append(("table", land_headers, land_rows, None))
     else:
-        left.append(note("No previous land rows."))
-
-    # khewat/land totals on left side for "complete khewat land" context
+        land_chunk.append(note("No previous land rows."))
     totals = document.get("totals") or {}
-    left.append(Spacer(1, 1.5 * mm))
-    left.append(note(
+    land_chunk.append(Spacer(1, 1.5 * mm))
+    land_chunk.append(note(
         f"{_heading(headings, 'khewat_total', 'Khewat total')}: "
         f"{_area(document, totals.get('khewat_land_total_marla'))}"
     ))
+    left.append(land_chunk)
 
-    # Right side: wanda blocks stacked, then grand totals
-    right: list[Any] = []
-    right.append(caption(_heading(headings, "current_status", "Current status / Wandas")))
+    # Footer/checkage on left side too (per user request: both sides).
+    left_footer: list[Any] = [caption(_heading(headings, "checkage", "Checkage / Totals"))]
+    left_footer.append(note(
+        f"{_heading(headings, 'grand_owner_total', 'All-wanda ownership')}: "
+        f"{_area(document, totals.get('grand_owner_total_marla'))}"
+    ))
+    left_footer.append(note(
+        f"{_heading(headings, 'grand_land_total', 'All-wanda land')}: "
+        f"{_area(document, totals.get('grand_land_total_marla'))}"
+    ))
+    left_footer.append(note(
+        f"{_heading(headings, 'khewat_total', 'Khewat total')}: "
+        f"{_area(document, totals.get('khewat_land_total_marla'))}"
+    ))
+    left_footer.append(note(
+        f"{_heading(headings, 'difference', 'Difference')}: "
+        f"{_area(document, totals.get('difference_marla'))}"
+    ))
+    issues = list(document.get("issues") or [])
+    errors = [i for i in issues if _text(i.get("severity")) == "error"]
+    warnings = [i for i in issues if _text(i.get("severity")) == "warning"]
+    checkage_text = "All checks passed" if document.get("checkage_ok") else f"{len(errors)} blocking error(s), {len(warnings)} warning(s)"
+    left_footer.append(note(f"{_heading(headings, 'checkage', 'Checkage')}: {checkage_text}"))
+    left.append(left_footer)
+
+    # Right side chunks: one per wanda + grand totals
+    right: list[list[Any]] = []
     wandas = document.get("wandas") or []
     if not wandas:
-        right.append(note("No Jeem Wandas are available."))
-    for wanda in wandas:
+        right.append([
+            caption(_heading(headings, "current_status", "Current status / Wandas")),
+            note("No Jeem Wandas are available."),
+        ])
+    for idx, wanda in enumerate(wandas):
+        chunk: list[Any] = []
+        if idx == 0:
+            chunk.append(caption(_heading(headings, "current_status", "Current status / Wandas")))
         wanda_no = _text(wanda.get("wanda_no")).strip()
         name = _text(wanda.get("name")).strip()
         label = f"{_heading(headings, 'wanda_no', 'Wanda')} {wanda_no}"
         if name:
             label += f" - {name}"
-        right.append(caption(label))
+        chunk.append(caption(label))
         o_headers, o_rows, o_total = jeem_pdf_owner_table_data(document, wanda)
         if o_headers:
-            right.append(caption(_heading(headings, "wanda_owners", "Owners"), body_style))
-            right.append(("table", o_headers, o_rows, o_total))
+            chunk.append(caption(_heading(headings, "wanda_owners", "Owners"), body_style))
+            chunk.append(("table", o_headers, o_rows, o_total))
         l_headers, l_rows, l_total = jeem_pdf_land_table_data(document, wanda)
         if l_headers:
-            right.append(caption(_heading(headings, "wanda_land_parts", "Land parts"), body_style))
-            right.append(("table", l_headers, l_rows, l_total))
+            chunk.append(caption(_heading(headings, "wanda_land_parts", "Land parts"), body_style))
+            chunk.append(("table", l_headers, l_rows, l_total))
         difference = _area(document, wanda.get("difference_marla")) or "0"
         status = _status_text(wanda.get("status")) or "-"
-        right.append(note(
+        chunk.append(note(
             f"{_heading(headings, 'difference', 'Difference')}: {difference} | "
             f"{_heading(headings, 'checkage', 'Checkage')}: {status}"
         ))
-        right.append(Spacer(1, 1.5 * mm))
+        right.append(chunk)
 
-    # Grand totals after all wandas (checkage rules unchanged)
-    right.append(caption(_heading(headings, "grand_owner_total", "All-wanda totals")))
+    totals_chunk: list[Any] = [caption(_heading(headings, "grand_owner_total", "All-wanda totals"))]
     summary_headers, summary_rows = jeem_pdf_summary_table_data(document)
     if summary_rows and summary_headers:
-        right.append(("table", summary_headers, summary_rows, None))
-    right.append(note(
+        totals_chunk.append(("table", summary_headers, summary_rows, None))
+    totals_chunk.append(note(
         f"{_heading(headings, 'grand_owner_total', 'All-wanda ownership')}: "
         f"{_area(document, totals.get('grand_owner_total_marla'))}"
     ))
-    right.append(note(
+    totals_chunk.append(note(
         f"{_heading(headings, 'grand_land_total', 'All-wanda land')}: "
         f"{_area(document, totals.get('grand_land_total_marla'))}"
     ))
-    right.append(note(
+    totals_chunk.append(note(
         f"{_heading(headings, 'khewat_total', 'Khewat total')}: "
         f"{_area(document, totals.get('khewat_land_total_marla'))}"
     ))
-    right.append(note(
+    totals_chunk.append(note(
         f"{_heading(headings, 'difference', 'Difference')}: "
         f"{_area(document, totals.get('difference_marla'))}"
     ))
+    issues = list(document.get("issues") or [])
+    errors = [i for i in issues if _text(i.get("severity")) == "error"]
+    warnings = [i for i in issues if _text(i.get("severity")) == "warning"]
+    checkage_text = "All checks passed" if document.get("checkage_ok") else f"{len(errors)} blocking error(s), {len(warnings)} warning(s)"
+    totals_chunk.append(note(f"{_heading(headings, 'checkage', 'Checkage')}: {checkage_text}"))
+    right.append(totals_chunk)
     return left, right
 
 
@@ -868,6 +922,7 @@ def _render_jeem_new_column(
     header_style: ParagraphStyle,
     cell_style: ParagraphStyle,
     rtl: bool,
+    layout: dict[str, Any] | None = None,
 ) -> list[Any]:
     """Convert block descriptors into flowables for one side column."""
     flow: list[Any] = []
@@ -879,6 +934,7 @@ def _render_jeem_new_column(
                 width=width, font_name=font_name,
                 header_style=header_style, cell_style=cell_style,
                 rtl=rtl,
+                layout=layout,
             ))
             flow.append(Spacer(1, 1.2 * mm))
         else:
@@ -889,6 +945,7 @@ def _render_jeem_new_column(
 def build_jeem_pdf(document: dict[str, Any]) -> bytes:
     """Render one frozen Jeem document as a print-ready PDF."""
     require_feature("exports", "naqsha")
+    pdf_layout = _pdf_layout(document)
     output = BytesIO()
     page_size = jeem_pdf_page_size(document)
     pdf = SimpleDocTemplate(
@@ -926,6 +983,7 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
         alignment=TA_CENTER,
         textColor=colors.HexColor("#1F4E78"),
         spaceAfter=3 * mm,
+        underline=1 if pdf_layout.get("title_underline") else 0,
     )
     body = ParagraphStyle(
         "JeemBody",
@@ -1017,47 +1075,52 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
             width=table_width, font_name=font_name,
             header_style=header_style, cell_style=cell_style,
             rtl=rtl,
+            layout=pdf_layout,
         ))
         story.append(Spacer(1, 1.5 * mm))
 
     if export_mode == "new":
         # Stage B: side-by-side layout (left=old owners+complete khewat land,
         # right=wanda blocks stacked then grand totals). Legacy mode unchanged.
-        left_blocks, right_blocks = _jeem_new_layout_blocks(
+        # Built as multiple outer rows so ReportLab can split across pages.
+        left_chunks, right_chunks = _jeem_new_layout_blocks(
             document,
-            font_name=font_name,
-            header_style=header_style,
-            cell_style=cell_style,
             body_style=body,
             section_style=wanda_style,
-            rtl=rtl,
         )
         col_gap = 4 * mm
         col_width = (table_width - col_gap) / 2
-        left_flow = _render_jeem_new_column(
-            left_blocks, width=col_width, font_name=font_name,
-            header_style=header_style, cell_style=cell_style, rtl=rtl,
-        )
-        right_flow = _render_jeem_new_column(
-            right_blocks, width=col_width, font_name=font_name,
-            header_style=header_style, cell_style=cell_style, rtl=rtl,
-        )
-        if rtl:
-            cols = [right_flow, left_flow]
-        else:
-            cols = [left_flow, right_flow]
-        side_table = LongTable(
-            [[cols[0], cols[1]]],
-            colWidths=[col_width, col_width],
-            hAlign="LEFT",
-        )
+
+        def _render_chunks(chunks):
+            rendered = []
+            for chunk in chunks:
+                flow = _render_jeem_new_column(
+                    chunk, width=col_width, font_name=font_name,
+                    header_style=header_style, cell_style=cell_style, rtl=rtl,
+                    layout=pdf_layout,
+                )
+                rendered.append(flow or [Paragraph("", body)])
+            return rendered
+
+        left_rows = _render_chunks(left_chunks)
+        right_rows = _render_chunks(right_chunks)
+        row_count = max(len(left_rows), len(right_rows), 1)
+        while len(left_rows) < row_count:
+            left_rows.append([Paragraph("", body)])
+        while len(right_rows) < row_count:
+            right_rows.append([Paragraph("", body)])
+
+        data_rows = []
+        for i in range(row_count):
+            lflow, rflow = left_rows[i], right_rows[i]
+            data_rows.append([rflow, lflow] if rtl else [lflow, rflow])
+        side_table = LongTable(data_rows, colWidths=[col_width, col_width], hAlign="LEFT")
         side_table.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("LEFTPADDING", (0, 0), (-1, -1), 0),
             ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 0),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ("COLGAP", (0, 0), (-1, -1), col_gap),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
         ]))
         story.append(side_table)
     elif layout == "grouped":
@@ -1200,6 +1263,9 @@ def build_jeem_pdf(document: dict[str, Any]) -> bytes:
 
     issues = list(document.get("issues") or [])
     story.append(Spacer(1, 2 * mm))
+    for line in (pdf_layout.get("extra_footer_lines") or []):
+        story.append(Paragraph(escape(shape_pdf_text(line)), body))
+
     story.append(Paragraph("Checkage issues", wanda_style))
     if not issues:
         story.append(Paragraph(
@@ -1312,25 +1378,14 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
     headings = document.get("headings") or {}
     wandas = list(document.get("wandas") or [])
     issues = list(document.get("issues") or [])
-    columns = 5
+    settings = document.get("settings") or {}
+    export_mode = _text(settings.get("pdf_export_mode")).strip().lower() or "legacy"
+    columns = 13 if export_mode == "new" else 5
 
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Jeem"
     sheet.sheet_view.showGridLines = False
-    sheet["A1"] = _text(document.get("title")) or "Naqsha Jeem"
-    sheet["A1"].font = _TITLE_FONT
-    sheet.merge_cells(
-        start_row=1, start_column=1, end_row=1, end_column=columns,
-    )
-    sheet["A2"] = (
-        "Application-generated Jeem working form built from the saved Naqsha "
-        "khewat and the manually entered Wanda plan."
-    )
-    sheet["A2"].font = Font(italic=True, color="64748B")
-    sheet.merge_cells(
-        start_row=2, start_column=1, end_row=2, end_column=columns,
-    )
 
     errors = [
         issue for issue in issues
@@ -1345,122 +1400,251 @@ def build_jeem_excel(document: dict[str, Any]) -> bytes:
         f"{len(errors)} blocking error(s), {len(warnings)} warning(s)"
     )
 
-    next_row = _write_meta(sheet, [
-        ("Generated", generated),
-        ("Location", _location_text(document)),
-        ("Note", _text(document.get("note"))),
-        ("Summary", _summary_text(document)),
-        ("Checkage", checkage_text),
-        ("Source", _text(
-            (document.get("location") or {}).get("source_note")
-        )),
-        ("Disclaimer", JEEM_EXPORT_DISCLAIMER),
-    ], columns=columns, start_row=4)
-
-    settings = document.get("settings") or {}
-    export_mode = _text(settings.get("pdf_export_mode")).strip().lower() or "legacy"
+    if export_mode != "new":
+        sheet["A1"] = _text(document.get("title")) or "Naqsha Jeem"
+        sheet["A1"].font = _TITLE_FONT
+        sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=columns)
+        sheet["A2"] = (
+            "Application-generated Jeem working form built from the saved Naqsha "
+            "khewat and the manually entered Wanda plan."
+        )
+        sheet["A2"].font = Font(italic=True, color="64748B")
+        sheet.merge_cells(start_row=2, start_column=1, end_row=2, end_column=columns)
+        next_row = _write_meta(sheet, [
+            ("Generated", generated),
+            ("Location", _location_text(document)),
+            ("Note", _text(document.get("note"))),
+            ("Summary", _summary_text(document)),
+            ("Checkage", checkage_text),
+            ("Source", _text((document.get("location") or {}).get("source_note"))),
+            ("Disclaimer", JEEM_EXPORT_DISCLAIMER),
+        ], columns=columns, start_row=4)
+    else:
+        next_row = 4
 
     if export_mode == "new":
-        # Stage B: side-by-side main sheet (left previous, right wandas).
+        # Template-based side-by-side layout (matches jeem_new_rtl.xlsx structure).
+        # RTL: left block (A-G)=before division, right block (H-M)=after division (as template).
+        # LTR: flip sides.
         rtl_mode = _pdf_rtl(document)
-        left_col = 7 if rtl_mode else 1
-        right_col = 1 if rtl_mode else 7
-        gap_col = 6
-        sheet.column_dimensions[get_column_letter(gap_col)].width = 2
-        def _write_block_at(ws, row, col_start, headers, rows, total_row=None):
-            for i, h in enumerate(headers):
-                cell = ws.cell(row=row, column=col_start+i, value=h)
+        before_start = 1 if rtl_mode else 8  # A or H
+        after_start = 8 if rtl_mode else 1
+        # column offsets within 7-col block
+        # before: [khewat, name, share, malkiat, murabba, killa, raqba]
+        # after:  [name, raqba, share, murabba, killa, raqba_tadadi]
+        def _c(block_start, offset):
+            return block_start + offset
+
+        # widen columns
+        widths = {1:10,2:24,3:14,4:12,5:8,6:8,7:10,8:24,9:12,10:14,11:8,12:8,13:10}
+        for col, w in widths.items():
+            sheet.column_dimensions[get_column_letter(col)].width = w
+
+        # Title / meta
+        sheet["A1"] = _text(document.get("title")) or "Naqsha Jeem"
+        sheet["A1"].font = _TITLE_FONT
+        sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=13)
+        sheet["A2"] = "Application-generated Jeem working form built from the saved Naqsha khewat and the manually entered Wanda plan."
+        sheet["A2"].font = Font(italic=True, color="64748B")
+        sheet.merge_cells(start_row=2, start_column=1, end_row=2, end_column=13)
+
+        # Top meta rows (compact)
+        meta_row = 3
+        meta_items = [
+            ("Location", _location_text(document)),
+            ("Generated", generated),
+            ("Checkage", checkage_text),
+            ("Source", _text((document.get("location") or {}).get("source_note"))),
+        ]
+        for i, (label, value) in enumerate(meta_items):
+            cell = sheet.cell(row=meta_row+i, column=1, value=f"{label}: {value}")
+            cell.font = Font(size=9, color="475569")
+            sheet.merge_cells(start_row=meta_row+i, start_column=1, end_row=meta_row+i, end_column=13)
+        # section headers row
+        hdr = meta_row + len(meta_items) + 1
+        # block titles
+        btitle = sheet.cell(row=hdr, column=_c(before_start,0), value=_heading(headings, "previous_status", "کیفیت کھیوٹ ہذا قبل از تقسیم"))
+        btitle.font = _SECTION_FONT; btitle.alignment = _CENTER
+        sheet.merge_cells(start_row=hdr, start_column=_c(before_start,0), end_row=hdr, end_column=_c(before_start,6))
+        atitle = sheet.cell(row=hdr, column=_c(after_start,0), value=_heading(headings, "current_status", "کیفیت کھیوٹ بعد از تقسیم"))
+        atitle.font = _SECTION_FONT; atitle.alignment = _CENTER
+        sheet.merge_cells(start_row=hdr, start_column=_c(after_start,0), end_row=hdr, end_column=_c(after_start,5))
+        # column headers (2 rows like template)
+        h1 = hdr + 1
+        h2 = hdr + 2
+        before_headers = [
+            (_heading(headings, "khewat_no", "کھیوٹ"), _heading(headings, "khatoni_no", "کھتونی")),
+            (_heading(headings, "previous_owners", "نام مالکان (قبل از تقسیم)"), None),
+            (_heading(headings, "share", "???"), None),
+            (_heading(headings, "ownership_area", "ملکیت"), None),
+            (_heading(headings, "square_no", "مربع نمبر"), None),
+            (_heading(headings, "killa_no", "نمبر خسرہ"), None),
+            (_heading(headings, "land_area", "رقبہ تعدادی"), None),
+        ]
+        after_headers = [
+            (_heading(headings, "owner_name", "نام مالک (بعد از تقسیم)"), None),
+            (_heading(headings, "ownership_area", "رقبہ"), None),
+            (_heading(headings, "share", "???"), None),
+            (_heading(headings, "square_no", "مربع نمبر"), None),
+            (_heading(headings, "killa_no", "نمبر خسرہ"), None),
+            (_heading(headings, "land_area", "رقبہ تعدادی"), None),
+        ]
+        def _write_hdrs(block_start, headers):
+            for i,(top, bottom) in enumerate(headers):
+                col = block_start + i
+                cell = sheet.cell(row=h1, column=col, value=top)
                 cell.font = _HEADER_FONT; cell.fill = _HEADER_FILL; cell.alignment = _CENTER
-            r = row
-            for off, row_vals in enumerate(rows, start=1):
-                for i, v in enumerate(row_vals):
-                    cell = ws.cell(row=row+off, column=col_start+i, value=v)
-                    cell.alignment = _WRAP
-                r = row + off
-            if total_row is not None:
-                r += 1
-                for i, v in enumerate(total_row):
-                    cell = ws.cell(row=r, column=col_start+i, value=v)
-                    cell.font = _LABEL_FONT; cell.fill = _TOTAL_FILL; cell.alignment = _WRAP
-            return r + 2
-        def _write_section_at(ws, row, col_start, span, text):
-            cell = ws.cell(row=row, column=col_start, value=text)
-            cell.font = _SECTION_FONT
-            if span > 1:
-                ws.merge_cells(start_row=row, start_column=col_start, end_row=row, end_column=col_start+span-1)
-            return row + 1
+                cell2 = sheet.cell(row=h2, column=col, value=bottom or "")
+                cell2.font = _HEADER_FONT; cell2.fill = _HEADER_FILL; cell2.alignment = _CENTER
+                if not bottom:
+                    sheet.merge_cells(start_row=h1, start_column=col, end_row=h2, end_column=col)
+        _write_hdrs(before_start, before_headers)
+        _write_hdrs(after_start, after_headers)
+        # ensure bottom header cells in merged khewat/khatauni have fill/font
+        for r in (h1,h2):
+            c = sheet.cell(row=r, column=_c(before_start,0))
+            c.font = _HEADER_FONT; c.fill = _HEADER_FILL; c.alignment = _CENTER
 
-        # Left side: previous owners + complete khewat land
-        lrow = next_row
-        lrow = _write_section_at(sheet, lrow, left_col, 4, _heading(headings, "previous_status", "Previous status"))
-        prev_tables = jeem_previous_tables(document)
-        owner_h, owner_r = prev_tables[0]
-        land_h, land_r = prev_tables[1]
-        owner_h, owner_r, _ = naqsha_pdf_service.filter_columns(owner_h, owner_r, None, JEEM_PREVIOUS_OWNER_COLUMN_KEYS, _all_hidden_columns(document, "previous_owner"))
-        land_h, land_r, _ = naqsha_pdf_service.filter_columns(land_h, land_r, None, JEEM_PREVIOUS_LAND_COLUMN_KEYS, _all_hidden_columns(document, "previous_land"))
-        if owner_r:
-            lrow = _write_section_at(sheet, lrow, left_col, 4, _heading(headings, "previous_owners", "Previous owners"))
-            lrow = _write_block_at(sheet, lrow, left_col, owner_h, owner_r, None)
-        else:
-            sheet.cell(row=lrow, column=left_col, value="No previous owners.").alignment = _WRAP
-            lrow += 2
-        if land_r:
-            lrow = _write_section_at(sheet, lrow, left_col, 4, _heading(headings, "previous_land", "Previous land details"))
-            lrow = _write_block_at(sheet, lrow, left_col, land_h, land_r, None)
-        else:
-            sheet.cell(row=lrow, column=left_col, value="No previous land rows.").alignment = _WRAP
-            lrow += 2
+        data_start = h2 + 1
+
+        # ---- Left/before block data ----
+        prev = document.get("previous_status") or {}
+        prev_owners = list(prev.get("owners") or [])
+        prev_lands = list(prev.get("land") or [])
+        location = document.get("location") or {}
+        khewat_no = _text(location.get("khewat_no")).strip()
+        khatoni_no = _text(location.get("khatoni_no")).strip()
+
+        # Build rows: interleave owners and land like template (owner row can carry first land)
+        before_rows = []
+        max_len = max(len(prev_owners), len(prev_lands), 1)
+        for i in range(max_len):
+            row = [""] * 7
+            if i < len(prev_owners):
+                o = prev_owners[i]
+                row[0] = khewat_no if i == 0 else ""
+                row[1] = _text(o.get("owner_name"))
+                row[2] = _text(o.get("share_text"))
+                row[3] = _area(document, o.get("area_marla"))
+            elif i == len(prev_owners) and khatoni_no and len(prev_owners) > 0:
+                # no-op; khatoni shown in header
+                pass
+            if i < len(prev_lands):
+                l = prev_lands[i]
+                row[4] = _text(l.get("square_no"))
+                row[5] = _text(l.get("killa_no"))
+                row[6] = _area(document, l.get("area_marla"))
+            # if owner exists but no land on this slot, still include owner row
+            if any(str(v).strip() for v in row):
+                before_rows.append(row)
+        # if owners more than lands already handled; if lands more than owners also handled
+        # ensure at least something
+        if not before_rows:
+            before_rows = [["", "No previous owners/land.", "", "", "", "", ""]]
+
+        # write before rows
+        brow = data_start
+        for row in before_rows:
+            for i, v in enumerate(row):
+                cell = sheet.cell(row=brow, column=_c(before_start,i), value=v)
+                cell.alignment = _WRAP
+            brow += 1
+        # total row for before block (khewat total / pieces)
         totals = document.get("totals") or {}
-        sheet.cell(row=lrow, column=left_col, value=_heading(headings, "khewat_total", "Khewat total")).font = _LABEL_FONT
-        sheet.cell(row=lrow, column=left_col+1, value=_area(document, totals.get("khewat_land_total_marla"))).alignment = _WRAP
-        lrow += 2
+        total_land_count = len(prev_lands)
+        khewat_total = _area(document, totals.get("khewat_land_total_marla"))
+        bt = brow
+        # place "میزان کل" under malkiat/name area like template
+        sheet.cell(row=bt, column=_c(before_start,3), value="میزان کل").font = _LABEL_FONT
+        sheet.cell(row=bt, column=_c(before_start,4), value="قطعات").font = _LABEL_FONT
+        sheet.cell(row=bt, column=_c(before_start,5), value=total_land_count).font = _LABEL_FONT
+        sheet.cell(row=bt, column=_c(before_start,6), value=khewat_total).font = _LABEL_FONT
+        for i in range(7):
+            sheet.cell(row=bt, column=_c(before_start,i)).fill = _TOTAL_FILL
+        brow = bt + 2
 
-        # Right side: wandas stacked + grand totals
-        rrow = next_row
-        rrow = _write_section_at(sheet, rrow, right_col, 5, _heading(headings, "current_status", "Current status / Wandas"))
+        # ---- Right/after block data (wandas stacked) ----
+        arow = data_start
         if not wandas:
-            sheet.cell(row=rrow, column=right_col, value="No Jeem Wandas are available.").alignment = _WRAP
-            rrow += 2
+            sheet.cell(row=arow, column=_c(after_start,0), value="No Jeem Wandas are available.").alignment = _WRAP
+            arow += 2
         for wanda in wandas:
             wanda_no = _text(wanda.get("wanda_no")).strip()
-            name = _text(wanda.get("name")).strip()
-            label = f"{_heading(headings, 'wanda_no', 'Wanda')} {wanda_no}"
-            if name:
-                label += f" - {name}"
-            rrow = _write_section_at(sheet, rrow, right_col, 5, label)
-            owner_headers, owner_rows, owner_total = jeem_owner_table(document, wanda)
-            owner_headers, owner_rows, owner_total = naqsha_pdf_service.filter_columns(owner_headers, owner_rows, owner_total, JEEM_OWNER_TABLE_COLUMN_KEYS, _all_hidden_columns(document, "current_owner"))
-            if owner_headers:
-                rrow = _write_section_at(sheet, rrow, right_col, 5, _heading(headings, "wanda_owners", "Owners"))
-                rrow = _write_block_at(sheet, rrow, right_col, owner_headers, owner_rows, owner_total)
-            land_headers, land_rows, land_total = jeem_land_table(document, wanda)
-            land_headers, land_rows, land_total = naqsha_pdf_service.filter_columns(land_headers, land_rows, land_total, JEEM_LAND_TABLE_COLUMN_KEYS, _all_hidden_columns(document, "current_land"))
-            if land_headers:
-                rrow = _write_section_at(sheet, rrow, right_col, 5, _heading(headings, "wanda_land_parts", "Land parts"))
-                rrow = _write_block_at(sheet, rrow, right_col, land_headers, land_rows, land_total)
-            difference = _text(wanda.get("difference_marla")) or "0"
-            status = _status_text(wanda.get("status")) or "-"
-            cell = sheet.cell(row=rrow, column=right_col, value=f"{_heading(headings, 'difference', 'Difference')}: {difference} | {_heading(headings, 'checkage', 'Checkage')}: {status}")
-            cell.alignment = _WRAP
-            sheet.merge_cells(start_row=rrow, start_column=right_col, end_row=rrow, end_column=right_col+4)
-            rrow += 2
+            wname = _text(wanda.get("name")).strip()
+            label = f"ونڈہ نمبر {wanda_no}" if wanda_no else _heading(headings, "wanda_no", "Wanda")
+            if wname:
+                label += f" - {wname}"
+            # wanda heading merged across after block
+            cell = sheet.cell(row=arow, column=_c(after_start,0), value=label)
+            cell.font = _SECTION_FONT; cell.alignment = _CENTER
+            sheet.merge_cells(start_row=arow, start_column=_c(after_start,0), end_row=arow, end_column=_c(after_start,5))
+            arow += 1
 
-        rrow = _write_section_at(sheet, rrow, right_col, 5, _heading(headings, "grand_owner_total", "All-wanda totals"))
-        summary_headers, summary_rows = jeem_wanda_summary_table(document)
-        summary_headers, summary_rows, _ = naqsha_pdf_service.filter_columns(summary_headers, summary_rows, None, JEEM_WANDA_SUMMARY_COLUMN_KEYS, _all_hidden_columns(document, "wanda_summary"))
-        if summary_rows:
-            rrow = _write_block_at(sheet, rrow, right_col, summary_headers, summary_rows, None)
+            owners = list(wanda.get("owners") or [])
+            parts = list(wanda.get("land_parts") or [])
+            max_len2 = max(len(owners), len(parts), 1)
+            for i in range(max_len2):
+                rowvals = [""] * 6
+                if i < len(owners):
+                    o = owners[i]
+                    rowvals[0] = _text(o.get("owner_name"))
+                    rowvals[1] = _area(document, o.get("ownership_marla"))
+                    rowvals[2] = _text(o.get("share_text"))
+                if i < len(parts):
+                    p = parts[i]
+                    rowvals[3] = _text(p.get("square_no"))
+                    rowvals[4] = _text(p.get("killa_no"))
+                    rowvals[5] = _area(document, p.get("area_marla"))
+                if any(str(v).strip() for v in rowvals):
+                    for j, v in enumerate(rowvals):
+                        cell = sheet.cell(row=arow, column=_c(after_start,j), value=v)
+                        cell.alignment = _WRAP
+                    arow += 1
+
+            # per-wanda total row (template: میزان کل, ownership total, 1/1, قطعات, count, land total)
+            w_owner_total = _area(document, wanda.get("owner_total_marla"))
+            w_land_total = _area(document, wanda.get("land_total_marla"))
+            pieces = len(parts)
+            total_vals = ["میزان کل", w_owner_total, "1/1", "قطعات", pieces, w_land_total]
+            for j, v in enumerate(total_vals):
+                cell = sheet.cell(row=arow, column=_c(after_start,j), value=v)
+                cell.font = _LABEL_FONT; cell.fill = _TOTAL_FILL; cell.alignment = _WRAP
+            arow += 1
+            # small gap between wandas
+            arow += 1
+
+        # Footer/checkage on both sides (per user request: apply at both sides).
         totals = document.get("totals") or {}
-        for label, value in [
-            (_heading(headings, "grand_owner_total", "All-wanda ownership"), _area(document, totals.get("grand_owner_total_marla"))),
-            (_heading(headings, "grand_land_total", "All-wanda land"), _area(document, totals.get("grand_land_total_marla"))),
-            (_heading(headings, "khewat_total", "Khewat total"), _area(document, totals.get("khewat_land_total_marla"))),
-            (_heading(headings, "difference", "Difference"), _area(document, totals.get("difference_marla"))),
-        ]:
-            sheet.cell(row=rrow, column=right_col, value=label).font = _LABEL_FONT
-            sheet.cell(row=rrow, column=right_col+1, value=value).alignment = _WRAP
-            rrow += 1
-        next_row = max(lrow, rrow) + 1
+        def _footer_rows(block_start, row):
+            rows = [
+                (_heading(headings, "grand_owner_total", "All-wanda ownership"), _area(document, totals.get("grand_owner_total_marla"))),
+                (_heading(headings, "grand_land_total", "All-wanda land"), _area(document, totals.get("grand_land_total_marla"))),
+                (_heading(headings, "khewat_total", "Khewat total"), _area(document, totals.get("khewat_land_total_marla"))),
+                (_heading(headings, "difference", "Difference"), _area(document, totals.get("difference_marla"))),
+                (_heading(headings, "checkage", "Checkage"), checkage_text),
+            ]
+            for label, value in rows:
+                c1 = sheet.cell(row=row, column=block_start, value=label)
+                c1.font = _LABEL_FONT
+                c2 = sheet.cell(row=row, column=block_start+1, value=value)
+                c2.alignment = _WRAP
+                # merge value across remaining columns in block
+                span_end = block_start + (6 if block_start == before_start else 5)
+                if span_end > block_start+1:
+                    try:
+                        sheet.merge_cells(start_row=row, start_column=block_start+1, end_row=row, end_column=span_end)
+                    except Exception:
+                        pass
+                row += 1
+            return row
+        # left footer
+        brow += 1
+        brow = _footer_rows(before_start, brow)
+        # right footer
+        arow += 1
+        arow = _footer_rows(after_start, arow)
+
+        next_row = max(brow, arow) + 1
     else:
         if not wandas:
             next_row = _write_section(

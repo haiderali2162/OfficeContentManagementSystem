@@ -1,23 +1,23 @@
-{
-  "$comment": "Portable EXE build profile. pages = normal | locked | hidden, or an object {\"mode\": ..., \"features\": {...}, \"limits\": {...}}. features = true | false. limits = 0 for unlimited. cooldowns are seconds between actions (0 = off). Edit this file, then run build_with_profile.bat.",
+﻿{
+  "$comment": "Default SOURCE-RUN profile (full/unrestricted). Build *.bat files pass their own profile from build_profiles/ and bundle it for EXE builds.",
   "profile_format": 1,
-  "profile_name": "default",
+  "profile_name": "full",
   "application": {
     "show_locked_pages_in_navigation": true
   },
   "pages": {
     "dashboard": "normal",
-    "clients": "locked",
+    "clients": "normal",
     "area_calculator": "normal",
     "valuation": "normal",
-    "naqsha": "hidden",
-    "inheritance": "hidden",
-    "drawings": "hidden",
-    "extensions": "hidden",
+    "naqsha": "normal",
+    "inheritance": "normal",
+    "drawings": "normal",
+    "extensions": "normal",
     "settings": "normal"
   },
   "features": {
-    "security_lock": true,
+    "security_lock": false,
     "database_switch": true,
     "backup": true,
     "imports": true,
@@ -26,10 +26,10 @@
   },
   "limits": {
     "clients": 0,
-    "area_calculations": 100,
-    "valuation_estimates": 50,
+    "area_calculations": 0,
+    "valuation_estimates": 0,
     "naqsha_records": 0,
-    "import_rows": 50000
+    "import_rows": 0
   },
   "cooldowns": {
     "area_calculation_seconds": 0,

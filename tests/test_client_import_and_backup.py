@@ -1,7 +1,7 @@
 """Client import / swap and automatic backup service tests (temp DBs)."""
 
 import sqlite3
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -823,6 +823,42 @@ def test_startup_due_check_uses_newest_real_backup_file(
     assert status["due"] is False
     assert status["last_backup"] != ""
     assert status["hours_since"] is not None
+
+
+def test_one_hour_auto_backup_becomes_due_with_local_time_filenames(
+    import_database, tmp_path, monkeypatch
+):
+    """Regression: local names must not be compared to UTC as if they were UTC.
+
+    In UTC+5 a one-hour-old local filename used to look five hours in the
+    future, so the scheduler never took the next automatic backup.
+    """
+    folder = tmp_path / "auto_plus_five"
+    folder.mkdir()
+    backup_service.save_backup_settings(
+        enabled=True, frequency_hours=1, location=str(folder), keep_count=5,
+    )
+    backup_service.set_setting(backup_service._LAST_RUN_KEY, "")
+
+    local_tz = timezone(timedelta(hours=5))
+    monkeypatch.setattr(backup_service, "_local_timezone", lambda: local_tz)
+    old_local = (datetime.now(local_tz) - timedelta(hours=2)).replace(
+        microsecond=0
+    )
+    name = f"land_office_backup_{old_local.strftime('%Y%m%d_%H%M%S')}.sqlite3"
+    (folder / name).write_bytes(b"older local-time backup")
+
+    parsed = backup_service._parse_backup_name_time(name)
+    assert parsed == old_local.astimezone(timezone.utc)
+
+    status = backup_service.backup_status()
+    assert status["due"] is True
+    assert status["hours_since"] is not None and status["hours_since"] >= 1.5
+
+    summary = backup_service.run_backup_if_due()
+    assert summary and summary["reason"] == "auto"
+    assert "created_at" in summary
+    assert backup_service.run_backup_if_due() is None  # not due again at once
 
 
 def test_open_backup_folder_uses_the_saved_location(

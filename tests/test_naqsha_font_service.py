@@ -103,6 +103,19 @@ def test_latin_only_font_is_loadable_but_not_urdu(tmp_path, monkeypatch):
     assert "Urdu" in status["message"]
 
 
+def test_font_family_name_resolves_browsers_and_excel_names(tmp_path, monkeypatch):
+    source = _real_truetype_font()
+    if not source.is_file():
+        pytest.skip("Reportlab's bundled Vera.ttf was not found")
+    target = tmp_path / "Vera.ttf"
+    target.write_bytes(source.read_bytes())
+    monkeypatch.setattr(fonts, "_font_directories", lambda: [tmp_path])
+    fonts.reset_font_cache()
+
+    assert fonts.font_family_name("Vera.ttf") == "Bitstream Vera Sans"
+    assert fonts.find_font_path("Bitstream Vera Sans") == target
+
+
 def test_register_pdf_font_is_cached(tmp_path):
     source = _real_truetype_font()
     if not source.is_file():

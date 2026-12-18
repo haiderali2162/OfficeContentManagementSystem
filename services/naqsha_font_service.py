@@ -25,6 +25,7 @@ from functools import lru_cache
 import hashlib
 import os
 from pathlib import Path
+from struct import unpack_from
 import threading
 from typing import Any
 
@@ -212,6 +213,111 @@ def _font_label(path: Path) -> str:
     return f"{label} ({suffix})" if label else path.name
 
 
+def _fallback_font_family(key: Any) -> str:
+    """Readable family guess when a font file has no usable name table."""
+    text = Path(str(key or "")).stem.replace("_", " ").replace("-", " ")
+    return " ".join(text.split())
+
+
+def _decode_font_name(raw: bytes, platform_id: int, encoding_id: int) -> str:
+    """Decode one sfnt ``name`` record without adding a font dependency."""
+    try:
+        if platform_id == 3 or encoding_id in (10, 11, 12):
+            return raw.decode("utf-16-be")
+        if platform_id == 1:
+            return raw.decode("mac_roman")
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1", "replace")
+
+
+def _name_table_range(data: bytes) -> tuple[int, int] | None:
+    """Locate the sfnt ``name`` table, including the first font in a TTC."""
+    if len(data) < 12:
+        return None
+    directory_offset = 0
+    if data[:4] == b"ttcf":
+        if len(data) < 12:
+            return None
+        directory_offset = unpack_from(">I", data, 8)[0]
+    if data[directory_offset:directory_offset + 4] not in (
+        b"\x00\x01\x00\x00", b"true", b"OTTO", b"ttcf"
+    ):
+        return None
+    count = unpack_from(">H", data, directory_offset + 4)[0]
+    records = directory_offset + 12
+    for index in range(count):
+        start = records + index * 16
+        if start + 16 > len(data):
+            break
+        tag, _checksum, offset, length = unpack_from(">4sIII", data, start)
+        if tag == b"name" and offset + length <= len(data):
+            return offset, length
+    return None
+
+
+@lru_cache(maxsize=512)
+def _font_family_from_file(path_text: str, modified_ns: int) -> str:
+    """Read the typographic/family name from a TTF/OTF sfnt name table."""
+    try:
+        data = Path(path_text).read_bytes()
+    except OSError:
+        return ""
+    table = _name_table_range(data)
+    if table is None:
+        return ""
+    name_offset, name_length = table
+    if name_offset + 6 > len(data):
+        return ""
+    _format, count, string_offset = unpack_from(">HHH", data, name_offset)
+    records_start = name_offset + 6
+    best: tuple[tuple[int, int, int, int], str] | None = None
+    for index in range(count):
+        start = records_start + index * 12
+        if start + 12 > len(data) or start + 12 > name_offset + name_length:
+            break
+        platform, encoding, language, name_id, length, text_offset = unpack_from(
+            ">HHHHHH", data, start
+        )
+        if name_id not in (16, 1, 4):
+            continue
+        value_start = name_offset + string_offset + text_offset
+        if value_start + length > len(data):
+            continue
+        text = _decode_font_name(
+            data[value_start:value_start + length], platform, encoding
+        )
+        text = " ".join(text.replace("\x00", "").split())
+        if not text or text.lower().startswith("copyright"):
+            continue
+        rank = (
+            {16: 0, 1: 1, 4: 2}[name_id],
+            0 if platform == 3 else 1 if platform == 1 else 2,
+            0 if language == 0x409 else 1,
+            0 if encoding in (1, 10) else 1,
+        )
+        if best is None or rank < best[0]:
+            best = (rank, text)
+    return best[1] if best else ""
+
+
+def font_family_name(key: Any) -> str:
+    """Return the family name browsers and Excel need for a saved font key."""
+    clean = normalize_pdf_font_key(key)
+    if not clean:
+        return ""
+    path = _find_font_path(clean)
+    if path is None:
+        return _fallback_font_family(clean)
+    try:
+        modified_ns = path.stat().st_mtime_ns
+    except OSError:
+        modified_ns = 0
+    return _font_family_from_file(str(path), modified_ns) or _fallback_font_family(
+        clean
+    )
+
+
 def _scan_fonts() -> list[dict[str, str]]:
     entries: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -267,6 +373,27 @@ def _find_font_path(key: Any) -> Path | None:
         return None
     for entry in list_system_fonts():
         if entry["key"].casefold() == target:
+            return Path(entry["path"])
+    return None
+
+
+def find_font_path(key_or_family: Any) -> Path | None:
+    """Find a font file from a saved file key or a readable family name.
+
+    The web editor stores family names so browsers and Excel can use them;
+    older grids may still contain file names. Both forms must resolve for the
+    grid PDF exporter.
+    """
+    clean = normalize_pdf_font_key(key_or_family)
+    if not clean:
+        return None
+    exact = _find_font_path(clean)
+    if exact is not None:
+        return exact
+    target = clean.casefold()
+    for entry in list_system_fonts():
+        family = font_family_name(entry.get("key"))
+        if family and family.casefold() == target:
             return Path(entry["path"])
     return None
 

@@ -447,6 +447,7 @@ def test_manual_backup_button_creates_backup_and_reports_success(
         lambda: calls.append(True) or {
             "target": "D:/backups/land_office_backup_test.sqlite3",
             "removed_old": [],
+            "created_at": "2026-12-18 14:05:00",
         },
     )
     monkeypatch.setattr(settings, "list_backups", lambda _location: [])
@@ -456,7 +457,8 @@ def test_manual_backup_button_creates_backup_and_reports_success(
 
     assert calls == [True]
     assert any(
-        "Backup created: land_office_backup_test.sqlite3" in (control.value or "")
+        "Backup created: land_office_backup_test.sqlite3 at 2026-12-18 14:05:00"
+        in (control.value or "")
         for control in _walk(root) if isinstance(control, ft.Text)
     )
 

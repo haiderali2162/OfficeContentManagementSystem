@@ -478,6 +478,24 @@ def _pdf_cell(value: Any, style: ParagraphStyle) -> Paragraph:
     return Paragraph(escape(shape_pdf_text(value)), style)
 
 
+def _pdf_layout(document: dict[str, Any]) -> dict[str, Any]:
+    s = (document or {}).get("settings") or {}
+    def _f(key, default, lo, hi):
+        try:
+            v = float(s.get(key, default))
+        except Exception:
+            v = default
+        return max(lo, min(hi, v))
+    extra = s.get("pdf_extra_footer_lines") or []
+    if isinstance(extra, str):
+        extra = [line for line in extra.splitlines()]
+    return {
+        "row_padding": _f("pdf_row_padding", 2.0, 0.5, 10.0),
+        "col_width_scale": _f("pdf_col_width_scale", 100.0, 60.0, 180.0) / 100.0,
+        "extra_footer_lines": [str(x) for x in extra if str(x).strip()][:20],
+    }
+
+
 def _pdf_block(
     headers: list[str],
     rows: list[list[str]],
@@ -488,6 +506,7 @@ def _pdf_block(
     header_style: ParagraphStyle,
     cell_style: ParagraphStyle,
     rtl: bool = False,
+    layout: dict[str, Any] | None = None,
 ) -> LongTable:
     column_count = max(1, len(headers))
     column_width = width / column_count
@@ -511,6 +530,8 @@ def _pdf_block(
     data.extend([_pdf_cell(value, body_style) for value in row] for row in body_rows)
     if total is not None:
         data.append([_pdf_cell(value, body_style) for value in total])
+    layout = layout or {}
+    pad = float(layout.get("row_padding", 2.0) or 2.0)
     table = LongTable(
         data, colWidths=[column_width] * column_count, repeatRows=1,
     )
@@ -524,8 +545,8 @@ def _pdf_block(
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
         ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("TOPPADDING", (0, 0), (-1, -1), pad),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), pad),
     ]
     if len(data) > 2:
         style.append((
@@ -609,6 +630,7 @@ def bay_pdf_page_size(document: dict[str, Any]) -> tuple[float, float]:
 def build_bay_pdf(document: dict[str, Any]) -> bytes:
     """Render one frozen Bay document as a print-ready PDF."""
     require_feature("exports", "naqsha")
+    layout = _pdf_layout(document)
     output = BytesIO()
     page_size = bay_pdf_page_size(document)
     pdf = SimpleDocTemplate(
@@ -724,36 +746,124 @@ def build_bay_pdf(document: dict[str, Any]) -> bytes:
     story.append(Spacer(1, 3 * mm))
 
     table_width = page_size[0] - 20 * mm
-    for code in bay_visible_status_sections(document):
-        caption = status_section_caption(document, code)
-        if code == "A":
+    export_mode = _text((document.get("settings") or {}).get("pdf_export_mode")).strip().lower() or "legacy"
+    if export_mode == "new":
+        # Stage C: side-by-side (left=previous/old owners+complete khewat land,
+        # right=current Bay possession/status + totals/checkage).
+        # Multiple outer rows so ReportLab can split across pages.
+        col_gap = 4 * mm
+        col_width = (table_width - col_gap) / 2
+        left_chunks: list[list[Any]] = []
+        right_chunks: list[list[Any]] = []
+        for code in bay_visible_status_sections(document):
+            caption = status_section_caption(document, code)
+            headers_block, rows_block = bay_pdf_status_block_data(document, code)
+            is_previous = code in {"C", "D"}
+            target = left_chunks if is_previous else right_chunks
+            chunk: list[Any] = [Paragraph(escape(shape_pdf_text(caption)), wanda_style)]
+            if code == "A":
+                table = _bay_pdf_main_table(
+                    document, width=col_width, font_name=font_name,
+                    header_style=header_style, cell_style=cell_style, rtl=rtl,
+                )
+                if table is not None:
+                    chunk.append(table)
+                else:
+                    chunk.append(Paragraph("No Bay owner rows are available.", body))
+                target.append(chunk)
+                continue
+            if not headers_block or not rows_block:
+                chunk.append(Paragraph("No rows available.", body))
+                target.append(chunk)
+                continue
+            chunk.append(_pdf_block(
+                headers_block, rows_block, None,
+                width=col_width, font_name=font_name,
+                header_style=header_style, cell_style=cell_style, rtl=rtl,
+                layout=layout,
+            ))
+            target.append(chunk)
+
+        # Totals/checkage on both sides (per user request)
+        totals = document.get("totals") or {}
+        summary = _summary_text(document)
+        issues = list(document.get("issues") or [])
+        errors = [i for i in issues if _text(i.get("severity")) == "error"]
+        warnings = [i for i in issues if _text(i.get("severity")) == "warning"]
+        checkage_text = "All checks passed" if document.get("checkage_ok") else f"{len(errors)} blocking error(s), {len(warnings)} warning(s)"
+        footer_chunk = [
+            Paragraph(escape(shape_pdf_text("Totals / Checkage")), wanda_style),
+            Paragraph(escape(shape_pdf_text(summary)), body),
+            Paragraph(escape(shape_pdf_text(
+                f"Khewat total: {_text(totals.get('khewat_total_marla') or totals.get('khewat_land_total_marla') or '')} | "
+                f"Ownership total: {_text(totals.get('ownership_total_marla') or '')} | "
+                f"Possession total: {_text(totals.get('possession_total_marla') or '')}"
+            )), body),
+            Paragraph(escape(shape_pdf_text(f"Checkage: {checkage_text}")), body),
+        ]
+        right_chunks.append(list(footer_chunk))
+        left_chunks.append(list(footer_chunk))
+
+        if not left_chunks:
+            left_chunks.append([
+                Paragraph(escape(shape_pdf_text(_heading((document.get('headings') or {}), 'previous_status', 'Previous status'))), wanda_style),
+                Paragraph("No previous status rows available.", body),
+            ])
+        if not right_chunks:
+            right_chunks.append([Paragraph("No current status rows available.", body)])
+
+        row_count = max(len(left_chunks), len(right_chunks), 1)
+        while len(left_chunks) < row_count:
+            left_chunks.append([Paragraph("", body)])
+        while len(right_chunks) < row_count:
+            right_chunks.append([Paragraph("", body)])
+        data_rows = []
+        for i in range(row_count):
+            lflow, rflow = left_chunks[i], right_chunks[i]
+            data_rows.append([rflow, lflow] if rtl else [lflow, rflow])
+        side_table = LongTable(data_rows, colWidths=[col_width, col_width], hAlign="LEFT")
+        side_table.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ]))
+        story.append(side_table)
+    else:
+        for code in bay_visible_status_sections(document):
+            caption = status_section_caption(document, code)
+            if code == "A":
+                story.append(Paragraph(
+                    escape(shape_pdf_text(caption)), wanda_style,
+                ))
+                table = _bay_pdf_main_table(
+                    document, width=table_width, font_name=font_name,
+                    header_style=header_style, cell_style=cell_style, rtl=rtl,
+                )
+                if table is not None:
+                    story.append(table)
+                else:
+                    story.append(Paragraph(
+                        "No Bay owner rows are available.", body,
+                    ))
+                continue
+            headers_block, rows_block = bay_pdf_status_block_data(document, code)
+            if not headers_block or not rows_block:
+                continue
             story.append(Paragraph(
                 escape(shape_pdf_text(caption)), wanda_style,
             ))
-            table = _bay_pdf_main_table(
-                document, width=table_width, font_name=font_name,
+            story.append(_pdf_block(
+                headers_block, rows_block, None,
+                width=table_width, font_name=font_name,
                 header_style=header_style, cell_style=cell_style, rtl=rtl,
-            )
-            if table is not None:
-                story.append(table)
-            else:
-                story.append(Paragraph(
-                    "No Bay owner rows are available.", body,
-                ))
-            continue
-        headers_block, rows_block = bay_pdf_status_block_data(document, code)
-        if not headers_block or not rows_block:
-            continue
-        story.append(Paragraph(
-            escape(shape_pdf_text(caption)), wanda_style,
-        ))
-        story.append(_pdf_block(
-            headers_block, rows_block, None,
-            width=table_width, font_name=font_name,
-            header_style=header_style, cell_style=cell_style, rtl=rtl,
-        ))
-        story.append(Spacer(1, 1.5 * mm))
+                layout=layout,
+            ))
+            story.append(Spacer(1, 1.5 * mm))
 
+    for line in (layout.get("extra_footer_lines") or []):
+        story.append(Paragraph(escape(shape_pdf_text(line)), body))
     warnings = list(fonts.get("warnings") or []) + list(
         document.get("warnings") or []
     )
@@ -867,33 +977,136 @@ def build_bay_excel(document: dict[str, Any]) -> bytes:
     sheet = workbook.active
     sheet.title = "Bay"
     sheet.sheet_view.showGridLines = False
-    sheet["A1"] = _text(document.get("title")) or "Naqsha Bay"
-    sheet["A1"].font = _TITLE_FONT
-    if column_count > 1:
-        sheet.merge_cells(
-            start_row=1, start_column=1, end_row=1, end_column=column_count,
-        )
-    sheet["A2"] = (
-        "Application-generated Bay working form built from saved Naqsha "
-        "data and manually entered possession."
-    )
-    sheet["A2"].font = Font(italic=True, color="64748B")
-    if column_count > 1:
-        sheet.merge_cells(
-            start_row=2, start_column=1, end_row=2, end_column=column_count,
-        )
+    settings = document.get("settings") or {}
+    export_mode = _text(settings.get("pdf_export_mode")).strip().lower() or "legacy"
+    rtl_mode = _pdf_rtl(document)
 
-    next_row = _write_meta(sheet, [
-        ("Generated", generated),
-        ("Location", _location_text(document)),
-        ("Summary", _summary_text(document)),
-        ("Source", _text(
-            document.get("source_note")
-            or (document.get("location") or {}).get("source_note")
-        )),
-        ("Disclaimer", BAY_EXPORT_DISCLAIMER),
-    ], columns=column_count, start_row=4)
-    _write_table(sheet, next_row, headers, rows, total_row)
+    def _write_block_at(ws, row, col_start, headers_b, rows_b, total_b=None):
+        for i, h in enumerate(headers_b):
+            cell = ws.cell(row=row, column=col_start+i, value=h)
+            cell.font = _HEADER_FONT; cell.fill = _HEADER_FILL; cell.alignment = _CENTER
+        r = row
+        for off, row_vals in enumerate(rows_b, start=1):
+            for i, v in enumerate(row_vals):
+                cell = ws.cell(row=row+off, column=col_start+i, value=v)
+                cell.alignment = _WRAP
+            r = row + off
+        if total_b is not None:
+            r += 1
+            for i, v in enumerate(total_b):
+                cell = ws.cell(row=r, column=col_start+i, value=v)
+                cell.font = _LABEL_FONT; cell.fill = _TOTAL_FILL; cell.alignment = _WRAP
+        return r + 2
+    def _section_at(ws, row, col_start, span, text):
+        cell = ws.cell(row=row, column=col_start, value=text)
+        cell.font = _LABEL_FONT
+        if span > 1:
+            ws.merge_cells(start_row=row, start_column=col_start, end_row=row, end_column=col_start+span-1)
+        return row + 1
+
+    if export_mode == "new":
+        sheet["A1"] = _text(document.get("title")) or "Naqsha Bay"
+        sheet["A1"].font = _TITLE_FONT
+        sheet.merge_cells(start_row=1, start_column=1, end_row=1, end_column=10)
+        sheet["A2"] = "Application-generated Bay working form built from saved Naqsha data and manually entered possession."
+        sheet["A2"].font = Font(italic=True, color="64748B")
+        sheet.merge_cells(start_row=2, start_column=1, end_row=2, end_column=10)
+        next_row = _write_meta(sheet, [
+            ("Generated", generated),
+            ("Location", _location_text(document)),
+            ("Summary", _summary_text(document)),
+            ("Source", _text(document.get("source_note") or (document.get("location") or {}).get("source_note"))),
+            ("Disclaimer", BAY_EXPORT_DISCLAIMER),
+        ], columns=5, start_row=4)
+
+        left_col = 8 if rtl_mode else 1
+        right_col = 1 if rtl_mode else 8
+        gap = 7
+        sheet.column_dimensions[get_column_letter(gap)].width = 2
+        lrow = next_row
+        rrow = next_row
+        # Left: previous (C/D). Right: current (A/B).
+        for code in bay_visible_status_sections(document):
+            caption = status_section_caption(document, code)
+            is_previous = code in {"C", "D"}
+            col = left_col if is_previous else right_col
+            row = lrow if is_previous else rrow
+            row = _section_at(sheet, row, col, 5, caption)
+            if code == "A":
+                h, rr, tr = bay_pdf_main_table_data(document)
+                h, rr, tr = naqsha_pdf_service.filter_columns(h, rr, tr, bay_main_column_keys(document), _all_hidden_columns(document, "main"))
+                if h and rr:
+                    row = _write_block_at(sheet, row, col, h, rr, tr)
+                else:
+                    sheet.cell(row=row, column=col, value="No Bay owner rows are available.").alignment = _WRAP
+                    row += 2
+            else:
+                headers_block, rows_block = bay_pdf_status_block_data(document, code)
+                if headers_block and rows_block:
+                    row = _write_block_at(sheet, row, col, headers_block, rows_block, None)
+                else:
+                    sheet.cell(row=row, column=col, value="No rows available.").alignment = _WRAP
+                    row += 2
+            if is_previous:
+                lrow = row
+            else:
+                rrow = row
+        # Totals/checkage on both sides (per user request)
+        totals = document.get("totals") or {}
+        issues = list(document.get("issues") or [])
+        errors = [i for i in issues if _text(i.get("severity")) == "error"]
+        warnings = [i for i in issues if _text(i.get("severity")) == "warning"]
+        checkage_text = "All checks passed" if document.get("checkage_ok") else f"{len(errors)} blocking error(s), {len(warnings)} warning(s)"
+        footer_rows = [
+            ("Summary", _summary_text(document)),
+            ("Khewat total", _text(totals.get("khewat_total_marla") or totals.get("khewat_land_total_marla") or "")),
+            ("Ownership total", _text(totals.get("ownership_total_marla") or "")),
+            ("Possession total", _text(totals.get("possession_total_marla") or "")),
+            ("Checkage", checkage_text),
+        ]
+        for col, row in ((right_col, rrow), (left_col, lrow)):
+            rr = _section_at(sheet, row, col, 5, "Totals / Checkage")
+            for label, value in footer_rows:
+                sheet.cell(row=rr, column=col, value=label).font = _LABEL_FONT
+                sheet.cell(row=rr, column=col+1, value=value).alignment = _WRAP
+                try:
+                    sheet.merge_cells(start_row=rr, start_column=col+1, end_row=rr, end_column=col+4)
+                except Exception:
+                    pass
+                rr += 1
+            if col == right_col:
+                rrow = rr
+            else:
+                lrow = rr
+        next_row = max(lrow, rrow) + 1
+    else:
+        sheet["A1"] = _text(document.get("title")) or "Naqsha Bay"
+        sheet["A1"].font = _TITLE_FONT
+        if column_count > 1:
+            sheet.merge_cells(
+                start_row=1, start_column=1, end_row=1, end_column=column_count,
+            )
+        sheet["A2"] = (
+            "Application-generated Bay working form built from saved Naqsha "
+            "data and manually entered possession."
+        )
+        sheet["A2"].font = Font(italic=True, color="64748B")
+        if column_count > 1:
+            sheet.merge_cells(
+                start_row=2, start_column=1, end_row=2, end_column=column_count,
+            )
+
+        next_row = _write_meta(sheet, [
+            ("Generated", generated),
+            ("Location", _location_text(document)),
+            ("Summary", _summary_text(document)),
+            ("Source", _text(
+                document.get("source_note")
+                or (document.get("location") or {}).get("source_note")
+            )),
+            ("Disclaimer", BAY_EXPORT_DISCLAIMER),
+        ], columns=column_count, start_row=4)
+        _write_table(sheet, next_row, headers, rows, total_row)
 
     status_sheet = _worksheet_title(workbook, "Status sections")
     status_sheet["A1"] = "Status sections"

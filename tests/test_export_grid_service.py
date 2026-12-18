@@ -1,0 +1,347 @@
+import json
+from pathlib import Path
+from typing import Any
+from urllib.request import Request, urlopen
+
+import pytest
+from openpyxl import Workbook
+import reportlab
+from reportlab.lib.enums import TA_RIGHT
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+import reportlab.platypus
+
+from services import (
+    export_grid_service,
+    naqsha_font_service,
+    naqsha_layout_service,
+    web_grid_editor_service,
+)
+
+
+def test_workbook_to_grid_and_back_preserves_values_and_style():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Bay"
+    ws["A1"] = "Name"
+    ws["B1"] = "Value"
+    ws["A2"] = "Ali"
+    ws["B2"] = "10"
+    ws.column_dimensions["A"].width = 20
+    ws.row_dimensions[1].height = 22
+    from openpyxl.styles import Font, PatternFill
+    ws["A1"].font = Font(bold=True, italic=True, size=13, color="FF0000")
+    ws["A1"].fill = PatternFill(fill_type="solid", fgColor="00FF00")
+
+    grid = export_grid_service.workbook_to_grid(wb)
+    assert grid["rows"][0][0]["value"] == "Name"
+    assert grid["rows"][1][0]["value"] == "Ali"
+    assert grid["rows"][0][0]["style"]["font"]["bold"] is True
+    assert grid["rows"][0][0]["style"]["font"]["italic"] is True
+
+    # edit + format
+    export_grid_service.set_cell_value(grid, 1, 1, "99")
+    export_grid_service.apply_style(grid, 1, 0, 1, 1, {"font": {"underline": True}, "align": {"horizontal": "center"}})
+    export_grid_service.add_row(grid, 2)
+    export_grid_service.add_col(grid, 1)
+
+    out = export_grid_service.grid_to_workbook(grid)
+    ws2 = out.active
+    assert ws2["A2"].value == "Ali"
+    assert ws2["C2"].value == "99"  # shifted by added col
+    assert ws2["A2"].font.underline == "single"
+    assert ws2.max_column == 3
+    assert ws2.max_row == 3
+
+
+def test_grid_pdf_uses_unicode_font_and_shapes_urdu(monkeypatch):
+    font_path = Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"
+    if not font_path.is_file():
+        pytest.skip("Reportlab's bundled Vera.ttf was not found")
+    font_name = "GridEditorUnicodeTest"
+    if font_name not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
+    monkeypatch.setattr(
+        naqsha_font_service, "default_pdf_font_name", lambda: font_name,
+    )
+    monkeypatch.setattr(naqsha_font_service, "list_system_fonts", lambda: [])
+    shaped: list[str] = []
+    real_shape = naqsha_layout_service.shape_pdf_text
+
+    def _spy(value):
+        shaped.append(str(value))
+        return real_shape(value)
+
+    monkeypatch.setattr(naqsha_layout_service, "shape_pdf_text", _spy)
+
+    used_fonts: list[str] = []
+    used_alignments: list[Any] = []
+    real_paragraph = reportlab.platypus.Paragraph
+
+    def _paragraph(text, style):
+        used_fonts.append(str(style.fontName))
+        used_alignments.append(getattr(style, "alignment", None))
+        return real_paragraph(text, style)
+
+    monkeypatch.setattr(reportlab.platypus, "Paragraph", _paragraph)
+
+    grid = {
+        "sheet_name": "Bay",
+        "rows": [[
+            {"value": "اردو", "style": {}},
+            {"value": "Note", "style": {}},
+        ]],
+        "col_widths": [12.0, 12.0],
+        "row_heights": [15.0],
+        "merges": [],
+    }
+    pdf = export_grid_service.grid_to_simple_pdf_bytes(
+        grid, "عنوان", settings={"pdf_body_font": "Vera.ttf"},
+    )
+
+    assert pdf.startswith(b"%PDF")
+    assert font_name in used_fonts
+    assert "اردو" in shaped
+    assert "عنوان" in shaped
+    assert TA_RIGHT in used_alignments
+
+
+def test_urdu_pdf_lines_wrap_before_shaping(monkeypatch):
+    monkeypatch.setattr(
+        pdfmetrics, "stringWidth",
+        lambda text, font, size: 5.0 * len(str(text)),
+    )
+    lines = export_grid_service._wrap_urdu_pdf_lines(
+        "اردو پاکستان مالکان", "TestFont", 7.0, 12.0,
+    )
+
+    assert lines == ["اردو", "پاکستان", "مالکان"]
+    assert " ".join(lines) == "اردو پاکستان مالکان"
+
+
+def test_grid_pdf_falls_back_to_installed_urdu_font(monkeypatch):
+    font_path = Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"
+    if not font_path.is_file():
+        pytest.skip("Reportlab's bundled Vera.ttf was not found")
+    font_name = "GridAutoUnicodeTest"
+    if font_name not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
+    monkeypatch.setattr(
+        naqsha_font_service, "default_pdf_font_name", lambda: "Helvetica",
+    )
+    monkeypatch.setattr(
+        naqsha_font_service, "list_system_fonts",
+        lambda: [{"key": "Urdu.ttf", "path": str(font_path), "label": "Urdu"}],
+    )
+    monkeypatch.setattr(
+        naqsha_font_service, "font_status",
+        lambda key: {"available": True, "urdu": True, "path": str(font_path)},
+    )
+    monkeypatch.setattr(
+        naqsha_font_service, "register_pdf_font", lambda path: font_name,
+    )
+    used_fonts: list[str] = []
+    real_paragraph = reportlab.platypus.Paragraph
+
+    def _paragraph(text, style):
+        used_fonts.append(str(style.fontName))
+        return real_paragraph(text, style)
+
+    monkeypatch.setattr(reportlab.platypus, "Paragraph", _paragraph)
+
+    grid = {
+        "sheet_name": "Bay",
+        "rows": [[{"value": "اردو", "style": {}}]],
+        "col_widths": [12.0],
+        "row_heights": [15.0],
+        "merges": [],
+    }
+    pdf = export_grid_service.grid_to_simple_pdf_bytes(
+        grid, "Export", settings={},
+    )
+
+    assert pdf.startswith(b"%PDF")
+    assert font_name in used_fonts
+
+
+def test_web_editor_has_excel_headers_and_reactive_merge():
+    html = (
+        Path(__file__).resolve().parents[1]
+        / "ui" / "web_grid_editor" / "index.html"
+    ).read_text(encoding="utf-8")
+
+    assert "function colLabel" in html
+    assert 'id="rangeText"' in html
+    assert "data-col=" in html and "data-row=" in html
+    assert "colspan=" in html and "rowspan=" in html
+    assert "render();setStatus('Merged" in html
+    assert "render();setStatus('Unmerged" in html
+    # Browser regression: numeric and A1-style selection must both work.
+    assert "rangeSource='numeric'" in html
+    assert "rangeSource='range'" in html
+    assert "focusCell('+r+','+c+',event)" in html
+    # The old one-letter helper collided with browser globals on save.
+    assert "function numOr(" in html
+    assert "function n(" not in html
+    assert "NAQ-966" in html
+    assert "NAQ-969" in html
+    # Installed-font hints and whole-row/column selection.
+    assert 'id="fontList"' in html
+    assert "loadFonts()" in html
+    assert "NAQ-971" in html
+    assert "function selectRow(" in html
+    assert "function selectColumn(" in html
+    assert 'onclick="selectRow(' in html
+    assert 'onclick="selectColumn(' in html
+    # Complete-grid selection and Excel-style mouse/keyboard selection.
+    assert ">Select all grid</button>" in html
+    assert "function selectAll(" in html
+    assert 'onclick="selectAll(event)"' in html
+    assert 'onmousedown="startDrag(' in html
+    assert 'onmouseover="extendDrag(' in html
+    assert "function handleGridKey(" in html
+    assert "key.toLowerCase()==='a'" in html
+    # Programmatic focus must not collapse a Shift+Arrow range.
+    assert "suppressFocusSelection" in html
+    assert "if(suppressFocusSelection)return" in html
+    assert "function fontFamily(" in html
+    assert "cssFontFamily(fontFamily(f.name))" in html
+
+
+def test_web_editor_session_embeds_grid_and_accepts_save():
+    grid = {
+        "sheet_name": "Bay",
+        "rows": [[{"value": "A1", "style": {}}, {"value": "B1", "style": {}}]],
+        "col_widths": [8.43, 8.43],
+        "row_heights": [15.0],
+        "merges": [{"min_row": 1, "min_col": 1, "max_row": 1, "max_col": 2}],
+    }
+    session = web_grid_editor_service.start_session(grid, title="Save probe")
+    try:
+        html = urlopen(session.url, timeout=5).read().decode("utf-8")
+        assert "const EMBEDDED_GRID = {" in html
+        req = Request(
+            session.url + "save",
+            data=json.dumps(grid).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+        assert session.saved_grid == grid
+    finally:
+        web_grid_editor_service.stop_session(session)
+
+
+def test_web_editor_fonts_endpoint_returns_names_without_paths(monkeypatch):
+    monkeypatch.setattr(
+        naqsha_font_service, "list_system_fonts",
+        lambda: [
+            {"key": "JameelNoori.ttf", "path": "C:/secret/Fonts/JameelNoori.ttf", "label": "Jameel Noori"},
+            {"key": "Calibri.ttf", "path": "C:/secret/Fonts/Calibri.ttf", "label": "Calibri"},
+        ],
+    )
+    monkeypatch.setattr(
+        naqsha_font_service, "font_status",
+        lambda key: {
+            "available": True,
+            "urdu": key == "JameelNoori.ttf",
+        },
+    )
+    monkeypatch.setattr(
+        naqsha_font_service, "font_family_name",
+        lambda key: "Jameel Noori" if "Jameel" in str(key) else "Calibri",
+    )
+    session = web_grid_editor_service.start_session({"rows": [["x"]]})
+    try:
+        payload = json.loads(
+            urlopen(session.url + "fonts.json", timeout=5).read().decode("utf-8")
+        )
+        assert payload["count"] == 2
+        assert payload["urdu_fonts"] == ["JameelNoori.ttf"]
+        assert payload["families"]["JameelNoori.ttf"] == "Jameel Noori"
+        assert all("path" not in item for item in payload["items"])
+        verified = {
+            item["key"]: item["urdu_verified"] for item in payload["items"]
+        }
+        assert verified["JameelNoori.ttf"] is True
+        assert verified["Calibri.ttf"] is False
+    finally:
+        web_grid_editor_service.stop_session(session)
+
+
+def test_grid_excel_uses_font_family_not_file_name(monkeypatch):
+    font_path = Path("C:/Fonts/Jameel Noori Nastaleeq.ttf")
+    monkeypatch.setattr(
+        naqsha_font_service, "find_font_path",
+        lambda key: font_path if "Jameel" in str(key) else None,
+    )
+    monkeypatch.setattr(
+        naqsha_font_service, "font_family_name",
+        lambda key: "Jameel Noori Nastaleeq" if "Jameel" in str(key) else "",
+    )
+    grid = {
+        "sheet_name": "Bay",
+        "rows": [[{
+            "value": " Urdu ",
+            "style": {"font": {"name": "Jameel Noori Nastaleeq.ttf"}},
+        }]],
+        "col_widths": [12.0],
+        "row_heights": [15.0],
+        "merges": [],
+    }
+
+    ws = export_grid_service.grid_to_workbook(grid).active
+
+    assert ws["A1"].font.name == "Jameel Noori Nastaleeq"
+
+
+def test_grid_pdf_applies_saved_cell_font_and_size(monkeypatch):
+    font_path = Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"
+    if not font_path.is_file():
+        pytest.skip("Reportlab's bundled Vera.ttf was not found")
+    font_name = "GridCellFontTest"
+    if font_name not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
+    monkeypatch.setattr(
+        naqsha_font_service, "default_pdf_font_name", lambda: "Helvetica",
+    )
+    monkeypatch.setattr(naqsha_font_service, "list_system_fonts", lambda: [])
+    monkeypatch.setattr(
+        naqsha_font_service, "find_font_path",
+        lambda key: font_path if "Jameel" in str(key) else None,
+    )
+    monkeypatch.setattr(
+        naqsha_font_service, "font_status",
+        lambda key: {"available": True, "urdu": False, "path": str(font_path)},
+    )
+    monkeypatch.setattr(
+        naqsha_font_service, "register_pdf_font", lambda path: font_name,
+    )
+    used: list[tuple[str, float]] = []
+    real_paragraph = reportlab.platypus.Paragraph
+
+    def _paragraph(text, style):
+        used.append((str(style.fontName), float(style.fontSize)))
+        return real_paragraph(text, style)
+
+    monkeypatch.setattr(reportlab.platypus, "Paragraph", _paragraph)
+    grid = {
+        "sheet_name": "Bay",
+        "rows": [[{
+            "value": "Jameel font cell",
+            "style": {
+                "font": {"name": "Jameel Noori Nastaleeq", "size": 13},
+            },
+        }]],
+        "col_widths": [40.0],
+        "row_heights": [15.0],
+        "merges": [],
+    }
+
+    pdf = export_grid_service.grid_to_simple_pdf_bytes(
+        grid, "Export", settings={},
+    )
+
+    assert pdf.startswith(b"%PDF")
+    assert (font_name, 13.0) in used

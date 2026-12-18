@@ -1,0 +1,420 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Naqsha Grid Editor</title>
+<style>
+  body{font-family:Segoe UI,Arial,sans-serif;margin:0;background:#f8fafc;color:#0f172a}
+  .bar{padding:10px 12px;background:#fff;border-bottom:1px solid #cbd5e1;position:sticky;top:0;z-index:10}
+  .row{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0}
+  .title{font-size:16px;font-weight:700;color:#1e3a8a}
+  .muted{font-size:12px;color:#64748b}
+  label{font-size:12px;color:#334155}
+  input[type=text],input[type=number],select{padding:4px 6px;border:1px solid #cbd5e1;border-radius:4px;font-size:12px}
+  input[type=number]{width:72px}
+  button{padding:6px 10px;border:1px solid #94a3b8;background:#fff;border-radius:6px;cursor:pointer;font-size:12px}
+  button.primary{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+  button:hover{filter:brightness(0.98)}
+  #status{font-size:12px;color:#334155;margin-left:8px}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;background:#eff6ff;color:#1d4ed8;font-size:11px;font-weight:700}
+  #gridWrap{overflow:auto;padding:12px;background:#fff;max-height:calc(100vh - 260px)}
+  table.grid{border-collapse:separate;border-spacing:0;background:#fff;table-layout:fixed}
+  table.grid th,table.grid td{border:1px solid #cbd5e1;box-sizing:border-box;padding:0}
+  table.grid thead th{position:sticky;top:0;z-index:3;min-width:60px;height:26px;background:#e2e8f0;font-size:11px;color:#334155;text-align:center;cursor:pointer}
+  table.grid thead th.corner{left:0;z-index:4;min-width:48px;cursor:default}
+  table.grid tbody th{position:sticky;left:0;z-index:2;min-width:48px;height:24px;background:#e2e8f0;font-size:11px;color:#334155;text-align:center;cursor:pointer}
+  table.grid thead th.range-head,table.grid tbody th.range-head{background:#fde68a;color:#92400e;font-weight:700}
+  table.grid th,table.grid td.cell{user-select:none}
+  table.grid td.cell{position:relative;background:#fff}
+  table.grid td.cell.selected{outline:2px solid #2563eb;outline-offset:-2px;background:#dbeafe}
+  table.grid td.cell.merged{outline:3px solid #059669;outline-offset:-3px;background:#d1fae5;font-weight:700}
+  table.grid td.cell.merged.selected{outline-color:#1d4ed8;background:#dbeafe}
+  table.grid td.cell input.cell{width:100%;height:100%;min-height:24px;border:0;padding:4px;font-size:12px;background:transparent;box-sizing:border-box;color:inherit}
+  .section{font-size:11px;font-weight:700;color:#475569;margin-right:8px}
+  .hint{font-size:11px;color:#64748b}
+</style>
+</head>
+<body>
+<div class="bar">
+  <div class="row"><span class="title">Naqsha Grid Editor (before export)</span><span id="meta" class="muted"></span><span id="selectionLabel" class="pill"></span><span id="status"></span></div>
+  <div class="row">
+    <span class="section">Selection</span>
+    <label>Range <input id="rangeText" type="text" value="A1" style="width:120px" title="Excel style, e.g. A1 or B2:D7" oninput="rangeSource='range'"></label>
+    <label>Row <input id="r1" type="number" min="1" value="1" oninput="rangeSource='numeric'"></label>
+    <label>Col <input id="c1" type="number" min="1" value="1" oninput="rangeSource='numeric'"></label>
+    <label>To row <input id="r2" type="number" min="1" value="1" oninput="rangeSource='numeric'"></label>
+    <label>To col <input id="c2" type="number" min="1" value="1" oninput="rangeSource='numeric'"></label>
+    <button onclick="applySelectionFromInputs()">Select range</button>
+    <button onclick="selectAll()">Select all grid</button>
+    <span class="hint">A1:C3 also accepted. Drag across cells, Shift+click, Ctrl+A, or arrow keys (Shift/Ctrl+Arrow) work like Excel.</span>
+  </div>
+  <div class="row">
+    <span class="section">Font</span>
+    <label>Name <input id="fontName" type="text" list="fontList" value="Calibri" style="width:140px" oninput="updateFontHint()"></label>
+    <datalist id="fontList"></datalist>
+    <span id="fontHint" class="hint"></span>
+    <label>Size <input id="fontSize" type="number" min="6" max="72" value="11"></label>
+    <label>Text # <input id="textColor" type="text" value="000000" style="width:80px"></label>
+    <label>Fill # <input id="fillColor" type="text" value="" style="width:80px"></label>
+    <label>Bold <input id="bold" type="checkbox"></label><label>Italic <input id="italic" type="checkbox"></label>
+    <label>Underline <input id="underline" type="checkbox"></label><label>Strike <input id="strike" type="checkbox"></label>
+  </div>
+  <div class="row">
+    <span class="section">Align/Border</span>
+    <label>H <select id="hAlign"><option>left</option><option>center</option><option>right</option><option>justify</option></select></label>
+    <label>V <select id="vAlign"><option>top</option><option>center</option><option>bottom</option></select></label>
+    <label>Wrap <input id="wrap" type="checkbox"></label>
+    <label>Top <input id="bTop" type="checkbox"></label><label>Bottom <input id="bBottom" type="checkbox"></label>
+    <label>Left <input id="bLeft" type="checkbox"></label><label>Right <input id="bRight" type="checkbox"></label>
+    <button onclick="applyFormat()">Apply format</button><button onclick="clearFormat()">Clear format</button>
+  </div>
+  <div class="row">
+    <span class="section">Rows/Cols</span>
+    <label>Row height <input id="rowHeight" type="number" min="10" max="120" value="15"></label>
+    <label>Col width <input id="colWidth" type="number" min="2" max="80" value="8.43" step="0.1"></label>
+    <button onclick="applySize()">Apply size</button><button onclick="addRow()">Add row</button><button onclick="removeRow()">Remove row</button>
+    <button onclick="addCol()">Add col</button><button onclick="removeCol()">Remove col</button>
+    <button onclick="mergeCells()">Merge</button><button onclick="unmergeCells()">Unmerge</button>
+  </div>
+  <div class="row">
+    <button class="primary" onclick="saveGrid()">Save to app</button><button onclick="downloadJson()">Download JSON</button>
+    <span class="muted">The grid is local and offline. Click "Save to app", then click "Import web grid" in Land Office.</span>
+  </div>
+</div>
+<div id="gridWrap"></div>
+<script>
+const EMBEDDED_GRID = null;
+let GRID={sheet_name:'Sheet1',rows:[],col_widths:[],row_heights:[],merges:[]};
+let sel={r1:0,c1:0,r2:0,c2:0};
+let rangeSource='range';
+let FONT_HINTS={items:[],urdu_fonts:[],families:{},count:0};
+let MERGE_MAP=new Map();
+let selectionAnchor={r:0,c:0};
+let activePos={r:0,c:0};
+let dragging=false;
+let suppressFocusSelection=false;
+
+function numOr(v,d=0){const x=Number(v);return Number.isFinite(x)?x:d;}
+function clamp(v,lo,hi){return Math.max(lo,Math.min(hi,v));}
+function key(r,c){return r+':'+c;}
+function colLabel(i){let s='',num=i+1;while(num>0){num--;s=String.fromCharCode(65+(num%26))+s;num=Math.floor(num/26);}return s;}
+function colIndex(label){let s=String(label||'').trim().toUpperCase();if(!/^[A-Z]+$/.test(s))return null;let value=0;for(const ch of s)value=value*26+(ch.charCodeAt(0)-64);return value-1;}
+function normColor(v){v=String(v||'').trim().replace('#','');if(v.length===8)v=v.slice(2);return /^[0-9a-fA-F]{6}$/.test(v)?v.toUpperCase():'';}
+function defaultCell(){return {value:'',style:{font:{name:'Calibri',size:11,bold:false,italic:false,underline:false,strike:false,color:'000000'},fill:{color:''},align:{horizontal:'left',vertical:'top',wrap_text:false},border:{top:false,bottom:false,left:false,right:false,color:'000000'}}};}
+function ensureShape(){
+  if(!Array.isArray(GRID.rows)||GRID.rows.length===0)GRID.rows=[[defaultCell()]];
+  const cols=Math.max(...GRID.rows.map(r=>Array.isArray(r)?r.length:0),1);
+  GRID.rows.forEach(r=>{if(!Array.isArray(r)){return;}while(r.length<cols)r.push(defaultCell());});
+  if(!Array.isArray(GRID.col_widths))GRID.col_widths=[];while(GRID.col_widths.length<cols)GRID.col_widths.push(8.43);
+  if(!Array.isArray(GRID.row_heights))GRID.row_heights=[];while(GRID.row_heights.length<GRID.rows.length)GRID.row_heights.push(15);
+  if(!Array.isArray(GRID.merges))GRID.merges=[];
+  GRID.col_widths=GRID.col_widths.slice(0,cols);
+  GRID.row_heights=GRID.row_heights.slice(0,GRID.rows.length);
+}
+function rowCount(){return GRID.rows.length;}
+function colCount(){return GRID.col_widths.length;}
+function getRange(){return {r1:clamp(Math.min(sel.r1,sel.r2),0,rowCount()-1),r2:clamp(Math.max(sel.r1,sel.r2),0,rowCount()-1),c1:clamp(Math.min(sel.c1,sel.c2),0,colCount()-1),c2:clamp(Math.max(sel.c1,sel.c2),0,colCount()-1)};}
+function formatRange(){const {r1,c1,r2,c2}=getRange();const first=colLabel(c1)+(r1+1);return (r1===r2&&c1===c2)?first:(first+':'+colLabel(c2)+(r2+1));}
+function setStatus(msg){document.getElementById('status').textContent=msg?' — '+msg:'';}
+function fontFamily(value){
+  const name=String(value||'').trim();
+  if(!name)return 'Calibri';
+  const families=FONT_HINTS.families||{};
+  for(const key of Object.keys(families)){
+    if(String(key).toLowerCase()===name.toLowerCase())return families[key]||name;
+  }
+  let cleaned=name;
+  for(const suffix of ['.ttf','.otf']){
+    if(cleaned.toLowerCase().endsWith(suffix)){cleaned=cleaned.slice(0,-suffix.length);break;}
+  }
+  return cleaned.replace(/[_-]+/g,' ').trim()||'Calibri';
+}
+function cssFontFamily(value){
+  return "'"+String(value||'Calibri').replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'";
+}
+function hasCellValue(r,c){
+  return !!(GRID.rows[r]&&GRID.rows[r][c]&&String(GRID.rows[r][c].value??'').trim());
+}
+function jumpCell(r,c,dr,dc){
+  if(dc>0){for(let i=c+1;i<colCount();i++)if(hasCellValue(r,i))return {r,c:i};return {r,c:colCount()-1};}
+  if(dc<0){for(let i=c-1;i>=0;i--)if(hasCellValue(r,i))return {r,c:i};return {r,c:0};}
+  if(dr>0){for(let i=r+1;i<rowCount();i++)if(hasCellValue(i,c))return {r:i,c};return {r:rowCount()-1,c};}
+  for(let i=r-1;i>=0;i--)if(hasCellValue(i,c))return {r:i,c};return {r:0,c};
+}
+function focusActiveCell(){
+  // Keyboard navigation already computed the selection. A programmatic focus
+  // would otherwise fire the input's onfocus handler and collapse Shift+Arrow.
+  suppressFocusSelection=true;
+  try{
+    const input=document.querySelector('td.cell[data-r="'+activePos.r+'"][data-c="'+activePos.c+'"] input');
+    if(input)input.focus();
+  } finally { suppressFocusSelection=false; }
+}
+function renderSelection(description){
+  updateSelectionHighlight();syncControls();
+  if(description)setStatus(description);
+}
+
+function normalizeMerges(){
+  const out=[];const seen=new Set();
+  for(const m of (GRID.merges||[])){
+    let r1=clamp(numOr(m.min_row,1)-1,0,rowCount()-1),r2=clamp(numOr(m.max_row,1)-1,0,rowCount()-1);
+    let c1=clamp(numOr(m.min_col,1)-1,0,colCount()-1),c2=clamp(numOr(m.max_col,1)-1,0,colCount()-1);
+    if(r1>r2)[r1,r2]=[r2,r1];if(c1>c2)[c1,c2]=[c2,c1];
+    const k=[r1,c1,r2,c2].join(':');if(seen.has(k))continue;seen.add(k);
+    out.push({min_row:r1+1,min_col:c1+1,max_row:r2+1,max_col:c2+1});
+  }
+  GRID.merges=out;return out;
+}
+function mergeMap(){const map=new Map();for(const m of normalizeMerges()){const r1=m.min_row-1,c1=m.min_col-1,r2=m.max_row-1,c2=m.max_col-1;for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++)map.set(key(r,c),{r1,c1,r2,c2,anchor:(r===r1&&c===c1)});}return map;}
+function mergesOverlap(a,b){return !(a.max_row<b.min_row||b.max_row<a.min_row||a.max_col<b.min_col||b.max_col<a.min_col);}
+
+function render(){
+  ensureShape();
+  const {r1,c1,r2,c2}=getRange();
+  MERGE_MAP=mergeMap();
+  document.getElementById('meta').textContent='('+rowCount()+' rows x '+colCount()+' cols)';
+  const covered=new Set();
+  for(const [k,m] of MERGE_MAP)if(!m.anchor)covered.add(k);
+  let html='<table class="grid"><thead><tr><th class="corner" title="Select all cells" onclick="selectAll(event)">#</th>';
+  for(let c=0;c<colCount();c++)html+='<th data-col="'+c+'" class="'+(c>=c1&&c<=c2?'range-head':'')+'" title="Select column '+colLabel(c)+'" onclick="selectColumn('+c+',event)" style="min-width:'+Math.max(60,numOr(GRID.col_widths[c],8.43)*7)+'px">'+colLabel(c)+'</th>';
+  html+='</tr></thead><tbody>';
+  for(let r=0;r<rowCount();r++){
+    html+='<tr><th data-row="'+r+'" class="'+(r>=r1&&r<=r2?'range-head':'')+'" title="Select row '+(r+1)+'" onclick="selectRow('+r+',event)">'+(r+1)+'</th>';
+    for(let c=0;c<colCount();c++){
+      if(covered.has(key(r,c)))continue;
+      if(!Array.isArray(GRID.rows[r]))GRID.rows[r]=[];
+      if(!GRID.rows[r][c])GRID.rows[r][c]=defaultCell();
+      const cell=GRID.rows[r][c];
+      const st=cell.style||{};const f=st.font||{};const fill=(st.fill||{}).color||'';const al=st.align||{};
+      const m=MERGE_MAP.get(key(r,c));
+      const colspan=m?(m.c2-m.c1+1):1,rowspan=m?(m.r2-m.r1+1):1;
+      const intersects=m?(r2>=m.r1&&r1<=m.r2&&c2>=m.c1&&c1<=m.c2):(r>=r1&&r<=r2&&c>=c1&&c<=c2);
+      const classes=['cell'];if(intersects)classes.push('selected');if(m)classes.push('merged');
+      const css='min-width:'+Math.max(60,numOr(GRID.col_widths[c],8.43)*7)+'px;height:'+Math.max(24,numOr(GRID.row_heights[r],15))+'px;font-family:'+cssFontFamily(fontFamily(f.name))+';font-size:'+numOr(f.size,11)+'px;font-weight:'+(f.bold?'700':'400')+';font-style:'+(f.italic?'italic':'normal')+';text-decoration:'+(((f.underline?'underline ':'')+(f.strike?'line-through':''))||'none')+';color:#'+(normColor(f.color)||'000000')+';background:'+(fill?'#'+normColor(fill):'transparent')+';text-align:'+(al.horizontal||'left');
+      const v=String(cell.value??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+      html+='<td class="'+classes.join(' ')+'" data-r="'+r+'" data-c="'+c+'" data-span="'+(m?[m.r1,m.c1,m.r2,m.c2].join(':'):'')+'"'+(m&&colspan>1?' colspan="'+colspan+'"':'')+(m&&rowspan>1?' rowspan="'+rowspan+'"':'')+'><input class="cell" style="'+css+'" value="'+v+'" onfocus="focusCell('+r+','+c+',event)" oninput="editCell('+r+','+c+',this.value)" onmousedown="startDrag('+r+','+c+',event)" onmouseover="extendDrag('+r+','+c+')" onclick="selectCell('+r+','+c+',event)"/></td>';
+    }
+    html+='</tr>';
+  }
+  html+='</tbody></table>';
+  document.getElementById('gridWrap').innerHTML=html;
+  syncControls();
+  updateSelectionHighlight();
+}
+function updateSelectionHighlight(){
+  const {r1,c1,r2,c2}=getRange();
+  document.querySelectorAll('td.cell').forEach(td=>{
+    const r=Number(td.dataset.r),c=Number(td.dataset.c),span=(td.dataset.span||'').split(':').map(Number);
+    let hit=(r>=r1&&r<=r2&&c>=c1&&c<=c2);
+    if(span.length===4){const [a,b,d,e]=span;hit=(r2>=a&&r1<=d&&c2>=b&&c1<=e);}
+    td.classList.toggle('selected',!!hit);
+  });
+  document.querySelectorAll('thead th[data-col]').forEach(th=>th.classList.toggle('range-head',Number(th.dataset.col)>=c1&&Number(th.dataset.col)<=c2));
+  document.querySelectorAll('tbody th[data-row]').forEach(th=>th.classList.toggle('range-head',Number(th.dataset.row)>=r1&&Number(th.dataset.row)<=r2));
+  document.getElementById('selectionLabel').textContent=formatRange();
+}
+function syncControls(){
+  ensureShape();
+  const {r1,c1}=getRange();
+  document.getElementById('rangeText').value=formatRange();
+  document.getElementById('r1').value=r1+1;document.getElementById('c1').value=c1+1;
+  document.getElementById('r2').value=getRange().r2+1;document.getElementById('c2').value=getRange().c2+1;
+  const cell=(GRID.rows[r1]&&GRID.rows[r1][c1])||defaultCell();const st=cell.style||{};const f=st.font||{};const al=st.align||{};const bd=st.border||{};
+  document.getElementById('fontName').value=fontFamily(f.name);
+  document.getElementById('fontSize').value=numOr(f.size,11);
+  document.getElementById('textColor').value=f.color||'000000';
+  document.getElementById('fillColor').value=(st.fill||{}).color||'';
+  document.getElementById('bold').checked=!!f.bold;document.getElementById('italic').checked=!!f.italic;
+  document.getElementById('underline').checked=!!f.underline;document.getElementById('strike').checked=!!f.strike;
+  document.getElementById('hAlign').value=al.horizontal||'left';document.getElementById('vAlign').value=al.vertical||'top';
+  document.getElementById('wrap').checked=!!al.wrap_text;
+  document.getElementById('bTop').checked=!!bd.top;document.getElementById('bBottom').checked=!!bd.bottom;
+  document.getElementById('bLeft').checked=!!bd.left;document.getElementById('bRight').checked=!!bd.right;
+  document.getElementById('rowHeight').value=numOr(GRID.row_heights[r1],15);document.getElementById('colWidth').value=numOr(GRID.col_widths[c1],8.43);
+  updateFontHint();
+}
+function focusCell(r,c,e){if(suppressFocusSelection)return;if(e&&e.shiftKey){sel.r2=r;sel.c2=c;activePos={r,c};}else{sel={r1:r,c1:c,r2:r,c2:c};selectionAnchor={r,c};activePos={r,c};}renderSelection('Selected '+formatRange());}
+function selectCell(r,c,e){if(e&&e.shiftKey){sel.r2=r;sel.c2=c;activePos={r,c};}else{sel={r1:r,c1:c,r2:r,c2:c};selectionAnchor={r,c};activePos={r,c};}renderSelection('Selected '+formatRange());}
+function selectAll(e){
+  ensureShape();sel={r1:0,c1:0,r2:rowCount()-1,c2:colCount()-1};selectionAnchor={r:0,c:0};activePos={r:0,c:0};
+  renderSelection('Selected all '+rowCount()+' rows x '+colCount()+' columns ('+formatRange()+')');
+}
+function selectRow(r,e){
+  activePos={r,c:0};
+  if(e&&e.shiftKey){sel.r1=clamp(Math.min(selectionAnchor.r,r),0,rowCount()-1);sel.r2=clamp(Math.max(selectionAnchor.r,r),0,rowCount()-1);sel.c1=0;sel.c2=colCount()-1;}
+  else{selectionAnchor={r,c:0};sel={r1:r,c1:0,r2:r,c2:colCount()-1};}
+  renderSelection('Selected row '+(r+1)+' ('+formatRange()+')');
+}
+function selectColumn(c,e){
+  activePos={r:0,c};
+  if(e&&e.shiftKey){sel.c1=clamp(Math.min(selectionAnchor.c,c),0,colCount()-1);sel.c2=clamp(Math.max(selectionAnchor.c,c),0,colCount()-1);sel.r1=0;sel.r2=rowCount()-1;}
+  else{selectionAnchor={r:0,c};sel={r1:0,c1:c,r2:rowCount()-1,c2:c};}
+  renderSelection('Selected column '+colLabel(c)+' ('+formatRange()+')');
+}
+function startDrag(r,c,e){
+  if(e&&e.button!==0)return;
+  dragging=true;
+  if(e&&e.shiftKey){activePos={r,c};sel={r1:Math.min(selectionAnchor.r,r),c1:Math.min(selectionAnchor.c,c),r2:Math.max(selectionAnchor.r,r),c2:Math.max(selectionAnchor.c,c)};}
+  else{selectionAnchor={r,c};activePos={r,c};sel={r1:r,c1:c,r2:r,c2:c};}
+  renderSelection('Selected '+formatRange());
+}
+function extendDrag(r,c){
+  if(!dragging)return;
+  const a=selectionAnchor;
+  sel={r1:Math.min(a.r,r),c1:Math.min(a.c,c),r2:Math.max(a.r,r),c2:Math.max(a.c,c)};
+  activePos={r,c};renderSelection('Selected '+formatRange());
+}
+function handleGridKey(e){
+  const key=String(e.key||'');
+  if((e.ctrlKey||e.metaKey)&&key.toLowerCase()==='a'){e.preventDefault();selectAll();return;}
+  if(e.ctrlKey&&key===' '){e.preventDefault();selectColumn(activePos.c);return;}
+  if(e.shiftKey&&key===' '){e.preventDefault();selectRow(activePos.r);return;}
+  if(key==='Escape'){e.preventDefault();sel={r1:activePos.r,c1:activePos.c,r2:activePos.r,c2:activePos.c};render();focusActiveCell();return;}
+  let r=activePos.r,c=activePos.c,jump=false;
+  if(key==='ArrowRight'){c++;jump=!!(e.ctrlKey||e.metaKey);}
+  else if(key==='ArrowLeft'){c--;jump=!!(e.ctrlKey||e.metaKey);}
+  else if(key==='ArrowDown'){r++;jump=!!(e.ctrlKey||e.metaKey);}
+  else if(key==='ArrowUp'){r--;jump=!!(e.ctrlKey||e.metaKey);}
+  else if(key==='Enter'){r++;}
+  else if(key==='Tab'){c++;}
+  else if(key==='Home'){c=e.ctrlKey||e.metaKey?0:0;if(e.ctrlKey||e.metaKey)r=0;}
+  else if(key==='End'){c=colCount()-1;if(e.ctrlKey||e.metaKey)r=rowCount()-1;}
+  else return;
+  e.preventDefault();
+  const target=jump?jumpCell(clamp(r,0,rowCount()-1),clamp(c,0,colCount()-1),r-activePos.r,c-activePos.c):{r:clamp(r,0,rowCount()-1),c:clamp(c,0,colCount()-1)};
+  if(e.shiftKey){sel={r1:Math.min(selectionAnchor.r,target.r),c1:Math.min(selectionAnchor.c,target.c),r2:Math.max(selectionAnchor.r,target.r),c2:Math.max(selectionAnchor.c,target.c)};}
+  else{selectionAnchor=target;sel={r1:target.r,c1:target.c,r2:target.r,c2:target.c};}
+  activePos=target;render();focusActiveCell();setStatus('Selected '+formatRange());
+}
+function parseRange(text){
+  const raw=String(text||'').trim().toUpperCase().replace(/\s+/g,'');
+  if(!raw)return null;
+  const parts=raw.split(':');if(parts.length>2)return null;
+  const parsePart=part=>{
+    const match=/^([A-Z]*)(\d+)$/.exec(part);if(!match)return null;
+    const row=Number(match[2])-1;if(!Number.isFinite(row)||row<0)return null;
+    const col=match[1]?colIndex(match[1]):null;
+    return {r:row,c:col};
+  };
+  const a=parsePart(parts[0]);if(!a)return null;
+  const b=parts.length===2?parsePart(parts[1]):a;if(!b)return null;
+  const c1=a.c===null?clamp(numOr(document.getElementById('c1').value,1)-1,0,colCount()-1):clamp(a.c,0,colCount()-1);
+  const c2=b.c===null?c1:clamp(b.c,0,colCount()-1);
+  return {r1:clamp(a.r,0,rowCount()-1),r2:clamp(b.r,0,rowCount()-1),c1,c2};
+}
+function applySelectionFromInputs(){
+  ensureShape();
+  const text=String(document.getElementById('rangeText').value||'').trim();
+  let picked=null;
+  if(rangeSource==='range'&&text){
+    picked=parseRange(text);
+    if(!picked){setStatus('NAQ-969 · Enter a valid range such as B2:D4.');return;}
+  }else{
+    picked={r1:clamp(numOr(document.getElementById('r1').value,1)-1,0,rowCount()-1),r2:clamp(numOr(document.getElementById('r2').value,1)-1,0,rowCount()-1),c1:clamp(numOr(document.getElementById('c1').value,1)-1,0,colCount()-1),c2:clamp(numOr(document.getElementById('c2').value,1)-1,0,colCount()-1)};
+  }
+  sel=picked;render();setStatus('Range selected: '+formatRange());
+}
+function editCell(r,c,v){ensureShape();if(!GRID.rows[r])return;if(!GRID.rows[r][c])GRID.rows[r][c]=defaultCell();GRID.rows[r][c].value=v;}
+function applyFormat(){
+  const {r1,c1,r2,c2}=getRange();
+  const patch={font:{name:document.getElementById('fontName').value||'Calibri',size:numOr(document.getElementById('fontSize').value,11),bold:document.getElementById('bold').checked,italic:document.getElementById('italic').checked,underline:document.getElementById('underline').checked,strike:document.getElementById('strike').checked,color:normColor(document.getElementById('textColor').value)||'000000'},fill:{color:normColor(document.getElementById('fillColor').value)},align:{horizontal:document.getElementById('hAlign').value,vertical:document.getElementById('vAlign').value,wrap_text:document.getElementById('wrap').checked},border:{top:document.getElementById('bTop').checked,bottom:document.getElementById('bBottom').checked,left:document.getElementById('bLeft').checked,right:document.getElementById('bRight').checked,color:normColor(document.getElementById('textColor').value)||'000000'}};
+  for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++){if(!GRID.rows[r][c])GRID.rows[r][c]=defaultCell();const st=GRID.rows[r][c].style||(GRID.rows[r][c].style={});for(const group of Object.keys(patch))st[group]=Object.assign({},st[group]||{},patch[group]);}
+  render();setStatus('Formatting applied to '+formatRange()+'.');
+}
+function clearFormat(){const {r1,c1,r2,c2}=getRange();for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++){if(!GRID.rows[r][c])GRID.rows[r][c]=defaultCell();GRID.rows[r][c].style=defaultCell().style;}render();setStatus('Formatting cleared.');}
+function applySize(){const {r1,c1}=getRange();GRID.row_heights[r1]=clamp(numOr(document.getElementById('rowHeight').value,15),10,120);GRID.col_widths[c1]=clamp(numOr(document.getElementById('colWidth').value,8.43),2,80);render();setStatus('Row height / column width applied.');}
+function addRow(){
+  const {r1}=getRange();const cols=colCount();const row=[];for(let i=0;i<cols;i++)row.push(defaultCell());
+  GRID.merges=(GRID.merges||[]).map(m=>{m=Object.assign({},m);if(m.min_row-1>=r1){m.min_row++;m.max_row++;}else if(m.max_row-1>=r1)m.max_row++;return m;});
+  GRID.rows.splice(r1,0,row);GRID.row_heights.splice(r1,0,15);sel={r1:r1,c1:sel.c1,r2:r1,c2:sel.c2};render();setStatus('Row added.');
+}
+function removeRow(){
+  const {r1}=getRange();if(rowCount()<=1)return;
+  GRID.merges=(GRID.merges||[]).filter(m=>!(m.min_row-1===r1&&m.max_row-1===r1)).map(m=>{m=Object.assign({},m);if(m.min_row-1>r1)m.min_row--;if(m.max_row-1>r1)m.max_row--;return m;});
+  GRID.rows.splice(r1,1);GRID.row_heights.splice(r1,1);const row=clamp(r1,0,rowCount()-1);sel={r1:row,c1:sel.c1,r2:row,c2:sel.c2};render();setStatus('Row removed.');
+}
+function addCol(){
+  const {c1}=getRange();
+  GRID.merges=(GRID.merges||[]).map(m=>{m=Object.assign({},m);if(m.min_col-1>=c1){m.min_col++;m.max_col++;}else if(m.max_col-1>=c1)m.max_col++;return m;});
+  GRID.rows.forEach(r=>r.splice(c1,0,defaultCell()));GRID.col_widths.splice(c1,0,8.43);sel={r1:sel.r1,c1:c1,r2:sel.r2,c2:c1};render();setStatus('Column added.');
+}
+function removeCol(){
+  const {c1}=getRange();if(colCount()<=1)return;
+  GRID.merges=(GRID.merges||[]).filter(m=>!(m.min_col-1===c1&&m.max_col-1===c1)).map(m=>{m=Object.assign({},m);if(m.min_col-1>c1)m.min_col--;if(m.max_col-1>c1)m.max_col--;return m;});
+  GRID.rows.forEach(r=>r.splice(c1,1));GRID.col_widths.splice(c1,1);const col=clamp(c1,0,colCount()-1);sel={r1:sel.r1,c1:col,r2:sel.r2,c2:col};render();setStatus('Column removed.');
+}
+function mergeCells(){
+  const {r1,c1,r2,c2}=getRange();
+  if(r1===r2&&c1===c2){setStatus('NAQ-970 · Select more than one cell before merging.');return;}
+  const wanted={min_row:r1+1,min_col:c1+1,max_row:r2+1,max_col:c2+1};
+  normalizeMerges();
+  GRID.merges=(GRID.merges||[]).filter(m=>!mergesOverlap(m,wanted));
+  GRID.merges.push(wanted);normalizeMerges();render();setStatus('Merged '+formatRange()+'. The merged area is now shown here and exported to Excel/PDF.');
+}
+function unmergeCells(){
+  const {r1,c1,r2,c2}=getRange();const wanted={min_row:r1+1,min_col:c1+1,max_row:r2+1,max_col:c2+1};
+  normalizeMerges();GRID.merges=(GRID.merges||[]).filter(m=>!mergesOverlap(m,wanted));
+  render();setStatus('Unmerged '+formatRange()+'.');
+}
+async function saveGrid(){
+  try{normalizeMerges();const resp=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(GRID)});const data=await resp.json().catch(()=>({}));if(!resp.ok)throw new Error(data.error||('HTTP '+resp.status));setStatus('Saved to app. Return to Land Office and click Import web grid.');alert('Grid saved to Land Office. Return to the app and click "Import web grid".');}
+  catch(err){const msg='NAQ-966 · Save failed: '+(err&&err.message?err.message:String(err));setStatus(msg);alert(msg);}
+}
+function downloadJson(){normalizeMerges();const blob=new Blob([JSON.stringify(GRID,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='naqsha_grid.json';a.click();URL.revokeObjectURL(a.href);}
+function setFontHint(msg){document.getElementById('fontHint').textContent=msg;}
+async function loadFonts(){
+  try{
+    const resp=await fetch('/fonts.json');
+    if(!resp.ok)throw new Error('HTTP '+resp.status);
+    const data=await resp.json();
+    if(data.error)setFontHint(data.error);
+    FONT_HINTS={
+      items:Array.isArray(data.items)?data.items:[],
+      urdu_fonts:Array.isArray(data.urdu_fonts)?data.urdu_fonts:[],
+      families:(data.families&&typeof data.families==='object')?data.families:{},
+      count:Number(data.count||0),
+    };
+    const list=document.getElementById('fontList');
+    list.innerHTML='';
+    for(const item of FONT_HINTS.items){
+      const opt=document.createElement('option');
+      opt.value=item.family||item.key||'';
+      opt.label=(item.family||item.key||'')+' ('+(item.key||'')+')';
+      list.appendChild(opt);
+    }
+    if(FONT_HINTS.count){
+      const verified=FONT_HINTS.urdu_fonts.length;
+      setFontHint('Detected '+FONT_HINTS.count+' installed fonts'+(verified?'; '+verified+' Urdu-verified. Type a name to filter.':'. No Urdu-verified fonts detected.'));
+    }else if(!data.error){
+      setFontHint('No installed font list is available in this browser session.');
+    }
+    updateFontHint();
+    render();  // apply discovered family names to the grid cells
+  }catch(err){setFontHint('NAQ-971 · Font list unavailable: '+(err&&err.message?err.message:String(err)));}
+}
+function updateFontHint(){
+  if(!FONT_HINTS.count)return;
+  const query=String(document.getElementById('fontName').value||'').trim().toLowerCase();
+  if(!query){setFontHint('Detected '+FONT_HINTS.count+' fonts; type a name to filter.');return;}
+  const verified=new Set(FONT_HINTS.urdu_fonts||[]);
+  const matches=(FONT_HINTS.items||[]).filter(f=>String((f.key||'')+' '+(f.label||'')+' '+(f.family||'')).toLowerCase().includes(query)).slice(0,6);
+  if(!matches.length){setFontHint('No installed font matches "'+query+'". You can still type a family name; the grid PDF uses the saved Naqsha PDF font as a fallback.');return;}
+  setFontHint('Matches: '+matches.map(f=>(f.family||f.key)+' ['+f.key+']'+(verified.has(f.key)?' (Urdu verified)':(f.urdu_hint?' (Urdu name hint)':''))).join(', '));
+}
+async function load(){
+  try{
+    let data=EMBEDDED_GRID;
+    if(!data){const resp=await fetch('/grid.json');if(!resp.ok)throw new Error('HTTP '+resp.status);data=await resp.json();}
+    GRID=data;ensureShape();sel={r1:0,c1:0,r2:0,c2:0};render();setStatus('Grid loaded.');
+  }catch(err){console.error(err);ensureShape();render();setStatus('NAQ-967 · Load failed: '+(err&&err.message?err.message:String(err))+' (showing empty grid)');}
+}
+try{ensureShape();render();}catch(e){document.getElementById('gridWrap').textContent='NAQ-968 · Render error: '+(e&&e.message?e.message:String(e));}
+document.getElementById('gridWrap').addEventListener('keydown',handleGridKey);
+window.addEventListener('mouseup',()=>{dragging=false;});
+load();
+loadFonts();
+</script>
+</body>
+</html>

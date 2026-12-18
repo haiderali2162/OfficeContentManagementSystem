@@ -1392,7 +1392,7 @@ def _open_bay_pdf_options_dialog(
         value=str(settings.get("pdf_export_mode") or "legacy"),
         options=[
             ft.DropdownOption(key="legacy", text="Legacy (current output)"),
-            ft.DropdownOption(key="new", text="New layout (rewritten; falls back to legacy until ready)"),
+            ft.DropdownOption(key="new", text="New layout (side-by-side)"),
         ],
         width=440,
     )
@@ -1422,9 +1422,8 @@ def _open_bay_pdf_options_dialog(
             ft.Column([
                 ft.Text(
                     "Legacy keeps the current Bay PDF/Excel output. New layout "
-                    "is reserved for the rewritten export and currently uses "
-                    "the legacy output until Stage B/C is completed. Direction "
-                    "applies to PDF output (default: left to right).",
+                    "uses the side-by-side previous-vs-current export (Bay). "
+                    "Direction applies to PDF output (default: left to right).",
                     size=11, color="#64748B", selectable=True,
                 ),
                 mode_dropdown,
@@ -1433,8 +1432,521 @@ def _open_bay_pdf_options_dialog(
             width=520,
         ),
         actions=[
+            ft.TextButton("Layout editor...", on_click=lambda _: _open_export_layout_editor_dialog(page, get_settings=get_settings, on_save=on_save, form_label=form_label, page_rtl=page_rtl)),
             ft.TextButton("Cancel", on_click=lambda _: page.pop_dialog()),
             ft.FilledButton("Save PDF options", on_click=save_layout),
+        ],
+    ))
+
+
+
+def _open_export_grid_editor_dialog(
+    page: ft.Page,
+    *,
+    get_workbook_bytes,
+    default_filename: str,
+    form_label: str,
+    page_rtl: bool = False,
+    save_excel_payload=None,
+    save_pdf_payload=None,
+    format_ui_error=None,
+    pdf_settings: dict | None = None,
+) -> None:
+    """Excel-like pre-export grid editor (values + basic formatting)."""
+    from services import export_grid_service
+    import openpyxl
+    from io import BytesIO
+    from typing import Any
+    _fmt = format_ui_error or (lambda code, action, exc: f"{code}: Could not {action}: {exc}")
+
+    status = ft.Text("", size=11, color="#64748B", selectable=True)
+    grid_state: dict[str, Any] = {"grid": None, "web_session": None}
+    sel_row = ft.TextField(label="Row (1-based)", value="1", width=90, dense=True)
+    sel_col = ft.TextField(label="Col (1-based)", value="1", width=90, dense=True)
+    sel_row2 = ft.TextField(label="To row", value="1", width=90, dense=True)
+    sel_col2 = ft.TextField(label="To col", value="1", width=90, dense=True)
+    cell_value = ft.TextField(label="Cell value", value="", width=260, dense=True)
+    font_name = ft.TextField(label="Font", value="Calibri", width=120, dense=True)
+    font_size = ft.TextField(label="Size", value="11", width=70, dense=True)
+    text_color = ft.TextField(label="Text color #RRGGBB", value="000000", width=130, dense=True)
+    fill_color = ft.TextField(label="Fill #RRGGBB", value="", width=120, dense=True)
+    col_width = ft.TextField(label="Col width", value="8.43", width=90, dense=True)
+    row_height = ft.TextField(label="Row height", value="15", width=90, dense=True)
+    bold = ft.Checkbox(label="Bold", value=False)
+    italic = ft.Checkbox(label="Italic", value=False)
+    underline = ft.Checkbox(label="Underline", value=False)
+    strike = ft.Checkbox(label="Strike", value=False)
+    wrap = ft.Checkbox(label="Wrap", value=False)
+    b_top = ft.Checkbox(label="Top border", value=False)
+    b_bottom = ft.Checkbox(label="Bottom border", value=False)
+    b_left = ft.Checkbox(label="Left border", value=False)
+    b_right = ft.Checkbox(label="Right border", value=False)
+    h_align = ft.Dropdown(label="H align", value="left", width=110, dense=True, options=[ft.dropdown.Option(x,x.capitalize()) for x in ["left","center","right","justify"]])
+    v_align = ft.Dropdown(label="V align", value="top", width=110, dense=True, options=[ft.dropdown.Option(x,x.capitalize()) for x in ["top","center","bottom"]])
+    grid_host = ft.Column([], scroll=ft.ScrollMode.AUTO, spacing=2, tight=True)
+
+    def _idx(tf, default=1):
+        try: return max(1, int(float(str(tf.value or default))))
+        except Exception: return default
+
+    def _selection():
+        r1,c1,r2,c2 = _idx(sel_row)-1, _idx(sel_col)-1, _idx(sel_row2)-1, _idx(sel_col2)-1
+        return r1,c1,r2,c2
+
+    def _load_selected_into_controls():
+        g = grid_state.get("grid")
+        if not g: return
+        r,c,_,_ = _selection()
+        rows = g.get("rows") or []
+        if r < len(rows) and c < len((rows[r] if rows else [])):
+            cell = rows[r][c]
+            cell_value.value = str(cell.get("value", ""))
+            st = (cell.get("style") or {})
+            f = st.get("font") or {}
+            font_name.value = str(f.get("name") or "Calibri")
+            font_size.value = str(f.get("size") or 11)
+            bold.value = bool(f.get("bold"))
+            italic.value = bool(f.get("italic"))
+            underline.value = bool(f.get("underline"))
+            strike.value = bool(f.get("strike"))
+            text_color.value = str(f.get("color") or "000000")
+            fill_color.value = str((st.get("fill") or {}).get("color") or "")
+            al = st.get("align") or {}
+            h_align.value = str(al.get("horizontal") or "left")
+            v_align.value = str(al.get("vertical") or "top")
+            wrap.value = bool(al.get("wrap_text"))
+            bd = st.get("border") or {}
+            b_top.value = bool(bd.get("top")); b_bottom.value = bool(bd.get("bottom"))
+            b_left.value = bool(bd.get("left")); b_right.value = bool(bd.get("right"))
+            col_width.value = str((g.get("col_widths") or [8.43])[c] if c < len(g.get("col_widths") or []) else 8.43)
+            row_height.value = str((g.get("row_heights") or [15])[r] if r < len(g.get("row_heights") or []) else 15)
+
+    def render_grid():
+        g = grid_state.get("grid")
+        grid_host.controls.clear()
+        if not g:
+            grid_host.controls.append(ft.Text("No grid loaded.", size=11, color="#64748B"))
+            return
+        rows = g.get("rows") or []
+        col_widths = g.get("col_widths") or []
+        # header row
+        hdr = [ft.Container(ft.Text("#", size=10, weight=ft.FontWeight.BOLD), width=36, padding=4)]
+        for ci in range(len(col_widths)):
+            hdr.append(ft.Container(ft.Text(str(ci+1), size=10, weight=ft.FontWeight.BOLD), width=max(55, min(180, int(float(col_widths[ci]) * 7))), padding=4, bgcolor="#E2E8F0", border=ft.Border.all(1, "#CBD5E1")))
+        grid_host.controls.append(ft.Row(hdr, spacing=1, tight=True))
+        max_view_rows = min(len(rows), 60)
+        for ri in range(max_view_rows):
+            row_controls = [ft.Container(ft.Text(str(ri+1), size=10), width=36, padding=4, bgcolor="#F8FAFC", border=ft.Border.all(1, "#E2E8F0"))]
+            for ci, cell in enumerate(rows[ri]):
+                w = max(55, min(180, int(float(col_widths[ci]) * 7))) if ci < len(col_widths) else 80
+                st = (cell.get("style") or {}).get("font") or {}
+                txt = str(cell.get("value", ""))
+                def _make_click(rr=ri, cc=ci):
+                    def _click(_=None):
+                        sel_row.value = str(rr+1); sel_col.value = str(cc+1)
+                        sel_row2.value = str(rr+1); sel_col2.value = str(cc+1)
+                        _load_selected_into_controls()
+                        status.value = f"Selected cell R{rr+1}C{cc+1}."
+                        page.update()
+                    return _click
+                row_controls.append(ft.Container(
+                    ft.Text(txt[:60], size=10, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS,
+                            weight=ft.FontWeight.BOLD if st.get("bold") else None,
+                            italic=bool(st.get("italic")),
+                            color="#0F172A"),
+                    width=w, padding=4, border=ft.Border.all(1, "#CBD5E1"), bgcolor="#FFFFFF",
+                    on_click=_make_click(),
+                ))
+            grid_host.controls.append(ft.Row(row_controls, spacing=1, tight=True, vertical_alignment=ft.CrossAxisAlignment.START))
+        if len(rows) > max_view_rows:
+            grid_host.controls.append(ft.Text(f"Showing first {max_view_rows} of {len(rows)} rows. Use row controls to add/remove/edit any row by number.", size=10, color="#64748B"))
+
+    def refresh(msg: str | None = None):
+        if msg is not None:
+            status.value = msg
+        render_grid()
+        page.update()
+
+    def load_grid(_=None):
+        try:
+            wb_bytes = get_workbook_bytes()
+            wb = openpyxl.load_workbook(BytesIO(wb_bytes))
+            g = export_grid_service.workbook_to_grid(wb)
+            export_grid_service.ensure_grid_shape(g)
+            grid_state["grid"] = g
+            sel_row.value = "1"; sel_col.value = "1"
+            sel_row2.value = "1"; sel_col2.value = "1"
+            _load_selected_into_controls()
+            refresh(f"Loaded grid: {len(g['rows'])} rows x {len(g['col_widths'])} cols. Click a cell to select. Use Extend selection or row/col range for multi-cell formatting.")
+        except Exception as exc:
+            status.value = _fmt('NAQ-963', 'load export grid', exc)
+            page.update()
+
+    def apply_cell_value(_=None):
+        g = grid_state.get("grid")
+        if not g: return
+        r,c,_,_ = _selection()
+        export_grid_service.set_cell_value(g, r, c, str(cell_value.value or ""))
+        refresh(f"Updated cell R{r+1}C{c+1}.")
+
+    def apply_style(_=None):
+        g = grid_state.get("grid")
+        if not g: return
+        r1,c1,r2,c2 = _selection()
+        try: fsize = float(font_size.value or 11)
+        except Exception: fsize = 11.0
+        patch = {
+            "font": {"name": str(font_name.value or "Calibri"), "size": fsize, "bold": bool(bold.value), "italic": bool(italic.value), "underline": bool(underline.value), "strike": bool(strike.value), "color": str(text_color.value or "000000").lstrip("#")},
+            "fill": {"color": str(fill_color.value or "").lstrip("#")},
+            "align": {"horizontal": str(h_align.value or "left"), "vertical": str(v_align.value or "top"), "wrap_text": bool(wrap.value)},
+            "border": {"top": bool(b_top.value), "bottom": bool(b_bottom.value), "left": bool(b_left.value), "right": bool(b_right.value), "color": str(text_color.value or "000000").lstrip("#")},
+        }
+        export_grid_service.apply_style(g, r1, c1, r2, c2, patch)
+        refresh(f"Applied formatting to R{r1+1}C{c1+1}:R{r2+1}C{c2+1}.")
+
+    def apply_size(_=None):
+        g = grid_state.get("grid")
+        if not g: return
+        r,c,_,_ = _selection()
+        try: cw = float(col_width.value or 8.43)
+        except Exception: cw = 8.43
+        try: rh = float(row_height.value or 15)
+        except Exception: rh = 15.0
+        if 0 <= c < len(g.get("col_widths") or []): g["col_widths"][c] = max(2.0, min(80.0, cw))
+        if 0 <= r < len(g.get("row_heights") or []): g["row_heights"][r] = max(10.0, min(120.0, rh))
+        refresh(f"Updated row {r+1} height / column {c+1} width.")
+
+    def add_row_click(_=None):
+        g = grid_state.get("grid")
+        if not g: return
+        export_grid_service.add_row(g, _idx(sel_row)-1)
+        refresh("Row added.")
+    def remove_row_click(_=None):
+        g = grid_state.get("grid")
+        if not g: return
+        export_grid_service.remove_row(g, _idx(sel_row)-1)
+        refresh("Row removed.")
+    def add_col_click(_=None):
+        g = grid_state.get("grid")
+        if not g: return
+        export_grid_service.add_col(g, _idx(sel_col)-1)
+        refresh("Column added.")
+    def remove_col_click(_=None):
+        g = grid_state.get("grid")
+        if not g: return
+        export_grid_service.remove_col(g, _idx(sel_col)-1)
+        refresh("Column removed.")
+    def merge_click(_=None):
+        g = grid_state.get("grid")
+        if not g: return
+        r1,c1,r2,c2 = _selection()
+        export_grid_service.merge_cells(g, r1,c1,r2,c2)
+        refresh("Cells merged.")
+    def unmerge_click(_=None):
+        g = grid_state.get("grid")
+        if not g: return
+        r1,c1,r2,c2 = _selection()
+        export_grid_service.unmerge_cells(g, r1,c1,r2,c2)
+        refresh("Cells unmerged.")
+
+    def open_web_grid(_=None):
+        g = grid_state.get("grid")
+        if not g:
+            status.value = "Load the grid first."; page.update(); return
+        try:
+            from services import web_grid_editor_service
+            sess = grid_state.get("web_session")
+            if sess is not None:
+                try: web_grid_editor_service.stop_session(sess)
+                except Exception: pass
+            sess = web_grid_editor_service.start_session(g, title=f"{form_label} Grid Editor")
+            grid_state["web_session"] = sess
+            web_grid_editor_service.open_session(sess)
+            status.value = f"Web grid editor opened at {sess.url}. Edit there, click 'Save to app', then click 'Import web grid'."
+        except Exception as exc:
+            status.value = _fmt('NAQ-964', 'open web grid editor', exc)
+        page.update()
+
+    def import_web_grid(_=None):
+        sess = grid_state.get("web_session")
+        if sess is None:
+            status.value = "Open the web grid editor first."; page.update(); return
+        saved = getattr(sess, "saved_grid", None)
+        if not saved:
+            status.value = "No saved grid received yet. In the web editor click 'Save to app', then try again."; page.update(); return
+        try:
+            from services import export_grid_service as _egs
+            _egs.ensure_grid_shape(saved)
+            grid_state["grid"] = saved
+            refresh("Imported edited grid from web editor.")
+        except Exception as exc:
+            status.value = _fmt('NAQ-965', 'import web grid', exc)
+            page.update()
+
+    async def export_excel(_=None):
+        g = grid_state.get("grid")
+        if not g:
+            status.value = "Load the grid first."; page.update(); return
+        try:
+            payload = await asyncio.to_thread(export_grid_service.grid_to_excel_bytes, g)
+            if save_excel_payload is None:
+                status.value = 'Excel save is not available in this context.'
+            else:
+                dest = await save_excel_payload(payload, default_filename)
+                status.value = f"Excel saved to {dest}." if dest else "Excel save cancelled."
+        except Exception as exc:
+            status.value = _fmt('NAQ-961', 'export edited grid to Excel', exc)
+        page.update()
+
+    async def export_pdf_grid(_=None):
+        g = grid_state.get("grid")
+        if not g:
+            status.value = "Load the grid first."; page.update(); return
+        try:
+            payload = await asyncio.to_thread(
+                export_grid_service.grid_to_simple_pdf_bytes,
+                g, form_label, pdf_settings,
+            )
+            fname = default_filename.rsplit('.',1)[0] + '.pdf'
+            if save_pdf_payload is None:
+                status.value = 'PDF save is not available in this context.'
+            else:
+                dest = await save_pdf_payload(payload, fname)
+                status.value = f"PDF saved to {dest}." if dest else "PDF save cancelled."
+        except Exception as exc:
+            status.value = _fmt('NAQ-962', 'export edited grid to PDF', exc)
+        page.update()
+
+    selected_label = ft.Text("Selected: R1C1", size=11, weight=ft.FontWeight.BOLD, color="#1D4ED8")
+    extend_selection = ft.Checkbox(label="Extend selection (multi-cell range)", value=False)
+
+    def _mark_selection(rr, cc, rr2=None, cc2=None, extend=False):
+        if extend and rr2 is None and cc2 is None:
+            # extend from current start
+            sr = _idx(sel_row)-1; sc = _idx(sel_col)-1
+            sel_row.value = str(sr+1); sel_col.value = str(sc+1)
+            sel_row2.value = str(rr+1); sel_col2.value = str(cc+1)
+        else:
+            sel_row.value = str(rr+1); sel_col.value = str(cc+1)
+            sel_row2.value = str((rr2 if rr2 is not None else rr)+1)
+            sel_col2.value = str((cc2 if cc2 is not None else cc)+1)
+        _load_selected_into_controls()
+        r1,c1,r2,c2 = _selection()
+        same = (r1==r2 and c1==c2)
+        selected_label.value = f"Selected: R{r1+1}C{c1+1}" + ("" if same else f" to R{r2+1}C{c2+1}")
+        status.value = selected_label.value
+        try:
+            page.update()
+        except Exception:
+            pass
+
+    # patch render_grid to use inline TextFields and visible selection
+    def render_grid_editable():
+        g = grid_state.get("grid")
+        grid_host.controls.clear()
+        if not g:
+            grid_host.controls.append(ft.Text("No grid loaded.", size=11, color="#64748B"))
+            return
+        rows = g.get("rows") or []
+        col_widths = g.get("col_widths") or []
+        if not rows or not col_widths:
+            grid_host.controls.append(ft.Text("Grid is empty (no rows/columns). Try Reload from export.", size=11, color="#B91C1C"))
+            return
+        sr, sc, sr2, sc2 = _selection()
+        rmin, rmax = sorted((sr, sr2))
+        cmin, cmax = sorted((sc, sc2))
+        hdr = [ft.Container(ft.Text("#", size=10, weight=ft.FontWeight.BOLD), width=36, padding=4)]
+        for ci in range(len(col_widths)):
+            hdr.append(ft.Container(ft.Text(str(ci+1), size=10, weight=ft.FontWeight.BOLD), width=max(70, min(180, int(float(col_widths[ci]) * 7))), padding=4, bgcolor="#E2E8F0", border=ft.Border.all(1, "#CBD5E1")))
+        grid_host.controls.append(ft.Row(hdr, spacing=1, tight=True))
+        max_view_rows = min(len(rows), 60)
+        for ri in range(max_view_rows):
+            row_controls = [ft.Container(ft.Text(str(ri+1), size=10), width=36, padding=4, bgcolor="#F8FAFC", border=ft.Border.all(1, "#E2E8F0"))]
+            for ci, cell in enumerate(rows[ri]):
+                w = max(70, min(180, int(float(col_widths[ci]) * 7))) if ci < len(col_widths) else 90
+                is_sel = (rmin <= ri <= rmax and cmin <= ci <= cmax)
+                txt = str(cell.get("value", ""))
+                def _make_change(rr=ri, cc=ci):
+                    def _chg(e):
+                        gg = grid_state.get("grid")
+                        if gg:
+                            export_grid_service.set_cell_value(gg, rr, cc, str(e.control.value or ""))
+                    return _chg
+                def _make_focus(rr=ri, cc=ci):
+                    def _focus(_=None):
+                        extending = bool(extend_selection.value)
+                        _mark_selection(rr, cc, extend=extending)
+                        if extending:
+                            render_grid()
+                            try: page.update()
+                            except Exception: pass
+                    return _focus
+                row_controls.append(ft.Container(
+                    ft.TextField(
+                        value=txt,
+                        dense=True,
+                        multiline=False,
+                        text_size=11,
+                        border=ft.InputBorder.NONE,
+                        content_padding=ft.Padding(4, 4, 4, 4),
+                        on_change=_make_change(),
+                        on_focus=_make_focus(),
+                    ),
+                    width=w,
+                    padding=0,
+                    border=ft.Border.all(2 if is_sel else 1, "#2563EB" if is_sel else "#CBD5E1"),
+                    bgcolor="#DBEAFE" if is_sel else "#FFFFFF",
+                ))
+            grid_host.controls.append(ft.Row(row_controls, spacing=1, tight=True, vertical_alignment=ft.CrossAxisAlignment.START))
+        if len(rows) > max_view_rows:
+            grid_host.controls.append(ft.Text(f"Showing first {max_view_rows} of {len(rows)} rows. Use row controls to add/remove/edit any row by number.", size=10, color="#64748B"))
+
+    # replace render_grid used by refresh/load
+    def render_grid():
+        render_grid_editable()
+
+    def close_dialog(_=None):
+        sess = grid_state.get("web_session")
+        if sess is not None:
+            try:
+                from services import web_grid_editor_service
+                web_grid_editor_service.stop_session(sess)
+            except Exception:
+                pass
+            grid_state["web_session"] = None
+        page.pop_dialog()
+
+    def show_range(_=None):
+        r1,c1,r2,c2 = _selection()
+        same = (r1==r2 and c1==c2)
+        selected_label.value = f"Selected: R{r1+1}C{c1+1}" + ("" if same else f" to R{r2+1}C{c2+1}")
+        _load_selected_into_controls()
+        refresh(selected_label.value)
+
+    # Keep controls in wrapped rows (not expand containers). The earlier two
+    # expanding child containers could occupy the dialog with an empty grey box
+    # in Flet 1.0.4; rows below stay visible and still group the options.
+    format_grid = ft.Container(
+        ft.Column([
+            ft.Text("Selection / Range", size=11, weight=ft.FontWeight.BOLD, color="#334155"),
+            ft.Row([selected_label, extend_selection, ft.OutlinedButton("Show range", on_click=show_range)], wrap=True, spacing=8),
+            ft.Row([sel_row, sel_col, sel_row2, sel_col2], wrap=True, spacing=6),
+            ft.Row([cell_value, ft.OutlinedButton("Apply value", on_click=apply_cell_value)], wrap=True, spacing=6),
+            ft.Text("Formatting (applies to selected range)", size=11, weight=ft.FontWeight.BOLD, color="#334155"),
+            ft.Row([font_name, font_size, text_color, fill_color, h_align, v_align], wrap=True, spacing=6),
+            ft.Row([bold, italic, underline, strike, wrap], wrap=True, spacing=10),
+            ft.Row([b_top, b_bottom, b_left, b_right, ft.FilledButton("Apply format", on_click=apply_style)], wrap=True, spacing=8),
+            ft.Text("Rows / Columns / Size", size=11, weight=ft.FontWeight.BOLD, color="#334155"),
+            ft.Row([col_width, row_height, ft.OutlinedButton("Apply size", on_click=apply_size)], wrap=True, spacing=6),
+            ft.Row([
+                ft.OutlinedButton("Add row", on_click=add_row_click),
+                ft.OutlinedButton("Remove row", on_click=remove_row_click),
+                ft.OutlinedButton("Add col", on_click=add_col_click),
+                ft.OutlinedButton("Remove col", on_click=remove_col_click),
+                ft.OutlinedButton("Merge", on_click=merge_click),
+                ft.OutlinedButton("Unmerge", on_click=unmerge_click),
+                ft.OutlinedButton("Reload", on_click=load_grid),
+            ], wrap=True, spacing=6),
+        ], tight=True, spacing=6),
+        padding=8,
+        border=ft.Border.all(1, "#E2E8F0"),
+        border_radius=8,
+        bgcolor="#FFFFFF",
+    )
+
+    dialog = ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"Grid editor (before export) - {form_label}"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text("Edit cells directly in the grid. Click a cell to select it (highlighted). Use range fields to apply formatting to multiple cells. Then export.", size=11, color="#64748B", selectable=True),
+                format_grid,
+                status,
+                ft.Container(
+                    ft.Row([grid_host], scroll=ft.ScrollMode.AUTO, width=1120),
+                    border=ft.Border.all(1, "#CBD5E1"), padding=6, height=340,
+                ),
+            ], tight=True, spacing=8, scroll=ft.ScrollMode.AUTO, rtl=page_rtl),
+            width=1160,
+        ),
+        actions=[
+            ft.TextButton("Close", on_click=close_dialog),
+            ft.OutlinedButton("Open web grid editor", on_click=open_web_grid),
+            ft.OutlinedButton("Import web grid", on_click=import_web_grid),
+            ft.OutlinedButton("Export PDF (grid)", on_click=export_pdf_grid),
+            ft.FilledButton("Export Excel (grid)", on_click=export_excel),
+        ],
+        actions_alignment=ft.MainAxisAlignment.END,
+    )
+    page.show_dialog(dialog)
+    load_grid()
+def _open_export_layout_editor_dialog(
+    page: ft.Page,
+    *,
+    get_settings,
+    on_save,
+    form_label: str,
+    page_rtl: bool = False,
+) -> None:
+    # Basic pre-export layout editor (font/style/spacing/extra rows).
+    settings = get_settings() or {}
+    def _f(key, default):
+        return str(settings.get(key, default))
+
+    row_padding = ft.TextField(label="Row padding (pt)", value=_f("pdf_row_padding", "2"), width=180)
+    col_width = ft.TextField(label="Column width scale (%)", value=_f("pdf_col_width_scale", "100"), width=180)
+    body_leading = ft.TextField(label="Body line spacing", value=_f("pdf_body_leading", "1.25"), width=180)
+    title_underline = ft.Checkbox(label="Underline title", value=bool(settings.get("pdf_title_underline", False)))
+    title_bold = ft.Checkbox(label="Bold title", value=bool(settings.get("pdf_title_bold", True)))
+    header_bold = ft.Checkbox(label="Bold table headers", value=bool(settings.get("pdf_header_bold", True)))
+    extra_lines = settings.get("pdf_extra_footer_lines") or []
+    if isinstance(extra_lines, str):
+        extra_lines = [l for l in extra_lines.splitlines() if l.strip()]
+    extra_lines_field = ft.TextField(
+        label="Extra footer rows/lines (one per line; add/remove by editing lines)",
+        value="\n".join(str(x) for x in extra_lines),
+        multiline=True,
+        min_lines=3,
+        max_lines=8,
+        width=520,
+    )
+
+    def save_editor(_=None):
+        lines = [l.rstrip() for l in str(extra_lines_field.value or "").splitlines()]
+        lines = [l for l in lines if l.strip()][:20]
+        def _num(val, default, lo, hi):
+            try:
+                v = float(val)
+            except Exception:
+                v = default
+            return max(lo, min(hi, v))
+        saved = on_save(
+            pdf_row_padding=_num(row_padding.value, 2.0, 0.5, 10.0),
+            pdf_col_width_scale=_num(col_width.value, 100.0, 60.0, 180.0),
+            pdf_body_leading=_num(body_leading.value, 1.25, 1.0, 2.0),
+            pdf_title_underline=bool(title_underline.value),
+            pdf_title_bold=bool(title_bold.value),
+            pdf_header_bold=bool(header_bold.value),
+            pdf_extra_footer_lines=lines,
+        )
+        if saved:
+            page.pop_dialog()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True,
+        title=ft.Text(f"Export layout editor - {form_label}"),
+        content=ft.Container(
+            ft.Column([
+                ft.Text("Basic pre-export layout options. Use Extra footer rows/lines to add or remove custom lines in the export.", size=11, color="#64748B", selectable=True),
+                ft.Row([row_padding, col_width, body_leading], wrap=True),
+                ft.Row([title_bold, title_underline, header_bold], wrap=True),
+                extra_lines_field,
+            ], tight=True, spacing=10, scroll=ft.ScrollMode.AUTO, rtl=page_rtl),
+            width=560,
+        ),
+        actions=[
+            ft.TextButton("Cancel", on_click=lambda _: page.pop_dialog()),
+            ft.FilledButton("Save layout", on_click=save_editor),
         ],
     ))
 
@@ -1513,6 +2025,7 @@ def _open_pdf_layout_dialog(
             width=520,
         ),
         actions=[
+            ft.TextButton("Layout editor...", on_click=lambda _: _open_export_layout_editor_dialog(page, get_settings=get_settings, on_save=on_save, form_label=form_label, page_rtl=page_rtl)),
             ft.TextButton("Cancel", on_click=lambda _: page.pop_dialog()),
             ft.FilledButton("Save PDF layout", on_click=save_layout),
         ],
@@ -2225,6 +2738,18 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             ft.dropdown.Option("grid", "Grid columns"),
         ],
     )
+
+    import traceback as _traceback
+    import time as _time
+
+    def _format_ui_error(code: str, action: str, exc: Exception) -> str:
+        tb = _traceback.format_exc()
+        ts = _time.strftime('%Y%m%d-%H%M%S')
+        return (
+            f"{code}-{ts} - Could not {action}.\n"
+            f"Error: {type(exc).__name__}: {exc}\n"
+            f"Details (copy/paste):\n{tb}"
+        )
 
     async def _copy_text_async(
         value: str, label: str, feedback: ft.Text,
@@ -4214,7 +4739,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
             filename = naqsha_pdf_filename(document)
             destination = await _save_pdf_payload(payload, filename)
         except Exception as exc:
-            status.value = f"Could not create the Naqsha PDF: {exc}"
+            status.value = _format_ui_error('NAQ-950', 'create the Naqsha PDF', exc)
             page.update()
             return
         status.value = (
@@ -4278,7 +4803,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 payload, filename, kind="Excel",
             )
         except Exception as exc:
-            status.value = f"Could not create the Naqsha Excel file: {exc}"
+            status.value = _format_ui_error('NAQ-951', 'create the Naqsha Excel file', exc)
             page.update()
             return
         status.value = (
@@ -4707,9 +5232,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     create_or_refresh_alif_document, record["id"],
                 )
             except Exception as exc:
-                dialog_status.value = (
-                    f"Could not create the Alif document: {exc}"
-                )
+                dialog_status.value = _format_ui_error('NAQ-952', 'create the Alif document', exc)
                 page.update()
                 return
             snapshot_state["value"] = snapshot
@@ -4736,7 +5259,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     payload, alif_pdf_filename(document),
                 )
             except Exception as exc:
-                dialog_status.value = f"Could not create the Alif PDF: {exc}"
+                dialog_status.value = _format_ui_error('NAQ-953', 'create the Alif PDF', exc)
                 page.update()
                 return
             dialog_status.value = (
@@ -5661,6 +6184,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ft.OutlinedButton(
                     "Save Bay Excel…", on_click=save_bay_excel,
                 ),
+                ft.OutlinedButton("Edit grid...", on_click=open_bay_grid_editor),
                 ft.OutlinedButton("Print Bay", on_click=print_bay),
             ], wrap=True, spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER)
@@ -5877,9 +6401,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     create_or_refresh_bay_snapshot, record["id"],
                 )
             except Exception as exc:
-                dialog_status.value = (
-                    f"Could not create the Bay snapshot: {exc}"
-                )
+                dialog_status.value = _format_ui_error('NAQ-954', 'create the Bay snapshot', exc)
                 page.update()
                 return
             snapshot_state["value"] = snapshot
@@ -5910,9 +6432,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     payload, bay_pdf_filename(document),
                 )
             except Exception as exc:
-                dialog_status.value = (
-                    f"Could not create the Bay PDF: {exc}"
-                )
+                dialog_status.value = _format_ui_error('NAQ-955', 'create the Bay PDF', exc)
                 page.update()
                 return
             dialog_status.value = (
@@ -5939,9 +6459,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     payload, bay_excel_filename(document), kind="Excel",
                 )
             except Exception as exc:
-                dialog_status.value = (
-                    f"Could not create the Bay Excel workbook: {exc}"
-                )
+                dialog_status.value = _format_ui_error('NAQ-956', 'create the Bay Excel workbook', exc)
                 page.update()
                 return
             dialog_status.value = (
@@ -5949,6 +6467,35 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 if destination else "Bay Excel save cancelled."
             )
             page.update()
+
+        def open_bay_grid_editor(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = "Create the Bay snapshot first, then open the grid editor."
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+
+            def _get_workbook_bytes():
+                return build_bay_excel(document)
+
+            async def _save_xlsx(payload, filename):
+                return await _save_export_payload(payload, filename, kind="Excel")
+
+            async def _save_pdf(payload, filename):
+                return await _save_pdf_payload(payload, filename)
+
+            _open_export_grid_editor_dialog(
+                page,
+                get_workbook_bytes=_get_workbook_bytes,
+                default_filename=bay_excel_filename(document),
+                form_label="Bay",
+                page_rtl=page_rtl,
+                save_excel_payload=_save_xlsx,
+                save_pdf_payload=_save_pdf,
+                format_ui_error=_format_ui_error,
+                pdf_settings=document.get("settings") or settings_state["value"],
+            )
 
         async def print_bay(_=None) -> None:
             snapshot = snapshot_state["value"]
@@ -7700,6 +8247,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 ft.OutlinedButton(
                     "Save Jeem Excel…", on_click=save_jeem_excel,
                 ),
+                ft.OutlinedButton("Edit grid...", on_click=open_jeem_grid_editor),
                 ft.OutlinedButton("Print Jeem", on_click=print_jeem),
                 ft.TextButton("Delete plan…", on_click=confirm_delete_plan),
             ], wrap=True, spacing=8,
@@ -8253,15 +8801,11 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     create_or_refresh_jeem_snapshot, record["id"],
                 )
             except NaqshaJeemError as exc:
-                dialog_status.value = (
-                    f"Could not create the Jeem snapshot: {exc}"
-                )
+                dialog_status.value = _format_ui_error('NAQ-957', 'create the Jeem snapshot', exc)
                 page.update()
                 return
             except Exception as exc:
-                dialog_status.value = (
-                    f"Could not create the Jeem snapshot: {exc}"
-                )
+                dialog_status.value = _format_ui_error('NAQ-957', 'create the Jeem snapshot', exc)
                 page.update()
                 return
             snapshot_state["value"] = snapshot
@@ -8291,9 +8835,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     payload, jeem_pdf_filename(document),
                 )
             except Exception as exc:
-                dialog_status.value = (
-                    f"Could not create the Jeem PDF: {exc}"
-                )
+                dialog_status.value = _format_ui_error('NAQ-958', 'create the Jeem PDF', exc)
                 page.update()
                 return
             dialog_status.value = (
@@ -8320,9 +8862,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     payload, jeem_excel_filename(document), kind="Excel",
                 )
             except Exception as exc:
-                dialog_status.value = (
-                    f"Could not create the Jeem Excel workbook: {exc}"
-                )
+                dialog_status.value = _format_ui_error('NAQ-959', 'create the Jeem Excel workbook', exc)
                 page.update()
                 return
             dialog_status.value = (
@@ -8330,6 +8870,35 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                 if destination else "Jeem Excel save cancelled."
             )
             page.update()
+
+        def open_jeem_grid_editor(_=None) -> None:
+            snapshot = snapshot_state["value"]
+            if not snapshot:
+                dialog_status.value = "Create the Jeem snapshot first, then open the grid editor."
+                page.update()
+                return
+            document = snapshot.get("document") or {}
+
+            def _get_workbook_bytes():
+                return build_jeem_excel(document)
+
+            async def _save_xlsx(payload, filename):
+                return await _save_export_payload(payload, filename, kind="Excel")
+
+            async def _save_pdf(payload, filename):
+                return await _save_pdf_payload(payload, filename)
+
+            _open_export_grid_editor_dialog(
+                page,
+                get_workbook_bytes=_get_workbook_bytes,
+                default_filename=jeem_excel_filename(document),
+                form_label="Jeem",
+                page_rtl=page_rtl,
+                save_excel_payload=_save_xlsx,
+                save_pdf_payload=_save_pdf,
+                format_ui_error=_format_ui_error,
+                pdf_settings=document.get("settings") or settings_state["value"],
+            )
 
         async def print_jeem(_=None) -> None:
             snapshot = snapshot_state["value"]
@@ -8562,7 +9131,7 @@ def build_naqsha_page(page: ft.Page) -> ft.Control:
                     payload, naqsha_pdf_filename(document),
                 )
             except Exception as exc:
-                dialog_status.value = f"Could not create the Naqsha PDF: {exc}"
+                dialog_status.value = _format_ui_error('NAQ-960', 'create the Naqsha PDF', exc)
                 page.update()
                 return
             dialog_status.value = (

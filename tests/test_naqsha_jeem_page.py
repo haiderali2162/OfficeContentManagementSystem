@@ -1189,7 +1189,8 @@ def test_jeem_pdf_layout_dialog_saves_layout_and_direction(monkeypatch):
     layout = _dropdown_by_label(layout_dialog, "PDF section arrangement")
     direction = _dropdown_by_label(layout_dialog, "PDF direction")
     assert layout.value == "grouped"
-    assert direction.value == "auto"
+    # v0.2.84 Stage A: default direction is LTR.
+    assert direction.value == "ltr"
 
     layout.value = "classic"
     direction.value = "rtl"
