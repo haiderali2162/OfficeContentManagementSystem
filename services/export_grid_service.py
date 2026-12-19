@@ -519,6 +519,9 @@ def grid_to_simple_pdf_bytes(
     grid = ensure_grid_shape(deepcopy(grid))
     rows = grid.get("rows") or []
     col_widths = grid.get("col_widths") or []
+    direction = str(grid.get("direction") or "ltr").strip().lower()
+    is_rtl = direction == "rtl"
+    ncols = max(len(col_widths), max((len(r) for r in rows), default=0), 1)
     out = BytesIO()
     page = landscape(A4)
     doc = SimpleDocTemplate(out, pagesize=page, leftMargin=8*mm, rightMargin=8*mm, topMargin=8*mm, bottomMargin=8*mm, title=title)
@@ -572,12 +575,18 @@ def grid_to_simple_pdf_bytes(
     total = sum(float(w or 8.43) for w in col_widths) or 1.0
     avail = page[0] - 16*mm
     widths = [max(12, avail * (float(w or 8.43) / total)) for w in col_widths]
+    display_widths = list(reversed(widths)) if is_rtl else widths
     shaped_title = naqsha_layout_service.shape_pdf_text(str(title or "Export"))
     story = [Paragraph(escape(shaped_title), title_style), Spacer(1, 2*mm)]
+    def _display_col(c_idx: int) -> int:
+        return (ncols - 1 - c_idx) if is_rtl else c_idx
+
     data = []
     for row in rows:
+        render_row = list(reversed(row)) if is_rtl else list(row)
         data_row = []
-        for c_idx, cell in enumerate(row):
+        for display_idx, cell in enumerate(render_row):
+            c_idx = (ncols - 1 - display_idx) if is_rtl else display_idx
             val = str((cell or {}).get("value") or "")
             cell_style = (cell or {}).get("style") or {}
             cell_font, cell_size, mode = _pdf_font_for_cell(
@@ -617,7 +626,7 @@ def grid_to_simple_pdf_bytes(
         data.append(data_row)
     if not data:
         data = [[""]]
-    t = Table(data, colWidths=widths, repeatRows=1)
+    t = Table(data, colWidths=display_widths, repeatRows=1)
     style_cmds = [
         ("GRID", (0,0), (-1,-1), 0.25, colors.HexColor("#CBD5E1")),
         ("VALIGN", (0,0), (-1,-1), "TOP"),
@@ -629,15 +638,16 @@ def grid_to_simple_pdf_bytes(
     for r_idx, row in enumerate(rows):
         for c_idx, cell in enumerate(row):
             st = (cell or {}).get("style") or {}
+            dc = _display_col(c_idx)
             fill = (st.get("fill") or {}).get("color") or ""
             if fill:
                 try:
-                    style_cmds.append(("BACKGROUND", (c_idx,r_idx), (c_idx,r_idx), colors.HexColor("#" + _norm_color(fill))))
+                    style_cmds.append(("BACKGROUND", (dc,r_idx), (dc,r_idx), colors.HexColor("#" + _norm_color(fill))))
                 except Exception:
                     pass
             align = (st.get("align") or {}).get("horizontal") or "left"
             if align in ("center","right"):
-                style_cmds.append(("ALIGN", (c_idx,r_idx), (c_idx,r_idx), align.upper()))
+                style_cmds.append(("ALIGN", (dc,r_idx), (dc,r_idx), align.upper()))
     t.setStyle(TableStyle(style_cmds))
     story.append(t)
     doc.build(story)

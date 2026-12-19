@@ -354,3 +354,33 @@ def test_grid_pdf_applies_saved_cell_font_and_size(monkeypatch):
 
     assert pdf.startswith(b"%PDF")
     assert (font_name, 13.0) in used
+
+
+def test_grid_pdf_rtl_reverses_columns(monkeypatch):
+    monkeypatch.setattr(naqsha_font_service, "default_pdf_font_name", lambda: "Helvetica")
+    monkeypatch.setattr(naqsha_font_service, "list_system_fonts", lambda: [])
+    captured = {}
+    real_table = reportlab.platypus.Table
+
+    def _table(data, *args, **kwargs):
+        captured["data"] = data
+        captured["colWidths"] = kwargs.get("colWidths") or (args[0] if args else None)
+        return real_table(data, *args, **kwargs)
+
+    monkeypatch.setattr(reportlab.platypus, "Table", _table)
+    grid = {
+        "sheet_name": "Bay",
+        "direction": "rtl",
+        "rows": [[{"value": "A", "style": {}}, {"value": "B", "style": {}}]],
+        "col_widths": [10.0, 20.0],
+        "row_heights": [15.0],
+        "merges": [],
+    }
+
+    pdf = export_grid_service.grid_to_simple_pdf_bytes(grid, "Export", settings={})
+
+    assert pdf.startswith(b"%PDF")
+    row = captured["data"][0]
+    texts = [getattr(cell, "text", str(cell)) for cell in row]
+    assert texts == ["B", "A"]
+    assert captured["colWidths"][0] > captured["colWidths"][1]
