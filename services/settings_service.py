@@ -127,6 +127,26 @@ DEFAULT_CLIENT_COPY_FIELDS = [
     "cnic", "phone_number", "email", "address", "password",
 ]
 
+# v0.2.58: FBR Clients card view mode (grid/list) persists across restart.
+CLIENT_VIEW_MODE_KEY = "clients.view_mode"
+CLIENT_VIEW_MODES = ("grid", "list")
+DEFAULT_CLIENT_VIEW_MODE = "grid"
+
+
+def get_client_view_mode() -> str:
+    """Return the saved FBR Clients card view mode."""
+    value = get_setting(CLIENT_VIEW_MODE_KEY, DEFAULT_CLIENT_VIEW_MODE)
+    return value if value in CLIENT_VIEW_MODES else DEFAULT_CLIENT_VIEW_MODE
+
+
+def set_client_view_mode(mode: str) -> str:
+    """Persist the FBR Clients card view mode."""
+    normalized = str(mode or "").strip().lower()
+    if normalized not in CLIENT_VIEW_MODES:
+        raise SettingsError("Client view mode must be 'grid' or 'list'.")
+    set_setting(CLIENT_VIEW_MODE_KEY, normalized)
+    return normalized
+
 # v0.2.32: one additive app_settings key controls the optional ATL PSID
 # expiry/archive workflow. Zero days means "no rule" and "keep forever",
 # so an older database never starts deleting files after an upgrade.

@@ -633,3 +633,47 @@ def test_clients_page_shows_pending_inactive_stale_reminder(monkeypatch):
     # After click, reminder still present but card list is filtered (Pending Person shown)
     texts_after = [str(getattr(c, "value", "")) for c in _walk(root) if isinstance(c, ft.Text)]
     assert any("Pending Person" in t for t in texts_after)
+
+def test_clients_page_view_mode_toggle_and_persistence(monkeypatch):
+    c = _fake_client()
+    c.current_status = "Active"
+    mode = {"value": "grid"}
+    saved = []
+
+    monkeypatch.setattr(clients, "list_clients", lambda **kw: [c])
+    monkeypatch.setattr(clients, "get_referrer_payment_totals", lambda: [])
+    monkeypatch.setattr(clients, "get_client_copy_fields", lambda: [])
+    monkeypatch.setattr(clients, "get_client_view_mode", lambda: mode["value"])
+    monkeypatch.setattr(clients, "set_client_view_mode", lambda v: saved.append(v) or v)
+
+    root = clients.build_clients_page(FakePage())
+    buttons = [
+        b for b in _walk(root)
+        if isinstance(b, (ft.OutlinedButton, ft.Button, ft.TextButton))
+    ]
+
+    def _label(btn):
+        return str(getattr(btn, "text", None) or getattr(btn, "content", None) or "")
+
+    view_btn = next(b for b in buttons if _label(b) == "List view")
+    hide_btn = next(b for b in buttons if _label(b) == "Hide controls")
+    full_btn = next(b for b in buttons if _label(b) == "Full screen cards")
+
+    # Default grid renders a ResponsiveRow.
+    assert any(isinstance(node, ft.ResponsiveRow) for node in _walk(root))
+
+    view_btn.on_click(None)
+    assert saved == ["list"]
+    mode["value"] = "list"
+    assert _label(view_btn) == "Grid view"
+    # List view renders cards directly (no card-grid ResponsiveRow with card col sizes).
+    responsive_rows = [node for node in _walk(root) if isinstance(node, ft.ResponsiveRow)]
+    assert not any(
+        any(getattr(ctrl, "col", None) == {"xs": 12, "md": 6, "xxl": 4} for ctrl in getattr(row, "controls", []))
+        for row in responsive_rows
+    )
+
+    hide_btn.on_click(None)
+    assert _label(hide_btn) == "Show controls"
+    full_btn.on_click(None)
+    assert _label(full_btn) == "Exit full screen"

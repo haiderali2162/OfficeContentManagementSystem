@@ -68,7 +68,11 @@ from services.client_import_service import (
 from services.client_import_service import (
     SWAPPABLE_CLIENT_FIELDS as _SWAPPABLE_FIELDS,
 )
-from services.settings_service import get_client_copy_fields
+from services.settings_service import (
+    get_client_copy_fields,
+    get_client_view_mode,
+    set_client_view_mode,
+)
 
 
 def open_dialog(page: ft.Page, dialog: ft.AlertDialog) -> None:
@@ -187,13 +191,12 @@ def build_clients_page(page: ft.Page) -> ft.Control:
         if services is not None and clipboard not in services:
             services.append(clipboard)
 
-    # This flexing ListView uses the remaining page height and scrolls
-    # independently, while the title, filters, and actions remain in view.
-    clients_container = ft.ListView(
+    # Scrollable cards area. Cards are placed in a responsive grid so more than
+    # one card can be viewed at a time on wider screens.
+    clients_container = ft.Column(
         spacing=10,
         scroll=ft.ScrollMode.AUTO,
         expand=True,
-        padding=ft.Padding(left=2, right=8, top=2, bottom=8),
     )
 
     result_label = ft.Text(
@@ -205,6 +208,15 @@ def build_clients_page(page: ft.Page) -> ft.Control:
     reminder_summary = ft.Text("", size=12, color="#92400E", weight=ft.FontWeight.BOLD, visible=False)
     reminder_detail = ft.Text("", size=12, color="#9A3412", visible=False, selectable=True)
     reminder_actions = ft.Row(visible=False, wrap=True, spacing=4)
+
+    def _load_view_mode() -> str:
+        try:
+            mode = get_client_view_mode()
+        except Exception:
+            mode = "grid"
+        return mode if mode in ("grid", "list") else "grid"
+
+    view_mode_state = {"mode": _load_view_mode()}
 
     def refresh_clients(e=None, *, update_page=True):
         # Search/status controls -> list_clients() -> SQLAlchemy/SQLite.
@@ -235,9 +247,10 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                 stale_pending = [c for c in pending_clients if _is_stale(c)]
                 stale_inactive = [c for c in inactive_clients if _is_stale(c)]
                 has_reminders = bool(pending_clients or inactive_clients)
-                reminder_summary.visible = has_reminders
-                reminder_detail.visible = has_reminders
-                reminder_actions.visible = has_reminders
+                in_fullscreen = not header.visible
+                reminder_summary.visible = has_reminders and not in_fullscreen
+                reminder_detail.visible = has_reminders and not in_fullscreen
+                reminder_actions.visible = has_reminders and not in_fullscreen
                 if has_reminders:
                     reminder_summary.value = "Client status reminders"
                     stale_names = []
@@ -300,11 +313,21 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                     )
                 )
             else:
-                # Each model from the read query becomes one client card.
-                for client in clients:
-                    clients_container.controls.append(
-                        build_client_card(client)
-                    )
+                # Each model becomes one card. View mode is persisted (grid/list).
+                view_mode = view_mode_state.get("mode", "grid")
+                if view_mode == "list":
+                    clients_container.controls = [
+                        build_client_card(client) for client in clients
+                    ]
+                else:
+                    card_controls = []
+                    for client in clients:
+                        card = build_client_card(client)
+                        card.col = {"xs": 12, "md": 6, "xxl": 4}
+                        card_controls.append(card)
+                    clients_container.controls = [
+                        ft.ResponsiveRow(controls=card_controls, spacing=10, run_spacing=10)
+                    ]
         # Catch both query failures and rendering failures, and show which
         # database file this running app tried to read.
         except Exception as exc:
@@ -2996,6 +3019,81 @@ def build_clients_page(page: ft.Page) -> ft.Control:
         toolbar_fields,
         ft.ResponsiveRow(controls=toolbar_buttons, run_spacing=10),
     ], spacing=10)
+    toolbar_container = ft.Container(content=toolbar, visible=True)
+
+    def _reminders_have_content() -> bool:
+        return bool(reminder_summary.value)
+
+    def _set_button_label(button, label: str) -> None:
+        # Flet 1.0.4 OutlinedButton renders `content`; updating only `text`
+        # may not change the visible label in the real runtime.
+        try:
+            button.content = label
+        except Exception:
+            pass
+        try:
+            button.text = label
+        except Exception:
+            pass
+
+    def _current_view_mode() -> str:
+        return view_mode_state.get("mode", "grid")
+
+    controls_toggle_btn = ft.OutlinedButton("Hide controls")
+    fullscreen_btn = ft.OutlinedButton("Full screen cards")
+    view_mode_btn = ft.OutlinedButton(
+        "List view" if _current_view_mode() == "grid" else "Grid view"
+    )
+    view_controls = ft.Row(
+        controls=[controls_toggle_btn, fullscreen_btn, view_mode_btn],
+        wrap=True,
+        spacing=8,
+    )
+
+    def toggle_controls(_=None):
+        toolbar_container.visible = not toolbar_container.visible
+        _set_button_label(
+            controls_toggle_btn,
+            "Show controls" if not toolbar_container.visible else "Hide controls",
+        )
+        page.update()
+
+    def toggle_fullscreen(_=None):
+        entering = header.visible
+        header.visible = not entering
+        toolbar_container.visible = not entering
+        result_label.visible = not entering
+        controls_toggle_btn.visible = not entering
+        view_mode_btn.visible = not entering
+        # Reminder visibility follows actual reminder content.
+        has_reminders = _reminders_have_content()
+        reminder_summary.visible = (not entering) and has_reminders
+        reminder_detail.visible = (not entering) and has_reminders
+        reminder_actions.visible = (not entering) and has_reminders
+        _set_button_label(
+            fullscreen_btn,
+            "Exit full screen" if entering else "Full screen cards",
+        )
+        if not entering:
+            # Exiting full screen: restore default controls view.
+            toolbar_container.visible = True
+            _set_button_label(controls_toggle_btn, "Hide controls")
+        page.update()
+
+    def toggle_view_mode(_=None):
+        new_mode = "list" if _current_view_mode() == "grid" else "grid"
+        view_mode_state["mode"] = new_mode
+        try:
+            set_client_view_mode(new_mode)
+        except Exception:
+            # Keep the in-memory selection even if persistence fails.
+            pass
+        _set_button_label(view_mode_btn, "List view" if new_mode == "grid" else "Grid view")
+        refresh_clients()
+
+    controls_toggle_btn.on_click = toggle_controls
+    fullscreen_btn.on_click = toggle_fullscreen
+    view_mode_btn.on_click = toggle_view_mode
 
     # Navigation calls this builder each time FBR Clients opens, so every
     # visit starts with a new database query and current client records.
@@ -3004,7 +3102,8 @@ def build_clients_page(page: ft.Page) -> ft.Control:
     return ft.Column(
         controls=[
             header,
-            toolbar,
+            toolbar_container,
+            view_controls,
             reminder_summary,
             reminder_detail,
             reminder_actions,
