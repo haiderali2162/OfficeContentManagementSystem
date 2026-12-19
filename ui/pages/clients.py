@@ -1,6 +1,6 @@
 
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
@@ -201,6 +201,10 @@ def build_clients_page(page: ft.Page) -> ft.Control:
         size=12,
         color="#64748B",
     )
+    STALE_STATUS_DAYS = 30
+    reminder_summary = ft.Text("", size=12, color="#92400E", weight=ft.FontWeight.BOLD, visible=False)
+    reminder_detail = ft.Text("", size=12, color="#9A3412", visible=False, selectable=True)
+    reminder_actions = ft.Row(visible=False, wrap=True, spacing=4)
 
     def refresh_clients(e=None, *, update_page=True):
         # Search/status controls -> list_clients() -> SQLAlchemy/SQLite.
@@ -215,6 +219,54 @@ def build_clients_page(page: ft.Page) -> ft.Control:
                 sort_direction=sort_direction_filter.value or "asc",
             )
             result_label.value = f"{len(clients)} client(s) found"
+
+            # Reminder for existing statuses: Pending / Inactive (and stale ones).
+            try:
+                all_clients = list_clients(search="", status="All statuses")
+                today = date.today()
+                stale_before = today - timedelta(days=STALE_STATUS_DAYS)
+                pending_clients = [c for c in all_clients if (c.current_status or "") == "Pending"]
+                inactive_clients = [c for c in all_clients if (c.current_status or "") == "Inactive"]
+
+                def _is_stale(c):
+                    updated = getattr(c, "status_updated_date", None)
+                    return updated is None or updated <= stale_before
+
+                stale_pending = [c for c in pending_clients if _is_stale(c)]
+                stale_inactive = [c for c in inactive_clients if _is_stale(c)]
+                has_reminders = bool(pending_clients or inactive_clients)
+                reminder_summary.visible = has_reminders
+                reminder_detail.visible = has_reminders
+                reminder_actions.visible = has_reminders
+                if has_reminders:
+                    reminder_summary.value = "Client status reminders"
+                    stale_names = []
+                    for c in stale_pending[:3]:
+                        d = c.status_updated_date.isoformat() if c.status_updated_date else "no status date"
+                        stale_names.append(f"Pending: {c.name} ({d})")
+                    for c in stale_inactive[:3]:
+                        d = c.status_updated_date.isoformat() if c.status_updated_date else "no status date"
+                        stale_names.append(f"Inactive: {c.name} ({d})")
+                    more = (len(stale_pending) + len(stale_inactive)) - len(stale_names)
+                    reminder_detail.value = (
+                        f"Pending: {len(pending_clients)}  |  Inactive: {len(inactive_clients)}  |  "
+                        f"Stale ({STALE_STATUS_DAYS}+ days / no date): {len(stale_pending)} pending, {len(stale_inactive)} inactive"
+                        + (("  |  Needs attention: " + " ; ".join(stale_names) + (f" ; +{more} more" if more > 0 else "")) if stale_names else "")
+                    )
+                    reminder_actions.controls = [
+                        ft.TextButton("Show Pending", on_click=lambda _: (setattr(status_filter, "value", "Pending"), refresh_clients())),
+                        ft.TextButton("Show Inactive", on_click=lambda _: (setattr(status_filter, "value", "Inactive"), refresh_clients())),
+                        ft.TextButton("Show all statuses", on_click=lambda _: (setattr(status_filter, "value", "All statuses"), refresh_clients())),
+                    ]
+                else:
+                    reminder_summary.value = ""
+                    reminder_detail.value = ""
+                    reminder_actions.controls = []
+            except Exception:
+                # Never block the client list because of reminders.
+                reminder_summary.visible = False
+                reminder_detail.visible = False
+                reminder_actions.visible = False
 
             if not clients:
                 clients_container.controls.append(
@@ -2953,6 +3005,9 @@ def build_clients_page(page: ft.Page) -> ft.Control:
         controls=[
             header,
             toolbar,
+            reminder_summary,
+            reminder_detail,
+            reminder_actions,
             result_label,
             clients_container,
         ],

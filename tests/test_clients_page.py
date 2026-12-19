@@ -590,3 +590,46 @@ def test_clients_toolbar_uses_responsive_fields_and_buttons(monkeypatch):
         control for control in controls if isinstance(control, ft.ResponsiveRow)
     ]
     assert len(responsive_rows) >= 2
+
+def test_clients_page_shows_pending_inactive_stale_reminder(monkeypatch):
+    pending = _fake_client()
+    pending.id = 1
+    pending.name = "Pending Person"
+    pending.current_status = "Pending"
+    pending.status_updated_date = None  # stale/missing
+
+    inactive = _fake_client()
+    inactive.id = 2
+    inactive.name = "Inactive Person"
+    inactive.current_status = "Inactive"
+    inactive.status_updated_date = date(2020, 1, 1)
+
+    def fake_list_clients(**kwargs):
+        status = kwargs.get("status") or "All statuses"
+        rows = [pending, inactive]
+        if status == "All statuses":
+            return rows
+        return [r for r in rows if (r.current_status or "") == status]
+
+    monkeypatch.setattr(clients, "list_clients", fake_list_clients)
+    monkeypatch.setattr(clients, "get_referrer_payment_totals", lambda: [])
+    monkeypatch.setattr(clients, "get_client_copy_fields", lambda: [])
+
+    root = clients.build_clients_page(FakePage())
+    texts = [str(getattr(c, "value", "")) for c in _walk(root) if isinstance(c, ft.Text)]
+
+    assert any("Pending: 1" in t and "Inactive: 1" in t for t in texts)
+    assert any("Stale" in t and "pending" in t.lower() for t in texts)
+    assert any("Pending Person" in t for t in texts)
+    assert any("Inactive Person" in t for t in texts)
+
+    # Clicking Show Pending should filter the list.
+    text_buttons = [c for c in _walk(root) if isinstance(c, ft.TextButton)]
+    show_pending = next(
+        b for b in text_buttons
+        if str(getattr(b, "text", "") or getattr(b, "content", "")) == "Show Pending"
+    )
+    show_pending.on_click(None)
+    # After click, reminder still present but card list is filtered (Pending Person shown)
+    texts_after = [str(getattr(c, "value", "")) for c in _walk(root) if isinstance(c, ft.Text)]
+    assert any("Pending Person" in t for t in texts_after)
