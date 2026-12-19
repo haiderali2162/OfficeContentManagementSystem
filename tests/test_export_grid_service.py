@@ -384,3 +384,65 @@ def test_grid_pdf_rtl_reverses_columns(monkeypatch):
     texts = [getattr(cell, "text", str(cell)) for cell in row]
     assert texts == ["B", "A"]
     assert captured["colWidths"][0] > captured["colWidths"][1]
+
+
+def test_grid_pdf_rtl_merges_preserve_anchor_text_and_format(monkeypatch):
+    monkeypatch.setattr(naqsha_font_service, "default_pdf_font_name", lambda: "Helvetica")
+    monkeypatch.setattr(naqsha_font_service, "list_system_fonts", lambda: [])
+    captured = {}
+    real_table = reportlab.platypus.Table
+
+    class _Table(real_table):
+        def setStyle(self, tblstyle):
+            captured["commands"] = list(getattr(tblstyle, "_cmds", []))
+            return super().setStyle(tblstyle)
+
+    def _table(data, *args, **kwargs):
+        captured["data"] = data
+        return _Table(data, *args, **kwargs)
+
+    monkeypatch.setattr(reportlab.platypus, "Table", _table)
+    grid = {
+        "sheet_name": "Bay",
+        "direction": "rtl",
+        "rows": [
+            [
+                {"value": "A1-merged", "style": {"font": {"name": "Arial", "size": 12, "color": "FF0000", "bold": True}, "fill": {"color": "FFFF00"}, "align": {"horizontal": "center"}}},
+                {"value": "B1-covered", "style": {}},
+                {"value": "C1", "style": {}},
+            ],
+            [{"value": "A2", "style": {}}, {"value": "B2", "style": {}}, {"value": "C2", "style": {}}],
+        ],
+        "col_widths": [10.0, 10.0, 10.0],
+        "row_heights": [15.0, 15.0],
+        "merges": [{"min_row": 1, "min_col": 1, "max_row": 1, "max_col": 2}],
+    }
+
+    pdf = export_grid_service.grid_to_simple_pdf_bytes(grid, "Export", settings={})
+
+    assert pdf.startswith(b"%PDF")
+    # RTL reverses columns: source cols 0-1 become display cols 1-2.
+    spans = [cmd for cmd in captured["commands"] if cmd[0] == "SPAN"]
+    assert ("SPAN", (1, 0), (2, 0)) in spans
+
+    row = captured["data"][0]
+    def _ptext(cell):
+        if hasattr(cell, "getPlainText"):
+            try:
+                return cell.getPlainText()
+            except Exception:
+                pass
+        return getattr(cell, "text", str(cell))
+
+    texts = [_ptext(cell) for cell in row]
+    # Display order is reversed (C1, B1-slot, A1-slot); merged anchor A1 must be at left of span (col 1).
+    assert "A1-merged" in texts[1]
+    assert "B1-covered" not in " ".join(texts)
+    # Covered display cell inside span should be empty.
+    assert texts[2].strip() == "" or "A1-merged" not in texts[2]
+
+    # Anchor formatting should apply across the span.
+    bg_cmds = [cmd for cmd in captured["commands"] if cmd[0] == "BACKGROUND" and cmd[1] == (1, 0) and cmd[2] == (2, 0)]
+    assert bg_cmds, "merged span should keep anchor background"
+    align_cmds = [cmd for cmd in captured["commands"] if cmd[0] == "ALIGN" and cmd[1] == (1, 0) and cmd[2] == (2, 0)]
+    assert ("ALIGN", (1, 0), (2, 0), "CENTER") in align_cmds

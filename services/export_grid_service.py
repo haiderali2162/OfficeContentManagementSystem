@@ -581,12 +581,10 @@ def grid_to_simple_pdf_bytes(
     def _display_col(c_idx: int) -> int:
         return (ncols - 1 - c_idx) if is_rtl else c_idx
 
-    data = []
-    for row in rows:
-        render_row = list(reversed(row)) if is_rtl else list(row)
-        data_row = []
-        for display_idx, cell in enumerate(render_row):
-            c_idx = (ncols - 1 - display_idx) if is_rtl else display_idx
+    rendered: list[list[Any]] = []
+    for r_idx, row in enumerate(rows):
+        rendered_row: list[Any] = []
+        for c_idx, cell in enumerate(row):
             val = str((cell or {}).get("value") or "")
             cell_style = (cell or {}).get("style") or {}
             cell_font, cell_size, mode = _pdf_font_for_cell(
@@ -613,17 +611,57 @@ def grid_to_simple_pdf_bytes(
                     escape(_shape_line(line))
                     for line in lines
                 )
-                data_row.append(Paragraph(
+                rendered_row.append(Paragraph(
                     shaped,
                     cell_paragraph_style(cell_font, cell_size, True, font_color),
                 ))
             else:
                 shaped = naqsha_layout_service.shape_pdf_text(val)
-                data_row.append(Paragraph(
+                rendered_row.append(Paragraph(
                     escape(shaped).replace("\n", "<br/>"),
                     cell_paragraph_style(cell_font, cell_size, False, font_color),
                 ))
-        data.append(data_row)
+        rendered.append(rendered_row)
+
+    # Place rendered cells into display order (RTL reverses columns).
+    data = []
+    for r_idx, rendered_row in enumerate(rendered):
+        if is_rtl:
+            data.append(list(reversed(rendered_row)))
+        else:
+            data.append(list(rendered_row))
+
+    # For merged blocks, ReportLab uses the span's top-left cell as anchor.
+    # In RTL the visual top-left may differ from the source anchor, so copy the
+    # source anchor content/formatting into the display top-left and clear
+    # covered cells before building the table.
+    merge_ranges: list[tuple[int, int, int, int, int, int]] = []  # r1,c1,r2,c2,left,right
+    max_row = len(data) - 1
+    max_col = (len(data[0]) - 1) if data else -1
+    for merge in (grid.get("merges") or []):
+        try:
+            r1 = int(merge.get("min_row", 1)) - 1
+            c1 = int(merge.get("min_col", 1)) - 1
+            r2 = int(merge.get("max_row", 1)) - 1
+            c2 = int(merge.get("max_col", 1)) - 1
+        except Exception:
+            continue
+        if r2 < r1: r1, r2 = r2, r1
+        if c2 < c1: c1, c2 = c2, c1
+        r1 = max(0, min(r1, max_row)); r2 = max(0, min(r2, max_row))
+        c1 = max(0, min(c1, max_col)); c2 = max(0, min(c2, max_col))
+        if r1 == r2 and c1 == c2:
+            continue
+        dc1 = _display_col(c1); dc2 = _display_col(c2)
+        left, right = sorted((dc1, dc2))
+        anchor_para = rendered[r1][c1] if r1 < len(rendered) and c1 < len(rendered[r1]) else Paragraph("", body)
+        for rr in range(r1, r2 + 1):
+            for cc in range(left, right + 1):
+                if rr < len(data) and cc < len(data[rr]):
+                    data[rr][cc] = Paragraph("", body)
+        if r1 < len(data) and left < len(data[r1]):
+            data[r1][left] = anchor_para
+        merge_ranges.append((r1, c1, r2, c2, left, right))
     if not data:
         data = [[""]]
     t = Table(data, colWidths=display_widths, repeatRows=1)
@@ -648,6 +686,21 @@ def grid_to_simple_pdf_bytes(
             align = (st.get("align") or {}).get("horizontal") or "left"
             if align in ("center","right"):
                 style_cmds.append(("ALIGN", (dc,r_idx), (dc,r_idx), align.upper()))
+    # Apply merges after cell styles so merged areas render as one block.
+    for r1, c1, r2, _c2, left, right in merge_ranges:
+        style_cmds.append(("SPAN", (left, r1), (right, r2)))
+        # Keep anchor alignment/background visible across the full span.
+        anchor = ((rows[r1][c1] if r1 < len(rows) and c1 < len(rows[r1]) else {}) or {})
+        st = anchor.get("style") or {}
+        fill = (st.get("fill") or {}).get("color") or ""
+        if fill:
+            try:
+                style_cmds.append(("BACKGROUND", (left, r1), (right, r2), colors.HexColor("#" + _norm_color(fill))))
+            except Exception:
+                pass
+        align = (st.get("align") or {}).get("horizontal") or "left"
+        if align in ("center","right"):
+            style_cmds.append(("ALIGN", (left, r1), (right, r2), align.upper()))
     t.setStyle(TableStyle(style_cmds))
     story.append(t)
     doc.build(story)
