@@ -388,8 +388,9 @@ def _pdf_font_for_cell(
     """Resolve one cell's saved font for the grid PDF.
 
     A saved family name or an older file name both resolve through the shared
-    Naqsha font service. Unavailable fonts quietly use the resolved Naqsha PDF
-    body font so the export still works.
+    Naqsha font service. The font is kept when it can draw the actual cell
+    text; only genuinely missing glyphs fall back to the resolved Naqsha PDF
+    body font, so the export still works.
     """
     font = (cell_style or {}).get("font") or {}
     requested = str(font.get("name") or "").strip()
@@ -406,7 +407,14 @@ def _pdf_font_for_cell(
         status = naqsha_font_service.font_status(path.name)
         if not status.get("available"):
             return fallback_font, size
-        if _contains_urdu(value) and not status.get("urdu"):
+        coverage_text = value
+        if _contains_urdu(value):
+            from services import naqsha_layout_service
+
+            # Check the exact shaped codepoints sent to ReportLab. A whole-font
+            # Urdu verdict rejects fonts that could still draw this cell.
+            coverage_text = naqsha_layout_service.shape_pdf_text(value)
+        if not naqsha_font_service.font_has_glyphs(path, coverage_text):
             return fallback_font, size
         return naqsha_font_service.register_pdf_font(path), size
     except Exception:

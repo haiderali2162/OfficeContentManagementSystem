@@ -1459,7 +1459,40 @@ def _open_export_grid_editor_dialog(
     from typing import Any
     _fmt = format_ui_error or (lambda code, action, exc: f"{code}: Could not {action}: {exc}")
 
+    def _grid_font_family(font: dict | None) -> str:
+        """Normalize saved file names to family names for Flet 1.0.4."""
+        name = str((font or {}).get("name") or "Calibri")
+        try:
+            return export_grid_service.font_name_for_excel(name)
+        except Exception:
+            return name
+
     status = ft.Text("", size=11, color="#64748B", selectable=True)
+
+    def _set_status(message: str, color: str = "#475569", bold: bool = False) -> None:
+        """Show a result inside the open dialog, not just on the page."""
+        status.value = message
+        status.color = color
+        status.weight = ft.FontWeight.BOLD if bold else None
+        # Flet 1.0.4 does not always push nested AlertDialog control changes
+        # through page.update(); refresh the control and its dialog as well.
+        try:
+            status.update()
+        except Exception:
+            pass
+        dlg = locals().get("dialog")
+        # `dialog` is assigned later in this scope; read it from closure safely.
+        try:
+            dlg = dialog  # type: ignore[name-defined]
+        except Exception:
+            dlg = None
+        try:
+            if dlg is not None:
+                dlg.update()
+        except Exception:
+            pass
+        page.update()
+
     grid_state: dict[str, Any] = {"grid": None, "web_session": None}
     sel_row = ft.TextField(label="Row (1-based)", value="1", width=90, dense=True)
     sel_col = ft.TextField(label="Col (1-based)", value="1", width=90, dense=True)
@@ -1503,7 +1536,7 @@ def _open_export_grid_editor_dialog(
             cell_value.value = str(cell.get("value", ""))
             st = (cell.get("style") or {})
             f = st.get("font") or {}
-            font_name.value = str(f.get("name") or "Calibri")
+            font_name.value = _grid_font_family(f)
             font_size.value = str(f.get("size") or 11)
             bold.value = bool(f.get("bold"))
             italic.value = bool(f.get("italic"))
@@ -1551,6 +1584,7 @@ def _open_export_grid_editor_dialog(
                     return _click
                 row_controls.append(ft.Container(
                     ft.Text(txt[:60], size=10, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS,
+                            font_family=_grid_font_family(st),
                             weight=ft.FontWeight.BOLD if st.get("bold") else None,
                             italic=bool(st.get("italic")),
                             color="#0F172A"),
@@ -1562,10 +1596,11 @@ def _open_export_grid_editor_dialog(
             grid_host.controls.append(ft.Text(f"Showing first {max_view_rows} of {len(rows)} rows. Use row controls to add/remove/edit any row by number.", size=10, color="#64748B"))
 
     def refresh(msg: str | None = None):
-        if msg is not None:
-            status.value = msg
         render_grid()
-        page.update()
+        if msg is not None:
+            _set_status(msg)
+        else:
+            page.update()
 
     def load_grid(_=None):
         try:
@@ -1579,8 +1614,7 @@ def _open_export_grid_editor_dialog(
             _load_selected_into_controls()
             refresh(f"Loaded grid: {len(g['rows'])} rows x {len(g['col_widths'])} cols. Click a cell to select. Use Extend selection or row/col range for multi-cell formatting.")
         except Exception as exc:
-            status.value = _fmt('NAQ-963', 'load export grid', exc)
-            page.update()
+            _set_status(_fmt('NAQ-963', 'load export grid', exc), "#B91C1C", True)
 
     def apply_cell_value(_=None):
         g = grid_state.get("grid")
@@ -1652,7 +1686,8 @@ def _open_export_grid_editor_dialog(
     def open_web_grid(_=None):
         g = grid_state.get("grid")
         if not g:
-            status.value = "Load the grid first."; page.update(); return
+            _set_status("Load the grid first.", "#B91C1C", True)
+            return
         try:
             from services import web_grid_editor_service
             sess = grid_state.get("web_session")
@@ -1662,46 +1697,66 @@ def _open_export_grid_editor_dialog(
             sess = web_grid_editor_service.start_session(g, title=f"{form_label} Grid Editor")
             grid_state["web_session"] = sess
             web_grid_editor_service.open_session(sess)
-            status.value = f"Web grid editor opened at {sess.url}. Edit there, click 'Save to app', then click 'Import web grid'."
+            _set_status(
+                f"Web grid editor opened at {sess.url}. Edit there, click "
+                "'Save to app', then click 'Import web grid' here.",
+                "#1D4ED8",
+            )
         except Exception as exc:
-            status.value = _fmt('NAQ-964', 'open web grid editor', exc)
-        page.update()
+            _set_status(_fmt('NAQ-964', 'open web grid editor', exc), "#B91C1C", True)
 
     def import_web_grid(_=None):
         sess = grid_state.get("web_session")
         if sess is None:
-            status.value = "Open the web grid editor first."; page.update(); return
+            _set_status(
+                "Import web grid failed: open the web grid editor first.",
+                "#B91C1C", True,
+            )
+            return
         saved = getattr(sess, "saved_grid", None)
         if not saved:
-            status.value = "No saved grid received yet. In the web editor click 'Save to app', then try again."; page.update(); return
+            _set_status(
+                "Import web grid failed: no saved grid received. In the web "
+                "editor click 'Save to app', then try again.",
+                "#B91C1C", True,
+            )
+            return
         try:
             from services import export_grid_service as _egs
             _egs.ensure_grid_shape(saved)
             grid_state["grid"] = saved
-            refresh("Imported edited grid from web editor.")
+            refresh()
+            rows = len(saved.get("rows") or [])
+            cols = len(saved.get("col_widths") or [])
+            _set_status(
+                f"Imported edited grid from web editor successfully: "
+                f"{rows} rows x {cols} columns. Ready to export.",
+                "#15803D", True,
+            )
         except Exception as exc:
-            status.value = _fmt('NAQ-965', 'import web grid', exc)
-            page.update()
+            _set_status(_fmt('NAQ-965', 'import web grid', exc), "#B91C1C", True)
 
     async def export_excel(_=None):
         g = grid_state.get("grid")
         if not g:
-            status.value = "Load the grid first."; page.update(); return
+            _set_status("Load the grid first.", "#B91C1C", True); return
         try:
             payload = await asyncio.to_thread(export_grid_service.grid_to_excel_bytes, g)
             if save_excel_payload is None:
-                status.value = 'Excel save is not available in this context.'
+                _set_status('Excel save is not available in this context.', "#B91C1C", True)
             else:
                 dest = await save_excel_payload(payload, default_filename)
-                status.value = f"Excel saved to {dest}." if dest else "Excel save cancelled."
+                if dest:
+                    _set_status(f"Excel saved to {dest}.", "#15803D", True)
+                else:
+                    _set_status("Excel save cancelled.", "#64748B")
         except Exception as exc:
-            status.value = _fmt('NAQ-961', 'export edited grid to Excel', exc)
-        page.update()
+            _set_status(_fmt('NAQ-961', 'export edited grid to Excel', exc), "#B91C1C", True)
 
     async def export_pdf_grid(_=None):
         g = grid_state.get("grid")
         if not g:
-            status.value = "Load the grid first."; page.update(); return
+            _set_status("Load the grid first.", "#B91C1C", True); return
         try:
             payload = await asyncio.to_thread(
                 export_grid_service.grid_to_simple_pdf_bytes,
@@ -1709,13 +1764,15 @@ def _open_export_grid_editor_dialog(
             )
             fname = default_filename.rsplit('.',1)[0] + '.pdf'
             if save_pdf_payload is None:
-                status.value = 'PDF save is not available in this context.'
+                _set_status('PDF save is not available in this context.', "#B91C1C", True)
             else:
                 dest = await save_pdf_payload(payload, fname)
-                status.value = f"PDF saved to {dest}." if dest else "PDF save cancelled."
+                if dest:
+                    _set_status(f"PDF saved to {dest}.", "#15803D", True)
+                else:
+                    _set_status("PDF save cancelled.", "#64748B")
         except Exception as exc:
-            status.value = _fmt('NAQ-962', 'export edited grid to PDF', exc)
-        page.update()
+            _set_status(_fmt('NAQ-962', 'export edited grid to PDF', exc), "#B91C1C", True)
 
     selected_label = ft.Text("Selected: R1C1", size=11, weight=ft.FontWeight.BOLD, color="#1D4ED8")
     extend_selection = ft.Checkbox(label="Extend selection (multi-cell range)", value=False)
@@ -1734,11 +1791,7 @@ def _open_export_grid_editor_dialog(
         r1,c1,r2,c2 = _selection()
         same = (r1==r2 and c1==c2)
         selected_label.value = f"Selected: R{r1+1}C{c1+1}" + ("" if same else f" to R{r2+1}C{c2+1}")
-        status.value = selected_label.value
-        try:
-            page.update()
-        except Exception:
-            pass
+        _set_status(selected_label.value)
 
     # patch render_grid to use inline TextFields and visible selection
     def render_grid_editable():
@@ -1781,12 +1834,28 @@ def _open_export_grid_editor_dialog(
                             try: page.update()
                             except Exception: pass
                     return _focus
+                st = (cell.get("style") or {})
+                font = st.get("font") or {}
+                fill = (st.get("fill") or {}).get("color") or ""
+                cell_color = str(font.get("color") or "000000").lstrip("#")
+                try:
+                    cell_size = float(font.get("size") or 11)
+                except Exception:
+                    cell_size = 11.0
+                text_style = ft.TextStyle(
+                    size=cell_size,
+                    font_family=_grid_font_family(font),
+                    weight=ft.FontWeight.BOLD if font.get("bold") else None,
+                    italic=bool(font.get("italic")),
+                    color="#" + cell_color if cell_color else "#0F172A",
+                )
                 row_controls.append(ft.Container(
                     ft.TextField(
                         value=txt,
                         dense=True,
                         multiline=False,
-                        text_size=11,
+                        text_size=cell_size,
+                        text_style=text_style,
                         border=ft.InputBorder.NONE,
                         content_padding=ft.Padding(4, 4, 4, 4),
                         on_change=_make_change(),
@@ -1795,7 +1864,7 @@ def _open_export_grid_editor_dialog(
                     width=w,
                     padding=0,
                     border=ft.Border.all(2 if is_sel else 1, "#2563EB" if is_sel else "#CBD5E1"),
-                    bgcolor="#DBEAFE" if is_sel else "#FFFFFF",
+                    bgcolor=("#" + fill) if fill else ("#DBEAFE" if is_sel else "#FFFFFF"),
                 ))
             grid_host.controls.append(ft.Row(row_controls, spacing=1, tight=True, vertical_alignment=ft.CrossAxisAlignment.START))
         if len(rows) > max_view_rows:

@@ -51,7 +51,7 @@
   </div>
   <div class="row">
     <span class="section">Font</span>
-    <label>Name <input id="fontName" type="text" list="fontList" value="Calibri" style="width:140px" oninput="updateFontHint()"></label>
+    <label>Name <input id="fontName" type="text" list="fontList" value="Calibri" style="width:140px" oninput="fontTouched=true;updateFontHint()"></label>
     <datalist id="fontList"></datalist>
     <span id="fontHint" class="hint"></span>
     <label>Size <input id="fontSize" type="number" min="6" max="72" value="11"></label>
@@ -94,6 +94,7 @@ let selectionAnchor={r:0,c:0};
 let activePos={r:0,c:0};
 let dragging=false;
 let suppressFocusSelection=false;
+let fontTouched=false;
 
 function numOr(v,d=0){const x=Number(v);return Number.isFinite(x)?x:d;}
 function clamp(v,lo,hi){return Math.max(lo,Math.min(hi,v));}
@@ -132,6 +133,13 @@ function fontFamily(value){
 }
 function cssFontFamily(value){
   return "'"+String(value||'Calibri').replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'";
+}
+function fontVerifiedForPdf(value){
+  const q=String(value||'').trim().toLowerCase();
+  if(!q)return false;
+  return (FONT_HINTS.items||[]).some(f=>f.urdu_verified&&(
+    String(f.family||'').toLowerCase()===q||String(f.key||'').toLowerCase()===q
+  ));
 }
 function hasCellValue(r,c){
   return !!(GRID.rows[r]&&GRID.rows[r][c]&&String(GRID.rows[r][c].value??'').trim());
@@ -222,7 +230,7 @@ function syncControls(){
   document.getElementById('r1').value=r1+1;document.getElementById('c1').value=c1+1;
   document.getElementById('r2').value=getRange().r2+1;document.getElementById('c2').value=getRange().c2+1;
   const cell=(GRID.rows[r1]&&GRID.rows[r1][c1])||defaultCell();const st=cell.style||{};const f=st.font||{};const al=st.align||{};const bd=st.border||{};
-  document.getElementById('fontName').value=fontFamily(f.name);
+  if(!fontTouched)document.getElementById('fontName').value=fontFamily(f.name);
   document.getElementById('fontSize').value=numOr(f.size,11);
   document.getElementById('textColor').value=f.color||'000000';
   document.getElementById('fillColor').value=(st.fill||{}).color||'';
@@ -319,9 +327,13 @@ function applySelectionFromInputs(){
 function editCell(r,c,v){ensureShape();if(!GRID.rows[r])return;if(!GRID.rows[r][c])GRID.rows[r][c]=defaultCell();GRID.rows[r][c].value=v;}
 function applyFormat(){
   const {r1,c1,r2,c2}=getRange();
-  const patch={font:{name:document.getElementById('fontName').value||'Calibri',size:numOr(document.getElementById('fontSize').value,11),bold:document.getElementById('bold').checked,italic:document.getElementById('italic').checked,underline:document.getElementById('underline').checked,strike:document.getElementById('strike').checked,color:normColor(document.getElementById('textColor').value)||'000000'},fill:{color:normColor(document.getElementById('fillColor').value)},align:{horizontal:document.getElementById('hAlign').value,vertical:document.getElementById('vAlign').value,wrap_text:document.getElementById('wrap').checked},border:{top:document.getElementById('bTop').checked,bottom:document.getElementById('bBottom').checked,left:document.getElementById('bLeft').checked,right:document.getElementById('bRight').checked,color:normColor(document.getElementById('textColor').value)||'000000'}};
+  const chosen=fontFamily(document.getElementById('fontName').value);
+  const patch={font:{name:chosen,size:numOr(document.getElementById('fontSize').value,11),bold:document.getElementById('bold').checked,italic:document.getElementById('italic').checked,underline:document.getElementById('underline').checked,strike:document.getElementById('strike').checked,color:normColor(document.getElementById('textColor').value)||'000000'},fill:{color:normColor(document.getElementById('fillColor').value)},align:{horizontal:document.getElementById('hAlign').value,vertical:document.getElementById('vAlign').value,wrap_text:document.getElementById('wrap').checked},border:{top:document.getElementById('bTop').checked,bottom:document.getElementById('bBottom').checked,left:document.getElementById('bLeft').checked,right:document.getElementById('bRight').checked,color:normColor(document.getElementById('textColor').value)||'000000'}};
   for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++){if(!GRID.rows[r][c])GRID.rows[r][c]=defaultCell();const st=GRID.rows[r][c].style||(GRID.rows[r][c].style={});for(const group of Object.keys(patch))st[group]=Object.assign({},st[group]||{},patch[group]);}
-  render();setStatus('Formatting applied to '+formatRange()+'.');
+  fontTouched=false;
+  render();
+  const caveat=fontVerifiedForPdf(chosen)?'':'; not PDF-Urdu verified, so Urdu text may use the built-in fallback';
+  setStatus('Formatting applied to '+formatRange()+' with font '+chosen+caveat+'.');
 }
 function clearFormat(){const {r1,c1,r2,c2}=getRange();for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++){if(!GRID.rows[r][c])GRID.rows[r][c]=defaultCell();GRID.rows[r][c].style=defaultCell().style;}render();setStatus('Formatting cleared.');}
 function applySize(){const {r1,c1}=getRange();GRID.row_heights[r1]=clamp(numOr(document.getElementById('rowHeight').value,15),10,120);GRID.col_widths[c1]=clamp(numOr(document.getElementById('colWidth').value,8.43),2,80);render();setStatus('Row height / column width applied.');}
@@ -378,10 +390,11 @@ async function loadFonts(){
     };
     const list=document.getElementById('fontList');
     list.innerHTML='';
-    for(const item of FONT_HINTS.items){
+    const ordered=FONT_HINTS.items.slice().sort((a,b)=>(b.urdu_verified?1:0)-(a.urdu_verified?1:0));
+    for(const item of ordered){
       const opt=document.createElement('option');
       opt.value=item.family||item.key||'';
-      opt.label=(item.family||item.key||'')+' ('+(item.key||'')+')';
+      opt.label=(item.family||item.key||'')+' ('+(item.key||'')+')'+(item.urdu_verified?' — PDF Urdu verified':'');
       list.appendChild(opt);
     }
     if(FONT_HINTS.count){

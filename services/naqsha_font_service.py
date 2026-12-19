@@ -532,6 +532,47 @@ def register_pdf_font(path: Any) -> str:
         return name
 
 
+@lru_cache(maxsize=512)
+def _glyph_map(path_text: str, modified_ns: int) -> frozenset[int]:
+    """Return the codepoints a TTF/OTF can actually draw."""
+    try:
+        probe = TTFont("NaqshaGlyphProbe", path_text)
+        return frozenset((getattr(probe.face, "charToGlyph", None) or {}).keys())
+    except Exception:
+        return frozenset()
+
+
+def font_has_glyphs(key_or_family: Any, text: Any) -> bool:
+    """Return whether a font can draw every non-space character in ``text``.
+
+    This is deliberately narrower than :func:`font_status`: a font may fail the
+    general Urdu probe yet still cover the exact text in one cell. Grid PDF
+    export uses it so a user's chosen font is kept whenever it really works.
+    """
+    path = None
+    raw = key_or_family
+    if isinstance(raw, Path):
+        path = raw if raw.is_file() else None
+    else:
+        text_path = Path(str(raw or ""))
+        if text_path.is_file():
+            path = text_path
+    if path is None:
+        path = find_font_path(key_or_family)
+    if path is None:
+        return False
+    codepoints = {ord(char) for char in str(text or "") if not char.isspace()}
+    codepoints = {point for point in codepoints if point > 0x1F}
+    if not codepoints:
+        return True
+    try:
+        modified_ns = path.stat().st_mtime_ns
+    except OSError:
+        modified_ns = 0
+    glyphs = _glyph_map(str(path), modified_ns)
+    return bool(glyphs) and codepoints.issubset(glyphs)
+
+
 def default_pdf_font_name() -> str:
     """Return the existing built-in Unicode font name (or Helvetica)."""
     try:

@@ -206,6 +206,11 @@ def test_web_editor_has_excel_headers_and_reactive_merge():
     assert "if(suppressFocusSelection)return" in html
     assert "function fontFamily(" in html
     assert "cssFontFamily(fontFamily(f.name))" in html
+    # Font edits must not be overwritten by async font-list refresh.
+    assert "fontTouched" in html
+    assert "fontTouched=true;updateFontHint()" in html
+    assert "if(!fontTouched)document.getElementById('fontName').value=fontFamily(f.name)" in html
+    assert "Formatting applied to '+formatRange()+' with font" in html
 
 
 def test_web_editor_session_embeds_grid_and_accepts_save():

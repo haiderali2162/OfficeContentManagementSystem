@@ -116,6 +116,20 @@ def test_font_family_name_resolves_browsers_and_excel_names(tmp_path, monkeypatc
     assert fonts.find_font_path("Bitstream Vera Sans") == target
 
 
+def test_font_has_glyphs_checks_actual_text_not_whole_urdu_probe(tmp_path, monkeypatch):
+    source = _real_truetype_font()
+    if not source.is_file():
+        pytest.skip("Reportlab's bundled Vera.ttf was not found")
+    target = tmp_path / "Vera.ttf"
+    target.write_bytes(source.read_bytes())
+    monkeypatch.setattr(fonts, "_font_directories", lambda: [tmp_path])
+    fonts.reset_font_cache()
+
+    assert fonts.font_has_glyphs("Vera.ttf", "Hello 123") is True
+    assert fonts.font_has_glyphs(target, "Hello 123") is True
+    assert fonts.font_has_glyphs("Vera.ttf", "اردو") is False
+
+
 def test_register_pdf_font_is_cached(tmp_path):
     source = _real_truetype_font()
     if not source.is_file():

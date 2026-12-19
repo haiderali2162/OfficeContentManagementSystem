@@ -27,9 +27,10 @@ FONT_NAME_HINTS = (
 def font_hints() -> dict[str, Any]:
     """Return installed font names plus verified Urdu fonts for the editor.
 
-    Absolute paths are intentionally omitted. The browser only needs the file
-    name saved in settings, a readable label, and whether the existing Naqsha
-    probe confirmed Urdu glyph support.
+    Absolute paths are intentionally omitted. The browser stores readable font
+    family names so CSS and Excel can use them; ``key`` keeps the file name for
+    the existing Naqsha probe. ``urdu_verified`` marks fonts that passed that
+    probe, so the editor can warn about PDF fallback honestly.
     """
     from services import naqsha_font_service
 
