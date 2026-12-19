@@ -211,6 +211,10 @@ def test_web_editor_has_excel_headers_and_reactive_merge():
     assert "fontTouched=true;updateFontHint()" in html
     assert "if(!fontTouched)document.getElementById('fontName').value=fontFamily(f.name)" in html
     assert "Formatting applied to '+formatRange()+' with font" in html
+    # One-click sheet direction flip.
+    assert "function toggleDirection()" in html
+    assert "Direction: LTR" in html
+    assert "GRID.direction" in html
 
 
 def test_web_editor_session_embeds_grid_and_accepts_save():

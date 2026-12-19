@@ -37,7 +37,7 @@
 </head>
 <body>
 <div class="bar">
-  <div class="row"><span class="title">Naqsha Grid Editor (before export)</span><span id="meta" class="muted"></span><span id="selectionLabel" class="pill"></span><span id="status"></span></div>
+  <div class="row"><span class="title">Naqsha Grid Editor (before export)</span><span id="meta" class="muted"></span><span id="selectionLabel" class="pill"></span><button id="dirBtn" onclick="toggleDirection()" title="Flip sheet direction">Direction: LTR</button><span id="status"></span></div>
   <div class="row">
     <span class="section">Selection</span>
     <label>Range <input id="rangeText" type="text" value="A1" style="width:120px" title="Excel style, e.g. A1 or B2:D7" oninput="rangeSource='range'"></label>
@@ -51,7 +51,7 @@
   </div>
   <div class="row">
     <span class="section">Font</span>
-    <label>Name <input id="fontName" type="text" list="fontList" value="Calibri" style="width:140px" oninput="fontTouched=true;updateFontHint()"></label>
+    <label>Name <input id="fontName" type="text" list="fontList" value="Calibri" style="width:140px" oninput="fontTouched=true;updateFontHint()" onkeydown="if(event.key==='Enter'){applyFormat();event.preventDefault();}"></label>
     <datalist id="fontList"></datalist>
     <span id="fontHint" class="hint"></span>
     <label>Size <input id="fontSize" type="number" min="6" max="72" value="11"></label>
@@ -67,7 +67,7 @@
     <label>Wrap <input id="wrap" type="checkbox"></label>
     <label>Top <input id="bTop" type="checkbox"></label><label>Bottom <input id="bBottom" type="checkbox"></label>
     <label>Left <input id="bLeft" type="checkbox"></label><label>Right <input id="bRight" type="checkbox"></label>
-    <button onclick="applyFormat()">Apply format</button><button onclick="clearFormat()">Clear format</button>
+    <button onclick="applyFormat()">Apply font/format</button><button onclick="clearFormat()">Clear format</button>
   </div>
   <div class="row">
     <span class="section">Rows/Cols</span>
@@ -85,7 +85,7 @@
 <div id="gridWrap"></div>
 <script>
 const EMBEDDED_GRID = null;
-let GRID={sheet_name:'Sheet1',rows:[],col_widths:[],row_heights:[],merges:[]};
+let GRID={sheet_name:'Sheet1',rows:[],col_widths:[],row_heights:[],merges:[],direction:'ltr'};
 let sel={r1:0,c1:0,r2:0,c2:0};
 let rangeSource='range';
 let FONT_HINTS={items:[],urdu_fonts:[],families:{},count:0};
@@ -112,9 +112,24 @@ function ensureShape(){
   if(!Array.isArray(GRID.merges))GRID.merges=[];
   GRID.col_widths=GRID.col_widths.slice(0,cols);
   GRID.row_heights=GRID.row_heights.slice(0,GRID.rows.length);
+  GRID.direction=gridDirection();
 }
 function rowCount(){return GRID.rows.length;}
 function colCount(){return GRID.col_widths.length;}
+function gridDirection(){return String(GRID.direction||'ltr').toLowerCase()==='rtl'?'rtl':'ltr';}
+function applyDirection(){
+  const dir=gridDirection();
+  GRID.direction=dir;
+  const wrap=document.getElementById('gridWrap');
+  if(wrap)wrap.style.direction=dir;
+  const btn=document.getElementById('dirBtn');
+  if(btn)btn.textContent='Direction: '+dir.toUpperCase();
+}
+function toggleDirection(){
+  GRID.direction=gridDirection()==='rtl'?'ltr':'rtl';
+  applyDirection();
+  setStatus('Sheet direction set to '+GRID.direction.toUpperCase()+'.');
+}
 function getRange(){return {r1:clamp(Math.min(sel.r1,sel.r2),0,rowCount()-1),r2:clamp(Math.max(sel.r1,sel.r2),0,rowCount()-1),c1:clamp(Math.min(sel.c1,sel.c2),0,colCount()-1),c2:clamp(Math.max(sel.c1,sel.c2),0,colCount()-1)};}
 function formatRange(){const {r1,c1,r2,c2}=getRange();const first=colLabel(c1)+(r1+1);return (r1===r2&&c1===c2)?first:(first+':'+colLabel(c2)+(r2+1));}
 function setStatus(msg){document.getElementById('status').textContent=msg?' — '+msg:'';}
@@ -208,6 +223,7 @@ function render(){
   }
   html+='</tbody></table>';
   document.getElementById('gridWrap').innerHTML=html;
+  applyDirection();
   syncControls();
   updateSelectionHighlight();
 }

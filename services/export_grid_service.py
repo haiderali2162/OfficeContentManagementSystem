@@ -155,6 +155,8 @@ def ensure_grid_shape(grid: dict[str, Any]) -> dict[str, Any]:
     grid["row_heights"] = row_heights[:len(rows)]
     grid.setdefault("merges", [])
     grid.setdefault("sheet_name", "Sheet1")
+    direction = str(grid.get("direction") or "ltr").strip().lower()
+    grid["direction"] = "rtl" if direction == "rtl" else "ltr"
     return grid
 
 
@@ -378,19 +380,43 @@ def _wrap_urdu_pdf_lines(
     return result
 
 
+def _shape_for_pdf_font(
+    text: str, font_name: str, naqsha_font_service: Any, naqsha_layout_service: Any,
+) -> str:
+    """Shape Urdu text for the font that will actually draw it.
+
+    The default PDF path uses arabic_reshaper + bidi and produces presentation
+    forms. Some installed Urdu fonts (e.g. Jameel Noori) contain base Arabic
+    glyphs but not those presentation forms; for them we fall back to bidi-only
+    visual ordering so the selected font can still render.
+    """
+    shaped = naqsha_layout_service.shape_pdf_text(text)
+    if naqsha_font_service.font_has_glyphs(font_name, shaped):
+        return shaped
+    try:
+        from bidi.algorithm import get_display
+
+        visual = get_display(str(text or ""))
+    except Exception:
+        visual = str(text or "")
+    if naqsha_font_service.font_has_glyphs(font_name, visual):
+        return visual
+    return shaped
+
+
 def _pdf_font_for_cell(
     cell_style: dict[str, Any],
     fallback_font: str,
     fallback_size: float,
     value: Any,
     naqsha_font_service: Any,
-) -> tuple[str, float]:
+) -> tuple[str, float, str]:
     """Resolve one cell's saved font for the grid PDF.
 
-    A saved family name or an older file name both resolve through the shared
-    Naqsha font service. The font is kept when it can draw the actual cell
-    text; only genuinely missing glyphs fall back to the resolved Naqsha PDF
-    body font, so the export still works.
+    Returns (font_name, size, mode) where mode is "shaped", "visual", or
+    "fallback". A saved family name or an older file name both resolve through
+    the shared Naqsha font service. The font is kept when it can draw the
+    actual cell text; only genuinely missing glyphs fall back.
     """
     font = (cell_style or {}).get("font") or {}
     requested = str(font.get("name") or "").strip()
@@ -399,27 +425,37 @@ def _pdf_font_for_cell(
     except (TypeError, ValueError):
         size = fallback_size
     if not requested:
-        return fallback_font, size
+        return fallback_font, size, "fallback"
     try:
         path = naqsha_font_service.find_font_path(requested)
         if path is None:
-            return fallback_font, size
+            return fallback_font, size, "fallback"
         status = naqsha_font_service.font_status(path.name)
         if not status.get("available"):
-            return fallback_font, size
-        coverage_text = value
+            return fallback_font, size, "fallback"
+        registered = naqsha_font_service.register_pdf_font(path)
         if _contains_urdu(value):
             from services import naqsha_layout_service
 
-            # Check the exact shaped codepoints sent to ReportLab. A whole-font
-            # Urdu verdict rejects fonts that could still draw this cell.
-            coverage_text = naqsha_layout_service.shape_pdf_text(value)
-        if not naqsha_font_service.font_has_glyphs(path, coverage_text):
-            return fallback_font, size
-        return naqsha_font_service.register_pdf_font(path), size
+            shaped = naqsha_layout_service.shape_pdf_text(value)
+            if naqsha_font_service.font_has_glyphs(path, shaped):
+                return registered, size, "shaped"
+            try:
+                from bidi.algorithm import get_display
+
+                visual = get_display(str(value or ""))
+            except Exception:
+                visual = str(value or "")
+            if naqsha_font_service.font_has_glyphs(path, visual):
+                return registered, size, "visual"
+            return fallback_font, size, "fallback"
+        # Non-Urdu text: keep selected font when it has the glyphs.
+        if naqsha_font_service.font_has_glyphs(path, value):
+            return registered, size, "plain"
+        return fallback_font, size, "fallback"
     except Exception:
         # A broken font choice must not prevent the whole grid from exporting.
-        return fallback_font, size
+        return fallback_font, size, "fallback"
 
 
 def _grid_pdf_font_roles(resolved: dict[str, Any], texts: list[Any]) -> dict[str, Any]:
@@ -544,7 +580,7 @@ def grid_to_simple_pdf_bytes(
         for c_idx, cell in enumerate(row):
             val = str((cell or {}).get("value") or "")
             cell_style = (cell or {}).get("style") or {}
-            cell_font, cell_size = _pdf_font_for_cell(
+            cell_font, cell_size, mode = _pdf_font_for_cell(
                 cell_style, body_font, 7.0, val, naqsha_font_service,
             )
             font_color = _norm_color(
@@ -555,8 +591,17 @@ def grid_to_simple_pdf_bytes(
                 lines = _wrap_urdu_pdf_lines(
                     val, cell_font, cell_size, cell_width,
                 )
+                def _shape_line(line: str) -> str:
+                    if mode == "visual":
+                        try:
+                            from bidi.algorithm import get_display
+                            return get_display(line)
+                        except Exception:
+                            return line
+                    return naqsha_layout_service.shape_pdf_text(line)
+
                 shaped = "<br/>".join(
-                    escape(naqsha_layout_service.shape_pdf_text(line))
+                    escape(_shape_line(line))
                     for line in lines
                 )
                 data_row.append(Paragraph(
