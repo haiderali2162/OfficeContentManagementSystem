@@ -129,7 +129,13 @@ def workbook_to_grid(wb: Workbook, sheet_name: str | None = None, *, max_rows: i
     for rng in ws.merged_cells.ranges:
         if rng.min_row <= max_row and rng.min_col <= max_col:
             merges.append({"min_row": rng.min_row, "min_col": rng.min_col, "max_row": min(rng.max_row, max_row), "max_col": min(rng.max_col, max_col)})
-    return {"sheet_name": ws.title, "rows": rows, "col_widths": col_widths, "row_heights": row_heights, "merges": merges}
+    direction = "ltr"
+    try:
+        if bool(getattr(getattr(ws, "sheet_view", None), "rightToLeft", False)):
+            direction = "rtl"
+    except Exception:
+        direction = "ltr"
+    return {"sheet_name": ws.title, "rows": rows, "col_widths": col_widths, "row_heights": row_heights, "merges": merges, "direction": direction}
 
 
 def _default_cell() -> dict[str, Any]:
@@ -262,6 +268,11 @@ def grid_to_workbook(grid: dict[str, Any]) -> Workbook:
     wb = Workbook()
     ws = wb.active
     ws.title = str(grid.get("sheet_name") or "Sheet1")[:31] or "Sheet1"
+    if str(grid.get("direction") or "ltr").strip().lower() == "rtl":
+        try:
+            ws.sheet_view.rightToLeft = True
+        except Exception:
+            pass
     for r_idx, row in enumerate(grid["rows"], start=1):
         for c_idx, cell in enumerate(row, start=1):
             ws_cell = ws.cell(row=r_idx, column=c_idx, value=cell.get("value", ""))
@@ -508,7 +519,7 @@ def grid_to_simple_pdf_bytes(
     """
     from xml.sax.saxutils import escape
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_LEFT, TA_RIGHT
+    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
@@ -551,22 +562,22 @@ def grid_to_simple_pdf_bytes(
         leading=8.5,
         wordWrap="LTR",
     )
-    paragraph_styles: dict[tuple[str, float, bool, str], Any] = {}
+    paragraph_styles: dict[tuple[str, float, str, str], Any] = {}
 
     def cell_paragraph_style(
-        font_name: str, font_size: float, rtl: bool, color: str,
+        font_name: str, font_size: float, align: str, color: str,
     ) -> Any:
-        key = (font_name, font_size, rtl, color)
+        align = str(align or "left").lower()
+        align_map = {"center": TA_CENTER, "right": TA_RIGHT, "left": TA_LEFT}
+        key = (font_name, font_size, align, color)
         if key not in paragraph_styles:
-            # rlbidi is not installed, so the shaper supplies visual order.
-            # Urdu lines are right-aligned to match that visual order.
             paragraph_styles[key] = ParagraphStyle(
                 "GridCell",
                 parent=body,
                 fontName=font_name,
                 fontSize=font_size,
                 leading=round(font_size * 1.25, 2),
-                alignment=TA_RIGHT if rtl else TA_LEFT,
+                alignment=align_map.get(align, TA_LEFT),
                 textColor=colors.HexColor("#" + color) if color else colors.black,
                 wordWrap="LTR",
             )
@@ -593,6 +604,10 @@ def grid_to_simple_pdf_bytes(
             font_color = _norm_color(
                 (cell_style.get("font") or {}).get("color")
             ) or "000000"
+            align = str((cell_style.get("align") or {}).get("horizontal") or "left").lower()
+            # Preserve Urdu visual-order default (right) unless user explicitly chose center/right.
+            if align not in ("center", "right") and _contains_urdu(val):
+                align = "right"
             if _contains_urdu(val):
                 cell_width = max(12, widths[c_idx] - 6) if c_idx < len(widths) else 60
                 lines = _wrap_urdu_pdf_lines(
@@ -613,13 +628,13 @@ def grid_to_simple_pdf_bytes(
                 )
                 rendered_row.append(Paragraph(
                     shaped,
-                    cell_paragraph_style(cell_font, cell_size, True, font_color),
+                    cell_paragraph_style(cell_font, cell_size, align, font_color),
                 ))
             else:
                 shaped = naqsha_layout_service.shape_pdf_text(val)
                 rendered_row.append(Paragraph(
                     escape(shaped).replace("\n", "<br/>"),
-                    cell_paragraph_style(cell_font, cell_size, False, font_color),
+                    cell_paragraph_style(cell_font, cell_size, align, font_color),
                 ))
         rendered.append(rendered_row)
 
@@ -683,9 +698,12 @@ def grid_to_simple_pdf_bytes(
                     style_cmds.append(("BACKGROUND", (dc,r_idx), (dc,r_idx), colors.HexColor("#" + _norm_color(fill))))
                 except Exception:
                     pass
-            align = (st.get("align") or {}).get("horizontal") or "left"
-            if align in ("center","right"):
+            align = str((st.get("align") or {}).get("horizontal") or "left").lower()
+            if align in ("center", "right", "left"):
                 style_cmds.append(("ALIGN", (dc,r_idx), (dc,r_idx), align.upper()))
+            valign = str((st.get("align") or {}).get("vertical") or "top").lower()
+            if valign in ("top", "middle", "bottom"):
+                style_cmds.append(("VALIGN", (dc,r_idx), (dc,r_idx), valign.upper()))
     # Apply merges after cell styles so merged areas render as one block.
     for r1, c1, r2, _c2, left, right in merge_ranges:
         style_cmds.append(("SPAN", (left, r1), (right, r2)))
@@ -698,9 +716,12 @@ def grid_to_simple_pdf_bytes(
                 style_cmds.append(("BACKGROUND", (left, r1), (right, r2), colors.HexColor("#" + _norm_color(fill))))
             except Exception:
                 pass
-        align = (st.get("align") or {}).get("horizontal") or "left"
-        if align in ("center","right"):
+        align = str((st.get("align") or {}).get("horizontal") or "left").lower()
+        if align in ("center", "right", "left"):
             style_cmds.append(("ALIGN", (left, r1), (right, r2), align.upper()))
+        valign = str((st.get("align") or {}).get("vertical") or "top").lower()
+        if valign in ("top", "middle", "bottom"):
+            style_cmds.append(("VALIGN", (left, r1), (right, r2), valign.upper()))
     t.setStyle(TableStyle(style_cmds))
     story.append(t)
     doc.build(story)

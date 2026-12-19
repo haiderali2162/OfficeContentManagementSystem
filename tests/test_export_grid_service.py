@@ -407,7 +407,7 @@ def test_grid_pdf_rtl_merges_preserve_anchor_text_and_format(monkeypatch):
         "direction": "rtl",
         "rows": [
             [
-                {"value": "A1-merged", "style": {"font": {"name": "Arial", "size": 12, "color": "FF0000", "bold": True}, "fill": {"color": "FFFF00"}, "align": {"horizontal": "center"}}},
+                {"value": "A1-merged", "style": {"font": {"name": "Arial", "size": 12, "color": "FF0000", "bold": True}, "fill": {"color": "FFFF00"}, "align": {"horizontal": "center", "vertical": "middle"}}},
                 {"value": "B1-covered", "style": {}},
                 {"value": "C1", "style": {}},
             ],
@@ -446,3 +446,22 @@ def test_grid_pdf_rtl_merges_preserve_anchor_text_and_format(monkeypatch):
     assert bg_cmds, "merged span should keep anchor background"
     align_cmds = [cmd for cmd in captured["commands"] if cmd[0] == "ALIGN" and cmd[1] == (1, 0) and cmd[2] == (2, 0)]
     assert ("ALIGN", (1, 0), (2, 0), "CENTER") in align_cmds
+    valign_cmds = [cmd for cmd in captured["commands"] if cmd[0] == "VALIGN" and cmd[1] == (1, 0) and cmd[2] == (2, 0)]
+    assert ("VALIGN", (1, 0), (2, 0), "MIDDLE") in valign_cmds
+
+
+def test_grid_excel_roundtrip_preserves_direction():
+    grid = {
+        "sheet_name": "Bay",
+        "direction": "rtl",
+        "rows": [[{"value": "A", "style": {}}]],
+        "col_widths": [10.0],
+        "row_heights": [15.0],
+        "merges": [],
+    }
+    wb = export_grid_service.grid_to_workbook(grid)
+    ws = wb.active
+    assert bool(getattr(ws.sheet_view, "rightToLeft", False)) is True
+
+    out = export_grid_service.workbook_to_grid(wb)
+    assert out.get("direction") == "rtl"
