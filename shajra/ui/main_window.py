@@ -169,6 +169,14 @@ class MainWindow(QMainWindow):
         self.action_save_as.triggered.connect(self._save_project_as)
         self.action_fit.triggered.connect(self.canvas.fit_project)
 
+        export_menu = self.menuBar().addMenu("Export")
+        export_svg = export_menu.addAction("Export SVG...")
+        export_png = export_menu.addAction("Export PNG...")
+        export_jpg = export_menu.addAction("Export JPG...")
+        export_svg.triggered.connect(self._export_svg)
+        export_png.triggered.connect(self._export_png)
+        export_jpg.triggered.connect(self._export_jpg)
+
         # ---- Left panel (scrollable, detachable, collapsible) ----
         side_content = QWidget(self)
         side_layout = QVBoxLayout(side_content)
@@ -1096,6 +1104,86 @@ class MainWindow(QMainWindow):
                 b.clicked.connect(restore)
         dlg.exec()
 
+    def _export_image(self, fmt: str) -> None:
+        """Export current canvas to PNG/JPG."""
+        from PySide6.QtCore import QRect, QSize
+        from PySide6.QtGui import QImage, QPainter
+
+        path, _ = QFileDialog.getSaveFileName(self, f"Export {fmt.upper()}", str(Path.home() / f"shajra.{fmt}"), f"{fmt.upper()} (*.{fmt})")
+        if not path:
+            return
+        # Render without selection highlight
+        sel_sq, sel_k, sel_cells = self.canvas.selected_square, self.canvas.selected_killa, set(getattr(self.canvas, 'selected_cells', set()))
+        self.canvas.selected_square = None
+        self.canvas.selected_killa = None
+        self.canvas.selected_cells = set()
+        self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+
+        rect = self.canvas._scene.itemsBoundingRect().adjusted(-40, -40, 40, 40)
+        if rect.isNull():
+            # restore
+            self.canvas.selected_square, self.canvas.selected_killa, self.canvas.selected_cells = sel_sq, sel_k, sel_cells
+            self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+            QMessageBox.warning(self, "Export", "Nothing to export.")
+            return
+        width = max(800, int(rect.width() * 2))
+        height = max(600, int(rect.height() * 2))
+        image = QImage(QSize(width, height), QImage.Format.Format_ARGB32)
+        image.fill(QColor("#FAFAF7"))
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        self.canvas._scene.render(painter, target=QRect(0, 0, width, height), source=rect)
+        painter.end()
+        ok = image.save(path)
+        # restore selection
+        self.canvas.selected_square, self.canvas.selected_killa, self.canvas.selected_cells = sel_sq, sel_k, sel_cells
+        self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+        if not ok:
+            QMessageBox.warning(self, "Export failed", f"Could not save: {path}")
+            return
+        self._set_status(f"Exported {fmt.upper()}: {path}")
+
+    def _export_png(self) -> None:
+        self._export_image("png")
+
+    def _export_jpg(self) -> None:
+        self._export_image("jpg")
+
+    def _export_svg(self) -> None:
+        from PySide6.QtCore import QRectF, QSize
+        from PySide6.QtSvg import QSvgGenerator
+        from PySide6.QtGui import QPainter
+
+        path, _ = QFileDialog.getSaveFileName(self, "Export SVG", str(Path.home() / "shajra.svg"), "SVG (*.svg)")
+        if not path:
+            return
+        sel_sq, sel_k, sel_cells = self.canvas.selected_square, self.canvas.selected_killa, set(getattr(self.canvas, 'selected_cells', set()))
+        self.canvas.selected_square = None
+        self.canvas.selected_killa = None
+        self.canvas.selected_cells = set()
+        self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+
+        rect = self.canvas._scene.itemsBoundingRect().adjusted(-40, -40, 40, 40)
+        if rect.isNull():
+            self.canvas.selected_square, self.canvas.selected_killa, self.canvas.selected_cells = sel_sq, sel_k, sel_cells
+            self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+            QMessageBox.warning(self, "Export", "Nothing to export.")
+            return
+
+        gen = QSvgGenerator()
+        gen.setFileName(path)
+        gen.setSize(QSize(max(800, int(rect.width() * 2)), max(600, int(rect.height() * 2))))
+        gen.setViewBox(QRectF(0, 0, rect.width(), rect.height()))
+        gen.setTitle("Aks Masavi Shajra")
+        painter = QPainter(gen)
+        self.canvas._scene.render(painter, target=QRectF(0, 0, rect.width(), rect.height()), source=rect)
+        painter.end()
+
+        self.canvas.selected_square, self.canvas.selected_killa, self.canvas.selected_cells = sel_sq, sel_k, sel_cells
+        self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+        self._set_status(f"Exported SVG: {path}")
+
     def _dock_controls_panel(self) -> None:
         self.side_dock.setFloating(False)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.side_dock)
@@ -1110,8 +1198,11 @@ class MainWindow(QMainWindow):
         group.setVisible(bool(checked))
         action.setChecked(bool(checked))
 
+    def _measurement_unit(self) -> str:
+        return self.measure_unit_input.currentText().lower() if hasattr(self, "measure_unit_input") else "karams"
+
     def _refresh_canvas(self) -> None:
-        unit = self.measure_unit_input.currentText().lower() if hasattr(self, "measure_unit_input") else "karams"
+        unit = self._measurement_unit()
         show = bool(getattr(self, "show_measurements", True))
         self.canvas.render_project(self._project, measurement_unit=unit, show_measurements=show)
         p = self._project

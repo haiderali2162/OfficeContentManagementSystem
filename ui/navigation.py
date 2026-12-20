@@ -37,6 +37,7 @@ def build_navigation() -> list[NavigationItem]:
     from ui.pages.placeholder import build_placeholder
     from ui.pages.clients import build_clients_page
     from ui.pages.settings import build_settings_page
+    from ui.pages.shajra import build_shajra_page
     from ui.pages.valuation import build_valuation_page
 
     def placeholder(title: str, description: str):
@@ -103,10 +104,7 @@ def build_navigation() -> list[NavigationItem]:
             title="Aks / Masavi / Shajra",
             description="Drawing and mapping workspace",
             icon=get_icon("DRAW"),
-            page_builder=placeholder(
-                "Aks / Masavi / Shajra",
-                "The drawing workspace is planned.",
-            ),
+            page_builder=build_shajra_page,
         ),
         NavigationItem(
             key="extensions",
