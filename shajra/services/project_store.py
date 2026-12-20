@@ -78,6 +78,17 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
         verified_by=str(md.get("verified_by", "") or ""),
         direction=str(md.get("direction", "north") or "north"),
         notes=str(md.get("notes", "") or ""),
+        prepared_by_designation=str(md.get("prepared_by_designation", "Patwari") or "Patwari"),
+        verified_by_name=str(md.get("verified_by_name", "") or ""),
+        verified_by_designation=str(md.get("verified_by_designation", "Qanoongo") or "Qanoongo"),
+        tehsildar_name=str(md.get("tehsildar_name", "") or ""),
+        total_area=str(md.get("total_area", "") or ""),
+        agricultural_area=str(md.get("agricultural_area", "") or ""),
+        residential_area=str(md.get("residential_area", "") or ""),
+        industrial_area=str(md.get("industrial_area", "") or ""),
+        river_area=str(md.get("river_area", "") or ""),
+        graveyard_area=str(md.get("graveyard_area", "") or ""),
+        other_area=str(md.get("other_area", "") or ""),
     )
     scale = ScaleSettings(
         karams_per_inch=_dec(sc.get("karams_per_inch"), ScaleSettings().karams_per_inch),
@@ -143,6 +154,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
                 points=[p for p in points if isinstance(p, dict)],
                 color=str(sym.get("color", "#333333") or "#333333"),
                 notes=str(sym.get("notes", "") or ""),
+                shape=str(sym.get("shape", "auto") or "auto"),
             )
         )
 

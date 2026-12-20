@@ -30,6 +30,19 @@ class VillageMetadata:
     verified_by: str = ""
     direction: str = "north"
     notes: str = ""
+    # Footer / approval
+    prepared_by_designation: str = "Patwari"
+    verified_by_name: str = ""
+    verified_by_designation: str = "Qanoongo"
+    tehsildar_name: str = ""
+    # Area totals (text/decimal strings in UI; keep flexible)
+    total_area: str = ""
+    agricultural_area: str = ""
+    residential_area: str = ""
+    industrial_area: str = ""
+    river_area: str = ""
+    graveyard_area: str = ""
+    other_area: str = ""
 
 
 @dataclass(slots=True)
@@ -104,6 +117,7 @@ class VillageSymbol:
     points: list[dict[str, Any]] = field(default_factory=list)  # karam coords
     color: str = "#333333"
     notes: str = ""
+    shape: str = "auto"  # auto|rectangle|circle|triangle|diamond|cross|line|star
 
 
 @dataclass(slots=True)

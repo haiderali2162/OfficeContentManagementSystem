@@ -6,14 +6,19 @@ from decimal import Decimal
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
+    QColorDialog,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -21,6 +26,9 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -70,12 +78,58 @@ class CollapsibleSection(QGroupBox):
             if sub is not None:
                 self._set_layout_visible(sub, visible)
 
-from shajra.models.project import GridSettings, Killa, ScaleSettings, ShajraProject, VillageMetadata
+from shajra.models.project import GridSettings, Killa, ScaleSettings, ShajraProject, VillageMetadata, VillageSymbol
 from shajra.services.geometry_service import generate_square, serpentine_square_numbering
 from shajra.services.numbering_service import next_killa_number, normalize_killa_number, split_killa_number
 from shajra.services.project_store import ProjectStoreError, load_project, save_project
 from shajra.services.undo_service import UndoRedoStack
 from shajra.ui.canvas_view import ShajraCanvasView
+
+
+DEFAULT_SHORTCUTS = {
+    "new_project": "Ctrl+N",
+    "open_project": "Ctrl+O",
+    "save_project": "Ctrl+S",
+    "save_project_as": "Ctrl+Shift+S",
+    "fit_view": "Ctrl+0",
+    "undo": "Ctrl+Z",
+    "redo": "Ctrl+Y, Ctrl+Shift+Z",
+    "add_symbol": "Ctrl+M",
+    "delete_killa": "Delete",
+    "split_killa": "Ctrl+K",
+    "add_square": "Ctrl+Shift+A",
+    "apply_settings": "Ctrl+Enter",
+    "rename_killa": "F2",
+    "remove_square": "Ctrl+Shift+D",
+    "clear_squares": "",
+    "toggle_measurements": "Ctrl+Shift+M",
+    "move_square": "Ctrl+Shift+G",
+}
+
+
+def _shortcuts_config_path() -> Path:
+    return Path.home() / ".land_office" / "shajra_shortcuts.json"
+
+
+def _load_shortcuts() -> dict[str, str]:
+    data = dict(DEFAULT_SHORTCUTS)
+    path = _shortcuts_config_path()
+    try:
+        if path.exists():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if k in data and isinstance(v, str) and v.strip():
+                        data[k] = v.strip()
+    except Exception:
+        pass
+    return data
+
+
+def _save_shortcuts(data: dict[str, str]) -> None:
+    path = _shortcuts_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 class MainWindow(QMainWindow):
@@ -91,7 +145,10 @@ class MainWindow(QMainWindow):
 
         self.canvas = ShajraCanvasView(self)
         self.canvas.selection_callback = self._on_canvas_select
+        self._shortcuts = _load_shortcuts()
+        self._shortcut_bindings: list[QShortcut] = []
         self._build_ui()
+        self._install_shortcuts()
         self._new_project()
 
     def _build_ui(self) -> None:
@@ -132,14 +189,86 @@ class MainWindow(QMainWindow):
         project_group.setContentLayout(project_form)
         side_layout.addWidget(project_group)
 
+        # Title / footer section
+        footer_group = CollapsibleSection("Title / Footer")
+        footer_form = QFormLayout()
+        self.direction_input = QComboBox()
+        self.direction_input.addItems(["North", "South", "East", "West"])
+        self.prepared_by_input = QLineEdit()
+        self.prepared_designation_input = QLineEdit("Patwari")
+        self.verified_by_input = QLineEdit()
+        self.verified_designation_input = QLineEdit("Qanoongo")
+        self.tehsildar_input = QLineEdit()
+        footer_form.addRow("Direction (top)", self.direction_input)
+        footer_form.addRow("Prepared by", self.prepared_by_input)
+        footer_form.addRow("Prepared designation", self.prepared_designation_input)
+        footer_form.addRow("Verified by", self.verified_by_input)
+        footer_form.addRow("Verified designation", self.verified_designation_input)
+        footer_form.addRow("Tehsildar", self.tehsildar_input)
+        footer_group.setContentLayout(footer_form)
+        side_layout.addWidget(footer_group)
+
+        # Area totals section
+        area_group = CollapsibleSection("Area Totals")
+        area_form = QFormLayout()
+        self.total_area_input = QLineEdit()
+        self.agri_area_input = QLineEdit()
+        self.res_area_input = QLineEdit()
+        self.ind_area_input = QLineEdit()
+        self.river_area_input = QLineEdit()
+        self.graveyard_area_input = QLineEdit()
+        self.other_area_input = QLineEdit()
+        for label, widget in [("Total", self.total_area_input), ("Agricultural", self.agri_area_input), ("Residential", self.res_area_input), ("Industrial", self.ind_area_input), ("Rivers/Streams", self.river_area_input), ("Graveyards", self.graveyard_area_input), ("Other", self.other_area_input)]:
+            widget.setPlaceholderText("e.g. 123-4-2 or acres")
+            area_form.addRow(label, widget)
+        area_group.setContentLayout(area_form)
+        side_layout.addWidget(area_group)
+
+        # Symbols / village marks section
+        symbols_group = CollapsibleSection("Symbols / Village Marks")
+        symbols_layout = QVBoxLayout()
+        sym_form = QFormLayout()
+        self.symbol_type_input = QComboBox()
+        self.symbol_type_input.addItems(["Road", "Residential", "River", "Stream", "Graveyard", "Furl", "Drainage", "Bemean/Sam", "Other"])
+        self.symbol_shape_input = QComboBox()
+        self.symbol_shape_input.addItems(["Auto (by type)", "Rectangle", "Circle", "Triangle", "Diamond", "Cross", "Line", "Star"])
+        self.symbol_label_input = QLineEdit()
+        self.symbol_khasra_input = QLineEdit()
+        self.symbol_square_input = QLineEdit()
+        self.symbol_killa_input = QLineEdit()
+        self.symbol_color_input, symbol_color_wrap = self._make_color_field("#333333")
+        sym_form.addRow("Type", self.symbol_type_input)
+        sym_form.addRow("Shape", self.symbol_shape_input)
+        sym_form.addRow("Label", self.symbol_label_input)
+        sym_form.addRow("Khasra no", self.symbol_khasra_input)
+        sym_form.addRow("Square no (optional)", self.symbol_square_input)
+        sym_form.addRow("Killa no (optional)", self.symbol_killa_input)
+        sym_form.addRow("Color", symbol_color_wrap)
+        symbols_layout.addLayout(sym_form)
+        hint = QLabel("Tip: select killa(s) on canvas (Ctrl+click for multiple). Add uses selected killa(s); manual square/killa is fallback.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#555;")
+        symbols_layout.addWidget(hint)
+        add_sym_btn = QPushButton("Add symbol/mark")
+        remove_sym_btn = QPushButton("Remove selected symbol")
+        add_sym_btn.clicked.connect(self._add_symbol)
+        remove_sym_btn.clicked.connect(self._remove_selected_symbol)
+        symbols_layout.addWidget(add_sym_btn)
+        symbols_layout.addWidget(remove_sym_btn)
+        self.symbols_list = QComboBox()
+        self.symbols_list.setPlaceholderText("No symbols yet")
+        symbols_layout.addWidget(self.symbols_list)
+        symbols_group.setContentLayout(symbols_layout)
+        side_layout.addWidget(symbols_group)
+
         # Scale / display section
         scale_group = CollapsibleSection("Scale / Display")
         scale_form = QFormLayout()
         self.scale_input = QLineEdit("40")
         self.karam_feet_input = QLineEdit("5.5")
-        self.square_color_input = QLineEdit("#D32F2F")
-        self.killa_color_input = QLineEdit("#222222")
-        self.boundary_color_input = QLineEdit("#1565C0")
+        self.square_color_input, square_color_wrap = self._make_color_field("#D32F2F")
+        self.killa_color_input, killa_color_wrap = self._make_color_field("#222222")
+        self.boundary_color_input, boundary_color_wrap = self._make_color_field("#1565C0")
         self.row_width_input = QLineEdit("5")
         self.measure_unit_input = QComboBox()
         self.measure_unit_input.addItems(["Karams", "Feet"])
@@ -149,9 +278,9 @@ class MainWindow(QMainWindow):
         self.show_measurements_btn.clicked.connect(self._toggle_measurements)
         scale_form.addRow("Scale (karams/inch)", self.scale_input)
         scale_form.addRow("Karam (feet)", self.karam_feet_input)
-        scale_form.addRow("Square line color", self.square_color_input)
-        scale_form.addRow("Killa line color", self.killa_color_input)
-        scale_form.addRow("Boundary line color", self.boundary_color_input)
+        scale_form.addRow("Square line color", square_color_wrap)
+        scale_form.addRow("Killa line color", killa_color_wrap)
+        scale_form.addRow("Boundary line color", boundary_color_wrap)
         scale_form.addRow("Squares per row (layout)", self.row_width_input)
         scale_form.addRow("Measurement unit", self.measure_unit_input)
         scale_form.addRow("", self.show_measurements_btn)
@@ -164,19 +293,24 @@ class MainWindow(QMainWindow):
         sq_form = QFormLayout()
         self.remove_square_input = QLineEdit()
         self.remove_square_input.setPlaceholderText("Square no (blank = last)")
+        self.add_count_input = QSpinBox()
+        self.add_count_input.setMinimum(1)
+        self.add_count_input.setMaximum(500)
+        self.add_count_input.setValue(5)
         sq_form.addRow("Remove square no", self.remove_square_input)
+        sq_form.addRow("Squares to add (row)", self.add_count_input)
         squares_layout.addLayout(sq_form)
         apply_btn = QPushButton("Apply settings")
-        add_square_btn = QPushButton("Add full square (25 killas)")
-        add_5_btn = QPushButton("Add 5 squares (row)")
+        add_square_btn = QPushButton("Add 1 square")
+        add_n_btn = QPushButton("Add N squares (row)")
         remove_btn = QPushButton("Remove square")
         clear_btn = QPushButton("Clear squares")
         apply_btn.clicked.connect(self._apply_settings)
         add_square_btn.clicked.connect(self._add_one_square)
-        add_5_btn.clicked.connect(self._add_five_squares)
+        add_n_btn.clicked.connect(self._add_n_squares)
         remove_btn.clicked.connect(self._remove_square)
         clear_btn.clicked.connect(self._clear_squares)
-        for b in (apply_btn, add_square_btn, add_5_btn, remove_btn, clear_btn):
+        for b in (apply_btn, add_square_btn, add_n_btn, remove_btn, clear_btn):
             squares_layout.addWidget(b)
         squares_group.setContentLayout(squares_layout)
         side_layout.addWidget(squares_group)
@@ -293,6 +427,9 @@ class MainWindow(QMainWindow):
         self._section_actions = {}
         for name, group in [
             ("Project / Metadata", project_group),
+            ("Title / Footer", footer_group),
+            ("Area Totals", area_group),
+            ("Symbols / Village Marks", symbols_group),
             ("Scale / Display", scale_group),
             ("Squares", squares_group),
             ("Selection / Edit", edit_group),
@@ -302,12 +439,16 @@ class MainWindow(QMainWindow):
             act = view_menu.addAction(name)
             act.setCheckable(True)
             act.setChecked(True)
-            act.toggled.connect(lambda checked, g=group, a=act: self._set_section_visible(g, a, checked))
-            group.toggled.connect(lambda checked, a=act: a.setChecked(checked))
+            # View menu controls show/hide (visibility). Section title checkbox controls collapse/expand.
+            act.toggled.connect(lambda checked, g=group: g.setVisible(checked))
             self._section_actions[name] = (act, group)
 
         view_menu.addSeparator()
         view_menu.addAction(self.action_fit)
+
+        settings_menu = self.menuBar().addMenu("Settings")
+        shortcuts_action = settings_menu.addAction("Keyboard Shortcuts...")
+        shortcuts_action.triggered.connect(self._open_shortcuts_dialog)
 
         self.setCentralWidget(self.canvas)
         self.statusBar().showMessage("Ready (standalone module)")
@@ -329,11 +470,25 @@ class MainWindow(QMainWindow):
         self.hadbast_input.setText(p.metadata.hadbast_no)
         self.tehsil_input.setText(p.metadata.tehsil)
         self.district_input.setText(p.metadata.district)
+        self.direction_input.setCurrentText(str(p.metadata.direction or "North").capitalize())
+        self.prepared_by_input.setText(p.metadata.prepared_by)
+        self.prepared_designation_input.setText(p.metadata.prepared_by_designation)
+        self.verified_by_input.setText(p.metadata.verified_by_name or p.metadata.verified_by)
+        self.verified_designation_input.setText(p.metadata.verified_by_designation)
+        self.tehsildar_input.setText(p.metadata.tehsildar_name)
+        self.total_area_input.setText(p.metadata.total_area)
+        self.agri_area_input.setText(p.metadata.agricultural_area)
+        self.res_area_input.setText(p.metadata.residential_area)
+        self.ind_area_input.setText(p.metadata.industrial_area)
+        self.river_area_input.setText(p.metadata.river_area)
+        self.graveyard_area_input.setText(p.metadata.graveyard_area)
+        self.other_area_input.setText(p.metadata.other_area)
         self.scale_input.setText(str(p.scale.karams_per_inch))
         self.karam_feet_input.setText(str(p.scale.karam_feet))
         self.square_color_input.setText(p.grid.square_line_color)
         self.killa_color_input.setText(p.grid.killa_line_color)
         self.boundary_color_input.setText(p.grid.boundary_line_color)
+        self._refresh_symbols_list()
 
     def _apply_settings(self) -> None:
         try:
@@ -353,10 +508,21 @@ class MainWindow(QMainWindow):
             hadbast_no=self.hadbast_input.text().strip(),
             tehsil=self.tehsil_input.text().strip(),
             district=self.district_input.text().strip(),
-            prepared_by=self._project.metadata.prepared_by,
+            prepared_by=self.prepared_by_input.text().strip(),
             verified_by=self._project.metadata.verified_by,
-            direction=self._project.metadata.direction,
+            direction=self.direction_input.currentText().strip().lower() or "north",
             notes=self._project.metadata.notes,
+            prepared_by_designation=self.prepared_designation_input.text().strip() or "Patwari",
+            verified_by_name=self.verified_by_input.text().strip(),
+            verified_by_designation=self.verified_designation_input.text().strip() or "Qanoongo",
+            tehsildar_name=self.tehsildar_input.text().strip(),
+            total_area=self.total_area_input.text().strip(),
+            agricultural_area=self.agri_area_input.text().strip(),
+            residential_area=self.res_area_input.text().strip(),
+            industrial_area=self.ind_area_input.text().strip(),
+            river_area=self.river_area_input.text().strip(),
+            graveyard_area=self.graveyard_area_input.text().strip(),
+            other_area=self.other_area_input.text().strip(),
         )
         self._project.grid = GridSettings(
             killa_size_karams=grid.killa_size_karams,
@@ -385,6 +551,13 @@ class MainWindow(QMainWindow):
     def _add_five_squares(self) -> None:
         self._add_squares(5)
 
+    def _add_n_squares(self) -> None:
+        try:
+            count = int(self.add_count_input.value()) if hasattr(self, "add_count_input") else 5
+        except Exception:
+            count = 5
+        self._add_squares(max(1, count))
+
     def _add_squares(self, count: int) -> None:
         self._apply_settings()
         self._push_undo()
@@ -405,6 +578,73 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self.canvas.fit_project()
         self._set_status(f"Added {count} square(s)")
+
+    def _refresh_symbols_list(self) -> None:
+        if not hasattr(self, "symbols_list"):
+            return
+        self.symbols_list.clear()
+        for i, sym in enumerate(self._project.symbols):
+            label = f"{i+1}. {sym.symbol_type} {sym.label or sym.khasra_no or ''} (sq {sym.square_number or '-'}, k {sym.killa_number or '-'})".strip()
+            self.symbols_list.addItem(label)
+        if not self._project.symbols:
+            self.symbols_list.addItem("No symbols")
+
+    def _add_symbol(self) -> None:
+        targets: list[tuple[int | None, str | None]] = []
+        # Prefer canvas selection (supports multi-select).
+        selected = list(getattr(self.canvas, 'selected_cells', set()))
+        if selected:
+            # stable order
+            selected.sort(key=lambda t: (t[0], str(t[1])))
+            targets = [(int(sq), str(k)) for sq, k in selected]
+        else:
+            sq_text = self.symbol_square_input.text().strip()
+            sq_no = int(sq_text) if sq_text.lstrip('-').isdigit() else None
+            killa_no = self.symbol_killa_input.text().strip() or None
+            # fallback to primary selection
+            if sq_no is None and self.canvas.selected_square is not None:
+                sq_no = int(self.canvas.selected_square)
+                killa_no = str(self.canvas.selected_killa) if self.canvas.selected_killa is not None else killa_no
+            if sq_no is None and killa_no is None:
+                QMessageBox.warning(self, "No target", "Select a square/killa on canvas (Ctrl+click for multiple) or enter square/killa.")
+                return
+            targets = [(sq_no, killa_no)]
+
+        shape = self.symbol_shape_input.currentText().strip() if hasattr(self, 'symbol_shape_input') else "Auto (by type)"
+        shape_map = {
+            "Auto (by type)": "auto", "Rectangle": "rectangle", "Circle": "circle", "Triangle": "triangle",
+            "Diamond": "diamond", "Cross": "cross", "Line": "line", "Star": "star",
+        }
+        shape_val = shape_map.get(shape, "auto")
+        sym_type = self.symbol_type_input.currentText().strip() or "Other"
+        label = self.symbol_label_input.text().strip()
+        khasra = self.symbol_khasra_input.text().strip()
+        color = self.symbol_color_input.text().strip() or "#333333"
+
+        self._push_undo()
+        for sq_no, killa_no in targets:
+            self._project.symbols.append(VillageSymbol(
+                symbol_type=sym_type,
+                label=label,
+                khasra_no=khasra,
+                square_number=sq_no,
+                killa_number=killa_no,
+                color=color,
+                shape=shape_val,
+            ))
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        self._set_status(f"Added {len(targets)} symbol(s): {sym_type}")
+
+    def _remove_selected_symbol(self) -> None:
+        idx = self.symbols_list.currentIndex() if hasattr(self, "symbols_list") else -1
+        if idx < 0 or idx >= len(self._project.symbols):
+            return
+        self._push_undo()
+        removed = self._project.symbols.pop(idx)
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        self._set_status(f"Removed symbol: {removed.symbol_type}")
 
     def _on_canvas_select(self, square_number, killa_number) -> None:
         self._update_selection_label(square_number, killa_number)
@@ -427,10 +667,14 @@ class MainWindow(QMainWindow):
 
     def _update_selection_label(self, square_number=None, killa_number=None) -> None:
         if hasattr(self, "selection_label"):
+            extra = ""
+            count = len(getattr(self.canvas, 'selected_cells', set()))
+            if count > 1:
+                extra = f" ({count} killas selected - Ctrl+click to add/remove)"
             if square_number is None:
                 self.selection_label.setText("Selected: none")
             else:
-                self.selection_label.setText(f"Selected: square {square_number}, killa {killa_number or '-'}")
+                self.selection_label.setText(f"Selected: square {square_number}, killa {killa_number or '-'}{extra}")
 
     def _get_square(self, square_number):
         for sq in self._project.squares:
@@ -743,6 +987,114 @@ class MainWindow(QMainWindow):
         self.show_measurements = not self.show_measurements
         self.show_measurements_btn.setText("Show measurements" if not self.show_measurements else "Hide measurements")
         self._refresh_canvas()
+
+    def _make_color_field(self, initial: str) -> tuple[QLineEdit, QWidget]:
+        line = QLineEdit(initial)
+        btn = QPushButton("Pick")
+        btn.setFixedWidth(52)
+        def pick():
+            col = QColorDialog.getColor(QColor(line.text().strip() or initial), self, "Select color")
+            if col.isValid():
+                line.setText(col.name().upper())
+        btn.clicked.connect(pick)
+        wrap = QWidget()
+        row = QHBoxLayout(wrap)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(line, 1)
+        row.addWidget(btn)
+        return line, wrap
+
+    def _install_shortcuts(self) -> None:
+        # Clear existing
+        for sc in getattr(self, '_shortcut_bindings', []):
+            try:
+                sc.setParent(None)
+                sc.deleteLater()
+            except Exception:
+                pass
+        self._shortcut_bindings = []
+        mapping = {
+            'new_project': self._new_project,
+            'open_project': self._open_project,
+            'save_project': self._save_project,
+            'save_project_as': self._save_project_as,
+            'fit_view': self.canvas.fit_project,
+            'undo': self._undo_action,
+            'redo': self._redo_action,
+            'add_symbol': self._add_symbol,
+            'delete_killa': self._delete_selected_killa,
+            'split_killa': self._split_selected_killa,
+            'add_square': self._add_n_squares,
+            'apply_settings': self._apply_settings,
+            'rename_killa': self._rename_selected_killa,
+            'remove_square': self._remove_square,
+            'clear_squares': self._clear_squares,
+            'toggle_measurements': self._toggle_measurements,
+            'move_square': self._move_selected_square,
+        }
+        for key, fn in mapping.items():
+            seq = (self._shortcuts.get(key) or '').strip()
+            if not seq:
+                continue
+            # allow comma-separated alternatives, e.g. "Ctrl+Y, Ctrl+Shift+Z"
+            for part in [s.strip() for s in seq.split(',') if s.strip()]:
+                try:
+                    sc = QShortcut(QKeySequence(part), self)
+                    sc.activated.connect(fn)
+                    self._shortcut_bindings.append(sc)
+                except Exception:
+                    continue
+
+    def _open_shortcuts_dialog(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Keyboard Shortcuts')
+        dlg.resize(520, 420)
+        layout = QVBoxLayout(dlg)
+        info = QLabel('Edit shortcuts (Qt key sequence format, e.g. Ctrl+Z, Ctrl+Shift+S, Delete). Leave blank to disable.')
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        table = QTableWidget(len(DEFAULT_SHORTCUTS), 2, dlg)
+        table.setHorizontalHeaderLabels(['Action', 'Shortcut'])
+        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        table.verticalHeader().setVisible(False)
+        keys = list(DEFAULT_SHORTCUTS.keys())
+        for row, key in enumerate(keys):
+            name_item = QTableWidgetItem(key)
+            name_item.setFlags(name_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            val_item = QTableWidgetItem(self._shortcuts.get(key, DEFAULT_SHORTCUTS.get(key, '')))
+            table.setItem(row, 0, name_item)
+            table.setItem(row, 1, val_item)
+        layout.addWidget(table)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.RestoreDefaults)
+        layout.addWidget(btns)
+
+        def restore():
+            for row, key in enumerate(keys):
+                table.item(row, 1).setText(DEFAULT_SHORTCUTS.get(key, ''))
+        def save():
+            new_map = dict(self._shortcuts)
+            for row, key in enumerate(keys):
+                item = table.item(row, 1)
+                new_map[key] = (item.text().strip() if item else '')
+            self._shortcuts = new_map
+            try:
+                _save_shortcuts(self._shortcuts)
+            except Exception as exc:
+                QMessageBox.warning(self, 'Shortcuts', f'Could not save shortcuts: {exc}')
+                return
+            self._install_shortcuts()
+            dlg.accept()
+            self._set_status('Shortcuts updated')
+        btns.accepted.connect(save)
+        btns.rejected.connect(dlg.reject)
+        # RestoreDefaults button
+        for b in btns.buttons():
+            if btns.buttonRole(b) == QDialogButtonBox.ButtonRole.ResetRole:
+                b.clicked.connect(restore)
+        dlg.exec()
 
     def _dock_controls_panel(self) -> None:
         self.side_dock.setFloating(False)

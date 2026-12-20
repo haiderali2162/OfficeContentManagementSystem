@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import (
+    QGraphicsEllipseItem,
+    QGraphicsLineItem,
+    QGraphicsPathItem,
+    QGraphicsPolygonItem,
+    QGraphicsRectItem,
+    QGraphicsScene,
+    QGraphicsSimpleTextItem,
+    QGraphicsView,
+)
 
 from shajra.models.project import GridSettings, Killa, ShajraProject, Square
 from shajra.services.geometry_service import killa_origin_karams
@@ -28,6 +37,7 @@ class ShajraCanvasView(QGraphicsView):
         self.selection_callback = None  # callable(square_number, killa_number|None)
         self.selected_square: int | None = None
         self.selected_killa: str | None = None
+        self.selected_cells: set[tuple[int, str]] = set()  # multi-select (sq, killa)
 
     def wheelEvent(self, event):  # type: ignore[override]
         delta = event.angleDelta().y()
@@ -47,8 +57,182 @@ class ShajraCanvasView(QGraphicsView):
         grid = project.grid
         for square in project.squares:
             self._draw_square(square, grid, project, measurement_unit, show_measurements)
+        self._draw_symbols(project)
         self._draw_selection(project)
-        self._scene.setSceneRect(self._scene.itemsBoundingRect().adjusted(-40, -40, 40, 40))
+        self._draw_meta_overlay(project)
+        self._scene.setSceneRect(self._scene.itemsBoundingRect().adjusted(-60, -80, 60, 100))
+
+    def _draw_meta_overlay(self, project: ShajraProject) -> None:
+        rect = self._scene.itemsBoundingRect()
+        if rect.isNull():
+            rect = self._scene.sceneRect()
+        x = rect.x()
+        top = rect.y() - 60
+        bottom = rect.y() + rect.height() + 10
+        m = project.metadata
+        title = f"Village: {m.village or '-'} | Hadbast: {m.hadbast_no or '-'} | Tehsil: {m.tehsil or '-'} | District: {m.district or '-'}"
+        title_item = QGraphicsSimpleTextItem(title)
+        title_item.setBrush(QColor("#111827"))
+        tf = QFont(); tf.setPointSizeF(8); tf.setBold(True); title_item.setFont(tf)
+        title_item.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        title_item.setPos(x, top)
+        self._scene.addItem(title_item)
+
+        # Direction indicator
+        direction = (m.direction or "north").upper()
+        dir_item = QGraphicsSimpleTextItem(f"Direction: {direction}  (N ^)")
+        dir_item.setBrush(QColor("#0F766E"))
+        df = QFont(); df.setPointSizeF(8); df.setBold(True); dir_item.setFont(df)
+        dir_item.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        dir_item.setPos(x, top + 16)
+        self._scene.addItem(dir_item)
+
+        footer = (
+            f"Prepared by: {m.prepared_by or '-'} ({m.prepared_by_designation or '-'})   "
+            f"Verified by: {m.verified_by_name or m.verified_by or '-'} ({m.verified_by_designation or '-'})   "
+            f"Tehsildar: {m.tehsildar_name or '-'}"
+        )
+        footer_item = QGraphicsSimpleTextItem(footer)
+        footer_item.setBrush(QColor("#374151"))
+        ff = QFont(); ff.setPointSizeF(7); footer_item.setFont(ff)
+        footer_item.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        footer_item.setPos(x, bottom)
+        self._scene.addItem(footer_item)
+
+        totals = []
+        for label, val in [("Total", m.total_area), ("Agri", m.agricultural_area), ("Res", m.residential_area), ("Ind", m.industrial_area), ("River", m.river_area), ("Graveyard", m.graveyard_area), ("Other", m.other_area)]:
+            if str(val or "").strip():
+                totals.append(f"{label}: {val}")
+        if totals:
+            totals_item = QGraphicsSimpleTextItem("Areas: " + " | ".join(totals))
+            totals_item.setBrush(QColor("#374151"))
+            af = QFont(); af.setPointSizeF(7); totals_item.setFont(af)
+            totals_item.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            totals_item.setPos(x, bottom + 14)
+            self._scene.addItem(totals_item)
+
+    def _draw_symbols(self, project: ShajraProject) -> None:
+        grid = project.grid
+        for sym in project.symbols:
+            x = y = w = h = None
+            if sym.square_number is not None:
+                for sq in project.squares:
+                    if sq.number == sym.square_number:
+                        sx = float(sq.grid_col) * float(grid.square_width_karams)
+                        sy = float(sq.grid_row) * float(grid.square_height_karams)
+                        # default: whole square
+                        x, y, w, h = sx + 2, sy + 2, float(grid.square_width_karams) - 4, float(grid.square_height_karams) - 4
+                        if sym.killa_number:
+                            for k in sq.killas:
+                                if str(k.number) == str(sym.killa_number):
+                                    ox, oy = killa_origin_karams(k, grid)
+                                    x = sx + float(ox) + 1
+                                    y = sy + float(oy) + 1
+                                    w = float(k.width_karams) - 2
+                                    h = float(k.height_karams) - 2
+                                    break
+                        break
+            if x is None:
+                rect = self._scene.itemsBoundingRect()
+                x = (rect.x() if not rect.isNull() else 0) - 40
+                y = (rect.y() if not rect.isNull() else 0)
+                w, h = 20, 20
+            self._draw_one_symbol(sym, x, y, w, h)
+
+    def _draw_one_symbol(self, sym, x: float, y: float, w: float, h: float) -> None:
+        color = QColor(sym.color or "#333333")
+        if not color.isValid():
+            color = QColor("#333333")
+        fill = QColor(color)
+        fill.setAlpha(60)
+        pen = QPen(color)
+        pen.setWidthF(1.0)
+        pen.setCosmetic(True)
+        shape = (sym.shape or "auto").lower()
+        stype = (sym.symbol_type or "").lower()
+        if shape == "auto":
+            # default shapes by type
+            if "road" in stype or "rasta" in stype:
+                shape = "line"
+            elif "river" in stype or "stream" in stype or "nadi" in stype:
+                shape = "line"
+            elif "grave" in stype:
+                shape = "cross"
+            elif "residential" in stype or "abadi" in stype:
+                shape = "rectangle"
+            elif "drain" in stype:
+                shape = "line"
+            elif "furl" in stype or "path" in stype:
+                shape = "line"
+            else:
+                shape = "diamond"
+
+        cx, cy = x + w / 2, y + h / 2
+        size = min(w, h)
+        pad = max(2.0, size * 0.12)
+        ix, iy, iw, ih = x + pad, y + pad, max(2.0, w - 2 * pad), max(2.0, h - 2 * pad)
+
+        if shape == "rectangle":
+            item = QGraphicsRectItem(ix, iy, iw, ih)
+            item.setPen(pen); item.setBrush(QBrush(fill))
+            self._scene.addItem(item)
+        elif shape == "circle":
+            item = QGraphicsEllipseItem(ix, iy, iw, ih)
+            item.setPen(pen); item.setBrush(QBrush(fill))
+            self._scene.addItem(item)
+        elif shape == "triangle":
+            poly = QPolygonF([QPointF(cx, iy), QPointF(ix + iw, iy + ih), QPointF(ix, iy + ih)])
+            item = QGraphicsPolygonItem(poly)
+            item.setPen(pen); item.setBrush(QBrush(fill))
+            self._scene.addItem(item)
+        elif shape == "diamond":
+            poly = QPolygonF([QPointF(cx, iy), QPointF(ix + iw, cy), QPointF(cx, iy + ih), QPointF(ix, cy)])
+            item = QGraphicsPolygonItem(poly)
+            item.setPen(pen); item.setBrush(QBrush(fill))
+            self._scene.addItem(item)
+        elif shape == "cross":
+            # draw two lines
+            l1 = QGraphicsLineItem(cx, iy, cx, iy + ih)
+            l2 = QGraphicsLineItem(ix, cy, ix + iw, cy)
+            for l in (l1, l2):
+                l.setPen(QPen(color, 1.2, Qt.PenStyle.SolidLine))
+                self._scene.addItem(l)
+        elif shape == "line":
+            # diagonal/flow line across killa
+            l = QGraphicsLineItem(ix, iy + ih, ix + iw, iy)
+            lp = QPen(color, 1.4)
+            lp.setCosmetic(True)
+            l.setPen(lp)
+            self._scene.addItem(l)
+            # small arrow head
+            l2 = QGraphicsLineItem(ix + iw - 4, iy + 2, ix + iw, iy)
+            l2.setPen(lp); self._scene.addItem(l2)
+        elif shape == "star":
+            # simple 4-point star
+            r1 = min(iw, ih) / 2
+            r2 = r1 * 0.4
+            pts = []
+            import math
+            for i in range(8):
+                ang = math.radians(-90 + i * 45)
+                r = r1 if i % 2 == 0 else r2
+                pts.append(QPointF(cx + r * math.cos(ang), cy + r * math.sin(ang)))
+            item = QGraphicsPolygonItem(QPolygonF(pts))
+            item.setPen(pen); item.setBrush(QBrush(fill))
+            self._scene.addItem(item)
+        else:
+            item = QGraphicsRectItem(ix, iy, iw, ih)
+            item.setPen(pen); item.setBrush(QBrush(fill))
+            self._scene.addItem(item)
+
+        label = (sym.label or sym.khasra_no or sym.symbol_type or "").strip()
+        if label:
+            t = QGraphicsSimpleTextItem(label)
+            t.setBrush(QColor(color))
+            f = QFont(); f.setPointSizeF(6); f.setBold(True); t.setFont(f)
+            t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            t.setPos(ix, iy - 2)
+            self._scene.addItem(t)
 
     def mousePressEvent(self, event):  # type: ignore[override]
         super().mousePressEvent(event)
@@ -77,31 +261,50 @@ class ShajraCanvasView(QGraphicsView):
                         found_killa = str(k.number)
                         break
                 break
-        self.selected_square = found_sq
-        self.selected_killa = found_killa
+        ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        if ctrl and found_sq is not None and found_killa is not None:
+            key = (int(found_sq), str(found_killa))
+            if key in self.selected_cells:
+                self.selected_cells.discard(key)
+            else:
+                self.selected_cells.add(key)
+            self.selected_square = found_sq
+            self.selected_killa = found_killa
+        else:
+            self.selected_square = found_sq
+            self.selected_killa = found_killa
+            self.selected_cells.clear()
+            if found_sq is not None and found_killa is not None:
+                self.selected_cells.add((int(found_sq), str(found_killa)))
         if self.selection_callback:
             self.selection_callback(found_sq, found_killa)
-        else:
-            self.render_project(project, getattr(self, "_measurement_unit", "karams"), getattr(self, "_show_measurements", True))
 
     def _draw_selection(self, project: ShajraProject) -> None:
-        if self.selected_square is None:
-            return
-        for square in project.squares:
-            if square.number != self.selected_square:
-                continue
-            x0 = float(square.grid_col) * float(project.grid.square_width_karams)
-            y0 = float(square.grid_row) * float(project.grid.square_height_karams)
-            w = float(project.grid.square_width_karams)
-            h = float(project.grid.square_height_karams)
-            pen = QPen(QColor("#0EA5E9"))
-            pen.setWidthF(2.0)
-            pen.setCosmetic(True)
-            self._scene.addRect(x0 - 1, y0 - 1, w + 2, h + 2, pen)
-            if self.selected_killa is not None:
+        grid = project.grid
+        # highlight primary selected square
+        if self.selected_square is not None:
+            for square in project.squares:
+                if square.number != self.selected_square:
+                    continue
+                x0 = float(square.grid_col) * float(grid.square_width_karams)
+                y0 = float(square.grid_row) * float(grid.square_height_karams)
+                w = float(grid.square_width_karams)
+                h = float(grid.square_height_karams)
+                pen = QPen(QColor("#0EA5E9"))
+                pen.setWidthF(2.0)
+                pen.setCosmetic(True)
+                self._scene.addRect(x0 - 1, y0 - 1, w + 2, h + 2, pen)
+                break
+        # highlight selected killas (multi-select)
+        for sq_no, k_no in getattr(self, 'selected_cells', set()):
+            for square in project.squares:
+                if square.number != sq_no:
+                    continue
+                x0 = float(square.grid_col) * float(grid.square_width_karams)
+                y0 = float(square.grid_row) * float(grid.square_height_karams)
                 for k in square.killas:
-                    if str(k.number) == self.selected_killa:
-                        ox, oy = killa_origin_karams(k, project.grid)
+                    if str(k.number) == str(k_no):
+                        ox, oy = killa_origin_karams(k, grid)
                         kx = x0 + float(ox)
                         ky = y0 + float(oy)
                         kw = float(k.width_karams)
@@ -111,7 +314,7 @@ class ShajraCanvasView(QGraphicsView):
                         kpen.setCosmetic(True)
                         self._scene.addRect(kx, ky, kw, kh, kpen)
                         break
-            break
+                break
 
     def fit_project(self) -> None:
         rect = self._scene.itemsBoundingRect()
