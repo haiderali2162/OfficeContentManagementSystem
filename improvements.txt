@@ -1,9 +1,24 @@
-i fully tested the naqsha's, all the things are fine except a few while generating pdf which are:
-	1. in case of jeem pdf print, I'm not getting the desired output formatting. i need it accordint to my arrangment or like this in eng and left to right dir:
-	old owners list - old land details - wanda 1 owners - wanda 1 assigned land
-	| old owners and land details already printed | - wanda 2 owners - wanda 2 assigned land
-	2. the first section contains the old owners and land details, it will be there always. second section is about wandas and their details. also in urdu, reverse the direction.
-	3. always allow user to what column he wants to hide.
-	4. also give user option to set & save heading font and size, table heading font and size and for the rest of body font and size then for the footer. show all the system fonts to select from.
+Now let's come to "Aks Masavi Shajra" Page:
+	1. shajra is a map of the village, it is bases on the sqaures and killas.
+	2. map has a scale like 40 karam fee inch. its a govt standard right now.
+	3. we could also draw map with a different scale according to our need as we sometimes need 200 karams fee inch for index map of a village.
+	4. a square has exactly 25 killas in it. each killa has 40 by 40 karams. a single karam is 5.5 feet. also note that some square may have only 1 killa or even a part of a single killa due to boundary line. and also the number could also be the part we have within our boundary.
+	5. there could be roads, residential areas, rivers, streams, graveyards, furls, drainage, bemean/sam or all of the things we could have. all of these have a unique symbol and their location in squares and killas. we usually refer them via square no and killa no. some of these could also have a unique square no only sometimes refer as khasra no. these symbols are called village marks or villag symbols.
+	6. a shajra has a title which has the following things: name of the village, hadbast no, tehsil, district.
+	7. footer has the info and signs of who prepared and who verified it. it is most likely prepared by a patwari and approved by qanoongo and tehsildar.
+	8. it also has a direction indicator. our shajra always starts from the north means when we need to find or look anything we turn the heading part towards the north.
+	9. it also shows the total are of the village, and how much is agricultural, residential, industrial, how much in the rivers, graveyards etc.
 	
-	keep the current printing options also along with obove said one and let user also define and save his own formate and arrangements.
+Now let's come how it is drawn:
+	1. we start by first looking the north side and find our first square. the very first square could be at the top middle of the rest of the map or could be the north west part or north east part. the rest of the map comes below it.
+	2. squares always start from the west and go on towards the east until the boundary line. once a square hit a boundary line, next square starts by moving one step towards south and then go towards the west up until it hits the boundary line then it again go one step south and go on towards east and so on. each square has a unique no which is always starts from 1 within a village.
+	3. allow user to draw squares and cut boundary lines or mark later.
+	4. each square has exactly 25 killas if it is a complete square or not a square which has a boundary line.
+	5. kilas inside the square are drawn exactly like we draw square but now it has boundary line of the square instead of the village boundary line. each kila has a unique no and max 25 no.
+	6. squares have red lines. kilas has black lines. village bounday sometimes have blue lines and sometimes have green lines but allow user to select all of these colors.
+	7. allow user to add/put different symbols in a killa or number of killas or a part of the killa and allow him to add a unique no to it. as if a killa is divided we change it's number to k/x or k/x/y or k/x/y/z or k/x2 etc. show suggestions or allow user to enter this new number of a new part.
+	8. as sqaures and killas are drawn using the karam units like 40 karam in an inch. allow user to zoom in/out to exactly select an individual karam for any part or allow user to enter karams of a side of a killa or square and system should start drawing village mark.
+	9. i need full cabability of a drawing software so that user can easily do his job and keep it a vector type.
+	10. allow user to export in all the possible formats like svg,png,jpg and all the other possible formats used by the other softwares also.
+	
+	it would have a lot of other features too which will be added or described as we develop so make this feature extendable and modular. also before starting let me know does flet has the ability to make it or not.

@@ -1,0 +1,175 @@
+﻿"""JSON save/load for Aks Masavi Shajra projects.
+
+Versioned schema. Pure Python (no Qt/Flet).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from shajra.models.project import (
+    GridSettings,
+    Killa,
+    SCHEMA_VERSION,
+    ScaleSettings,
+    ShajraProject,
+    Square,
+    VillageMetadata,
+    VillageSymbol,
+)
+
+
+class ProjectStoreError(ValueError):
+    """Raised when a project file cannot be loaded/saved."""
+
+
+def _dec(value: Any, default: Decimal) -> Decimal:
+    if value is None or value == "":
+        return default
+    try:
+        return Decimal(str(value))
+    except Exception as exc:
+        raise ProjectStoreError(f"Invalid decimal value: {value!r}") from exc
+
+
+def _int(value: Any, default: int) -> int:
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except Exception as exc:
+        raise ProjectStoreError(f"Invalid integer value: {value!r}") from exc
+
+
+def project_to_dict(project: ShajraProject) -> dict[str, Any]:
+    data = asdict(project)
+    return json.loads(json.dumps(data, default=_json_default))
+
+
+def _json_default(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return str(value)
+    raise TypeError(f"Unsupported JSON value: {type(value)!r}")
+
+
+def project_from_dict(data: dict[str, Any]) -> ShajraProject:
+    if not isinstance(data, dict):
+        raise ProjectStoreError("Project data must be a JSON object.")
+    version = _int(data.get("schema_version", SCHEMA_VERSION), SCHEMA_VERSION)
+    if version != SCHEMA_VERSION:
+        raise ProjectStoreError(
+            f"Unsupported schema_version {version}; expected {SCHEMA_VERSION}."
+        )
+
+    md = data.get("metadata") or {}
+    sc = data.get("scale") or {}
+    gd = data.get("grid") or {}
+
+    metadata = VillageMetadata(
+        village=str(md.get("village", "") or ""),
+        hadbast_no=str(md.get("hadbast_no", "") or ""),
+        tehsil=str(md.get("tehsil", "") or ""),
+        district=str(md.get("district", "") or ""),
+        prepared_by=str(md.get("prepared_by", "") or ""),
+        verified_by=str(md.get("verified_by", "") or ""),
+        direction=str(md.get("direction", "north") or "north"),
+        notes=str(md.get("notes", "") or ""),
+    )
+    scale = ScaleSettings(
+        karams_per_inch=_dec(sc.get("karams_per_inch"), ScaleSettings().karams_per_inch),
+        karam_feet=_dec(sc.get("karam_feet"), ScaleSettings().karam_feet),
+    )
+    grid_defaults = GridSettings()
+    grid = GridSettings(
+        killa_size_karams=_dec(gd.get("killa_size_karams"), grid_defaults.killa_size_karams),
+        square_rows=_int(gd.get("square_rows"), grid_defaults.square_rows),
+        square_cols=_int(gd.get("square_cols"), grid_defaults.square_cols),
+        square_line_color=str(gd.get("square_line_color", grid_defaults.square_line_color) or grid_defaults.square_line_color),
+        killa_line_color=str(gd.get("killa_line_color", grid_defaults.killa_line_color) or grid_defaults.killa_line_color),
+        boundary_line_color=str(gd.get("boundary_line_color", grid_defaults.boundary_line_color) or grid_defaults.boundary_line_color),
+    )
+
+    squares: list[Square] = []
+    for sq in data.get("squares") or []:
+        if not isinstance(sq, dict):
+            raise ProjectStoreError("Each square must be an object.")
+        killas: list[Killa] = []
+        for k in sq.get("killas") or []:
+            if not isinstance(k, dict):
+                raise ProjectStoreError("Each killa must be an object.")
+            killas.append(
+                Killa(
+                    number=str(k.get("number", "") or ""),
+                    row=_int(k.get("row"), 0),
+                    col=_int(k.get("col"), 0),
+                    width_karams=_dec(k.get("width_karams"), grid.killa_size_karams),
+                    height_karams=_dec(k.get("height_karams"), grid.killa_size_karams),
+                    is_partial=bool(k.get("is_partial", False)),
+                    parent_number=(str(k["parent_number"]) if k.get("parent_number") not in (None, "") else None),
+                    notes=str(k.get("notes", "") or ""),
+                )
+            )
+        squares.append(
+            Square(
+                number=_int(sq.get("number"), 0),
+                grid_row=_int(sq.get("grid_row"), 0),
+                grid_col=_int(sq.get("grid_col"), 0),
+                killas=killas,
+                is_partial=bool(sq.get("is_partial", False)),
+                notes=str(sq.get("notes", "") or ""),
+            )
+        )
+
+    symbols: list[VillageSymbol] = []
+    for sym in data.get("symbols") or []:
+        if not isinstance(sym, dict):
+            raise ProjectStoreError("Each symbol must be an object.")
+        points = sym.get("points") or []
+        if not isinstance(points, list):
+            raise ProjectStoreError("Symbol points must be a list.")
+        symbols.append(
+            VillageSymbol(
+                symbol_type=str(sym.get("symbol_type", "") or ""),
+                label=str(sym.get("label", "") or ""),
+                khasra_no=str(sym.get("khasra_no", "") or ""),
+                square_number=(_int(sym.get("square_number"), 0) if sym.get("square_number") not in (None, "") else None),
+                killa_number=(str(sym.get("killa_number")) if sym.get("killa_number") not in (None, "") else None),
+                points=[p for p in points if isinstance(p, dict)],
+                color=str(sym.get("color", "#333333") or "#333333"),
+                notes=str(sym.get("notes", "") or ""),
+            )
+        )
+
+    return ShajraProject(
+        schema_version=version,
+        metadata=metadata,
+        scale=scale,
+        grid=grid,
+        squares=squares,
+        symbols=symbols,
+    )
+
+
+def save_project(project: ShajraProject, path: str | Path) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = project_to_dict(project)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def load_project(path: str | Path) -> ShajraProject:
+    path = Path(path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ProjectStoreError(f"Could not read project file: {exc}") from exc
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ProjectStoreError(f"Invalid JSON in project file: {exc}") from exc
+    return project_from_dict(data)
