@@ -134,6 +134,10 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
                 killas=killas,
                 is_partial=bool(sq.get("is_partial", False)),
                 notes=str(sq.get("notes", "") or ""),
+                boundary_north=bool(sq.get("boundary_north", False)),
+                boundary_south=bool(sq.get("boundary_south", False)),
+                boundary_east=bool(sq.get("boundary_east", False)),
+                boundary_west=bool(sq.get("boundary_west", False)),
             )
         )
 

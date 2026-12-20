@@ -103,6 +103,10 @@ class Square:
     killas: list[Killa] = field(default_factory=list)
     is_partial: bool = False
     notes: str = ""
+    boundary_north: bool = False
+    boundary_south: bool = False
+    boundary_east: bool = False
+    boundary_west: bool = False
 
 
 @dataclass(slots=True)

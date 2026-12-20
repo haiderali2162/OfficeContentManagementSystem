@@ -310,6 +310,22 @@ class MainWindow(QMainWindow):
         sq_form.addRow("Remove square no", self.remove_square_input)
         sq_form.addRow("Squares to add (row)", self.add_count_input)
         squares_layout.addLayout(sq_form)
+
+        # Boundary / partial controls for selected square
+        boundary_row = QHBoxLayout()
+        self.boundary_n_cb = QCheckBox("N")
+        self.boundary_s_cb = QCheckBox("S")
+        self.boundary_e_cb = QCheckBox("E")
+        self.boundary_w_cb = QCheckBox("W")
+        for cb in (self.boundary_n_cb, self.boundary_s_cb, self.boundary_e_cb, self.boundary_w_cb):
+            boundary_row.addWidget(cb)
+        squares_layout.addWidget(QLabel("Boundary sides (selected square):"))
+        squares_layout.addLayout(boundary_row)
+        self.square_partial_cb = QCheckBox("Mark selected square as partial")
+        squares_layout.addWidget(self.square_partial_cb)
+        apply_boundary_btn = QPushButton("Apply boundary/partial to selected square")
+        apply_boundary_btn.clicked.connect(self._apply_square_boundary)
+        squares_layout.addWidget(apply_boundary_btn)
         apply_btn = QPushButton("Apply settings")
         add_square_btn = QPushButton("Add 1 square")
         add_n_btn = QPushButton("Add N squares (row)")
@@ -599,6 +615,20 @@ class MainWindow(QMainWindow):
         if not self._project.symbols:
             self.symbols_list.addItem("No symbols")
 
+    def _apply_square_boundary(self) -> None:
+        sq = self._get_square(self.canvas.selected_square)
+        if sq is None:
+            QMessageBox.warning(self, "No selection", "Select a square first.")
+            return
+        self._push_undo()
+        sq.boundary_north = self.boundary_n_cb.isChecked()
+        sq.boundary_south = self.boundary_s_cb.isChecked()
+        sq.boundary_east = self.boundary_e_cb.isChecked()
+        sq.boundary_west = self.boundary_w_cb.isChecked()
+        sq.is_partial = self.square_partial_cb.isChecked()
+        self._refresh_canvas()
+        self._set_status(f"Updated boundary/partial for square {sq.number}")
+
     def _add_symbol(self) -> None:
         targets: list[tuple[int | None, str | None]] = []
         # Prefer canvas selection (supports multi-select).
@@ -662,6 +692,12 @@ class MainWindow(QMainWindow):
         if sq is not None:
             self.move_row_input.setText(str(sq.grid_row))
             self.move_col_input.setText(str(sq.grid_col))
+            if hasattr(self, 'boundary_n_cb'):
+                self.boundary_n_cb.setChecked(bool(getattr(sq, 'boundary_north', False)))
+                self.boundary_s_cb.setChecked(bool(getattr(sq, 'boundary_south', False)))
+                self.boundary_e_cb.setChecked(bool(getattr(sq, 'boundary_east', False)))
+                self.boundary_w_cb.setChecked(bool(getattr(sq, 'boundary_west', False)))
+                self.square_partial_cb.setChecked(bool(getattr(sq, 'is_partial', False)))
         k = self._get_killa(square_number, killa_number)
         if k is not None:
             self.custom_killa_number_input.setText(str(k.number))

@@ -345,6 +345,19 @@ class ShajraCanvasView(QGraphicsView):
         # Square outline on top.
         self._scene.addRect(x0, y0, w, h, square_pen)
 
+        # Boundary lines (village boundary) on marked sides.
+        bpen = QPen(QColor(grid.boundary_line_color))
+        bpen.setWidthF(2.2)
+        bpen.setCosmetic(True)
+        if getattr(square, "boundary_north", False):
+            self._scene.addLine(x0, y0, x0 + w, y0, bpen)
+        if getattr(square, "boundary_south", False):
+            self._scene.addLine(x0, y0 + h, x0 + w, y0 + h, bpen)
+        if getattr(square, "boundary_west", False):
+            self._scene.addLine(x0, y0, x0, y0 + h, bpen)
+        if getattr(square, "boundary_east", False):
+            self._scene.addLine(x0 + w, y0, x0 + w, y0 + h, bpen)
+
         # Square number label: place in killa 13 (center) when present.
         target_killa = None
         for k in square.killas:
