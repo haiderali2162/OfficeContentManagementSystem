@@ -173,9 +173,11 @@ class MainWindow(QMainWindow):
         export_svg = export_menu.addAction("Export SVG...")
         export_png = export_menu.addAction("Export PNG...")
         export_jpg = export_menu.addAction("Export JPG...")
+        export_pdf = export_menu.addAction("Export PDF...")
         export_svg.triggered.connect(self._export_svg)
         export_png.triggered.connect(self._export_png)
         export_jpg.triggered.connect(self._export_jpg)
+        export_pdf.triggered.connect(self._export_pdf)
 
         # ---- Left panel (scrollable, detachable, collapsible) ----
         side_content = QWidget(self)
@@ -1149,6 +1151,46 @@ class MainWindow(QMainWindow):
 
     def _export_jpg(self) -> None:
         self._export_image("jpg")
+
+    def _export_pdf(self) -> None:
+        from PySide6.QtCore import QMarginsF, QRectF, QSizeF
+        from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QPainter
+
+        path, _ = QFileDialog.getSaveFileName(self, "Export PDF", str(Path.home() / "shajra.pdf"), "PDF (*.pdf)")
+        if not path:
+            return
+        sel_sq, sel_k, sel_cells = self.canvas.selected_square, self.canvas.selected_killa, set(getattr(self.canvas, 'selected_cells', set()))
+        self.canvas.selected_square = None
+        self.canvas.selected_killa = None
+        self.canvas.selected_cells = set()
+        self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+
+        rect = self.canvas._scene.itemsBoundingRect().adjusted(-40, -40, 40, 40)
+        if rect.isNull():
+            self.canvas.selected_square, self.canvas.selected_killa, self.canvas.selected_cells = sel_sq, sel_k, sel_cells
+            self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+            QMessageBox.warning(self, "Export", "Nothing to export.")
+            return
+
+        writer = QPdfWriter(path)
+        writer.setTitle("Aks Masavi Shajra")
+        # Landscape or portrait based on content
+        page_size = QPageSize(QPageSize.PageSizeId.A4)
+        orientation = QPageLayout.Orientation.Landscape if rect.width() >= rect.height() else QPageLayout.Orientation.Portrait
+        writer.setPageLayout(QPageLayout(page_size, orientation, QMarginsF(10, 10, 10, 10)))
+
+        painter = QPainter(writer)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        # target is full page in device units
+        page_rect = writer.pageLayout().paintRectPixels(writer.resolution())
+        target = QRectF(0, 0, page_rect.width(), page_rect.height())
+        self.canvas._scene.render(painter, target=target, source=rect)
+        painter.end()
+
+        self.canvas.selected_square, self.canvas.selected_killa, self.canvas.selected_cells = sel_sq, sel_k, sel_cells
+        self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+        self._set_status(f"Exported PDF: {path}")
 
     def _export_svg(self) -> None:
         from PySide6.QtCore import QRectF, QSize
