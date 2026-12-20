@@ -111,6 +111,8 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
                     is_partial=bool(k.get("is_partial", False)),
                     parent_number=(str(k["parent_number"]) if k.get("parent_number") not in (None, "") else None),
                     notes=str(k.get("notes", "") or ""),
+                    x_offset_karams=_dec(k.get("x_offset_karams"), Decimal("0")),
+                    y_offset_karams=_dec(k.get("y_offset_karams"), Decimal("0")),
                 )
             )
         squares.append(

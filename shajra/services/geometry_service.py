@@ -119,8 +119,9 @@ def killa_origin_karams(killa: Killa, grid: GridSettings) -> tuple[Decimal, Deci
     """Return (x_karams, y_karams) of killa top-left within its square.
 
     Origin is the north-west corner of the square. X grows east, Y grows south.
+    Offsets support partial/split killas.
     """
     return (
-        Decimal(killa.col) * grid.killa_size_karams,
-        Decimal(killa.row) * grid.killa_size_karams,
+        Decimal(killa.col) * grid.killa_size_karams + Decimal(getattr(killa, "x_offset_karams", 0) or 0),
+        Decimal(killa.row) * grid.killa_size_karams + Decimal(getattr(killa, "y_offset_karams", 0) or 0),
     )

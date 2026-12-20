@@ -76,6 +76,8 @@ class Killa:
     is_partial: bool = False
     parent_number: str | None = None
     notes: str = ""
+    x_offset_karams: Decimal = Decimal("0")
+    y_offset_karams: Decimal = Decimal("0")
 
 
 @dataclass(slots=True)
