@@ -145,6 +145,7 @@ class MainWindow(QMainWindow):
 
         self.canvas = ShajraCanvasView(self)
         self.canvas.selection_callback = self._on_canvas_select
+        self.canvas.mouse_move_callback = self._on_canvas_mouse_move
         self._shortcuts = _load_shortcuts()
         self._shortcut_bindings: list[QShortcut] = []
         self._build_ui()
@@ -153,7 +154,7 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         toolbar = QToolBar("Main")
-        toolbar.setMovable(False)
+        toolbar.setMovable(True)
         self.addToolBar(toolbar)
 
         self.action_new = toolbar.addAction("New")
@@ -179,13 +180,134 @@ class MainWindow(QMainWindow):
         export_jpg.triggered.connect(self._export_jpg)
         export_pdf.triggered.connect(self._export_pdf)
 
-        # ---- Left panel (scrollable, detachable, collapsible) ----
-        side_content = QWidget(self)
-        side_layout = QVBoxLayout(side_content)
-        side_layout.setContentsMargins(8, 8, 8, 8)
-        side_layout.setSpacing(8)
+        # ---------- helper ----------
+        def make_scroll(widget: QWidget, min_width: int = 280) -> QScrollArea:
+            scroll = QScrollArea(self)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(widget)
+            scroll.setMinimumWidth(min_width)
+            return scroll
 
-        # Project / metadata section
+        # ---------- LEFT: Tools dock ----------
+        tools_content = QWidget(self)
+        tools_layout = QVBoxLayout(tools_content)
+        tools_layout.setContentsMargins(8, 8, 8, 8)
+        tools_layout.setSpacing(8)
+
+        quick_group = CollapsibleSection("Quick Actions")
+        quick_layout = QVBoxLayout()
+        for label, fn in [
+            ("Add N Squares", self._add_n_squares),
+            ("Add 1 Square", self._add_one_square),
+            ("Fit View", self.canvas.fit_project),
+            ("Undo", self._undo_action),
+            ("Redo", self._redo_action),
+            ("Export PNG", self._export_png),
+            ("Export PDF", self._export_pdf),
+        ]:
+            b = QPushButton(label)
+            b.clicked.connect(fn)
+            quick_layout.addWidget(b)
+        quick_group.setContentLayout(quick_layout)
+        tools_layout.addWidget(quick_group)
+
+        # Squares / placement section (left tool)
+        squares_group = CollapsibleSection("Squares / Placement")
+        squares_layout = QVBoxLayout()
+        sq_form = QFormLayout()
+        self.remove_square_input = QLineEdit()
+        self.remove_square_input.setPlaceholderText("Square no (blank = last)")
+        self.add_count_input = QSpinBox()
+        self.add_count_input.setMinimum(1)
+        self.add_count_input.setMaximum(500)
+        self.add_count_input.setValue(5)
+        self.start_position_input = QComboBox()
+        self.start_position_input.addItems(["North-West", "North-East", "Top-Middle"])
+        self.add_row_input = QLineEdit("0")
+        self.add_col_input = QLineEdit("0")
+        sq_form.addRow("Remove square no", self.remove_square_input)
+        sq_form.addRow("Squares to add (row)", self.add_count_input)
+        sq_form.addRow("Start position", self.start_position_input)
+        sq_form.addRow("Add at row", self.add_row_input)
+        sq_form.addRow("Add at col", self.add_col_input)
+        squares_layout.addLayout(sq_form)
+        apply_btn = QPushButton("Apply settings")
+        add_square_btn = QPushButton("Add 1 square")
+        add_n_btn = QPushButton("Add N squares (row)")
+        add_at_btn = QPushButton("Add square at row/col")
+        relayout_btn = QPushButton("Re-layout squares (start position)")
+        remove_btn = QPushButton("Remove square")
+        clear_btn = QPushButton("Clear squares")
+        apply_btn.clicked.connect(self._apply_settings)
+        add_square_btn.clicked.connect(self._add_one_square)
+        add_n_btn.clicked.connect(self._add_n_squares)
+        add_at_btn.clicked.connect(self._add_square_at_position)
+        relayout_btn.clicked.connect(self._relayout_squares)
+        remove_btn.clicked.connect(self._remove_square)
+        clear_btn.clicked.connect(self._clear_squares)
+        for b in (apply_btn, add_square_btn, add_n_btn, add_at_btn, relayout_btn, remove_btn, clear_btn):
+            squares_layout.addWidget(b)
+
+        boundary_row = QHBoxLayout()
+        self.boundary_n_cb = QCheckBox("N")
+        self.boundary_s_cb = QCheckBox("S")
+        self.boundary_e_cb = QCheckBox("E")
+        self.boundary_w_cb = QCheckBox("W")
+        for cb in (self.boundary_n_cb, self.boundary_s_cb, self.boundary_e_cb, self.boundary_w_cb):
+            boundary_row.addWidget(cb)
+        squares_layout.addWidget(QLabel("Boundary sides (selected square):"))
+        squares_layout.addLayout(boundary_row)
+        self.square_partial_cb = QCheckBox("Mark selected square as partial")
+        squares_layout.addWidget(self.square_partial_cb)
+        cut_form = QFormLayout()
+        self.cut_side_input = QComboBox()
+        self.cut_side_input.addItems(["None", "North", "South", "East", "West"])
+        self.cut_distance_input = QLineEdit()
+        self.cut_distance_input.setPlaceholderText("Distance from side (karams)")
+        cut_form.addRow("Boundary cut side", self.cut_side_input)
+        cut_form.addRow("Cut distance", self.cut_distance_input)
+        squares_layout.addLayout(cut_form)
+        apply_boundary_btn = QPushButton("Apply boundary/partial/cut to selected square")
+        apply_boundary_btn.clicked.connect(self._apply_square_boundary)
+        clear_cut_btn = QPushButton("Clear square cut")
+        clear_cut_btn.clicked.connect(self._clear_square_cut)
+        squares_layout.addWidget(apply_boundary_btn)
+        squares_layout.addWidget(clear_cut_btn)
+        squares_group.setContentLayout(squares_layout)
+        tools_layout.addWidget(squares_group)
+
+        # Selection/edit (left tool)
+        edit_group = CollapsibleSection("Selection / Edit")
+        edit_layout = QVBoxLayout()
+        self.selection_label = QLabel("Selected: none")
+        self.selection_label.setWordWrap(True)
+        edit_layout.addWidget(self.selection_label)
+        move_form = QFormLayout()
+        self.move_row_input = QLineEdit("0")
+        self.move_col_input = QLineEdit("0")
+        move_form.addRow("Square row", self.move_row_input)
+        move_form.addRow("Square col", self.move_col_input)
+        edit_layout.addLayout(move_form)
+        move_btn = QPushButton("Move selected square")
+        move_btn.clicked.connect(self._move_selected_square)
+        edit_layout.addWidget(move_btn)
+        edit_group.setContentLayout(edit_layout)
+        tools_layout.addWidget(edit_group)
+
+        tools_layout.addStretch(1)
+        self.tools_dock = QDockWidget("Tools", self)
+        self.tools_dock.setObjectName("dock_tools")
+        self.tools_dock.setWidget(make_scroll(tools_content, 300))
+        self.tools_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+        self.tools_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable | QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.tools_dock)
+
+        # ---------- RIGHT: Properties/Palettes dock ----------
+        props_content = QWidget(self)
+        props_layout = QVBoxLayout(props_content)
+        props_layout.setContentsMargins(8, 8, 8, 8)
+        props_layout.setSpacing(8)
+
         project_group = CollapsibleSection("Project / Metadata")
         project_form = QFormLayout()
         self.village_input = QLineEdit()
@@ -197,9 +319,8 @@ class MainWindow(QMainWindow):
         project_form.addRow("Tehsil", self.tehsil_input)
         project_form.addRow("District", self.district_input)
         project_group.setContentLayout(project_form)
-        side_layout.addWidget(project_group)
+        props_layout.addWidget(project_group)
 
-        # Title / footer section
         footer_group = CollapsibleSection("Title / Footer")
         footer_form = QFormLayout()
         self.direction_input = QComboBox()
@@ -216,9 +337,8 @@ class MainWindow(QMainWindow):
         footer_form.addRow("Verified designation", self.verified_designation_input)
         footer_form.addRow("Tehsildar", self.tehsildar_input)
         footer_group.setContentLayout(footer_form)
-        side_layout.addWidget(footer_group)
+        props_layout.addWidget(footer_group)
 
-        # Area totals section
         area_group = CollapsibleSection("Area Totals")
         area_form = QFormLayout()
         self.total_area_input = QLineEdit()
@@ -232,9 +352,33 @@ class MainWindow(QMainWindow):
             widget.setPlaceholderText("e.g. 123-4-2 or acres")
             area_form.addRow(label, widget)
         area_group.setContentLayout(area_form)
-        side_layout.addWidget(area_group)
+        props_layout.addWidget(area_group)
 
-        # Symbols / village marks section
+        scale_group = CollapsibleSection("Scale / Display")
+        scale_form = QFormLayout()
+        self.scale_input = QLineEdit("40")
+        self.karam_feet_input = QLineEdit("5.5")
+        self.square_color_input, square_color_wrap = self._make_color_field("#D32F2F")
+        self.killa_color_input, killa_color_wrap = self._make_color_field("#222222")
+        self.boundary_color_input, boundary_color_wrap = self._make_color_field("#1565C0")
+        self.row_width_input = QLineEdit("5")
+        self.measure_unit_input = QComboBox()
+        self.measure_unit_input.addItems(["Karams", "Feet"])
+        self.measure_unit_input.currentTextChanged.connect(lambda _: self._refresh_canvas())
+        self.show_measurements = True
+        self.show_measurements_btn = QPushButton("Hide measurements")
+        self.show_measurements_btn.clicked.connect(self._toggle_measurements)
+        scale_form.addRow("Scale (karams/inch)", self.scale_input)
+        scale_form.addRow("Karam (feet)", self.karam_feet_input)
+        scale_form.addRow("Square line color", square_color_wrap)
+        scale_form.addRow("Killa line color", killa_color_wrap)
+        scale_form.addRow("Boundary line color", boundary_color_wrap)
+        scale_form.addRow("Squares per row (layout)", self.row_width_input)
+        scale_form.addRow("Measurement unit", self.measure_unit_input)
+        scale_form.addRow("", self.show_measurements_btn)
+        scale_group.setContentLayout(scale_form)
+        props_layout.addWidget(scale_group)
+
         symbols_group = CollapsibleSection("Symbols / Village Marks")
         symbols_layout = QVBoxLayout()
         sym_form = QFormLayout()
@@ -269,98 +413,8 @@ class MainWindow(QMainWindow):
         self.symbols_list.setPlaceholderText("No symbols yet")
         symbols_layout.addWidget(self.symbols_list)
         symbols_group.setContentLayout(symbols_layout)
-        side_layout.addWidget(symbols_group)
+        props_layout.addWidget(symbols_group)
 
-        # Scale / display section
-        scale_group = CollapsibleSection("Scale / Display")
-        scale_form = QFormLayout()
-        self.scale_input = QLineEdit("40")
-        self.karam_feet_input = QLineEdit("5.5")
-        self.square_color_input, square_color_wrap = self._make_color_field("#D32F2F")
-        self.killa_color_input, killa_color_wrap = self._make_color_field("#222222")
-        self.boundary_color_input, boundary_color_wrap = self._make_color_field("#1565C0")
-        self.row_width_input = QLineEdit("5")
-        self.measure_unit_input = QComboBox()
-        self.measure_unit_input.addItems(["Karams", "Feet"])
-        self.measure_unit_input.currentTextChanged.connect(lambda _: self._refresh_canvas())
-        self.show_measurements = True
-        self.show_measurements_btn = QPushButton("Hide measurements")
-        self.show_measurements_btn.clicked.connect(self._toggle_measurements)
-        scale_form.addRow("Scale (karams/inch)", self.scale_input)
-        scale_form.addRow("Karam (feet)", self.karam_feet_input)
-        scale_form.addRow("Square line color", square_color_wrap)
-        scale_form.addRow("Killa line color", killa_color_wrap)
-        scale_form.addRow("Boundary line color", boundary_color_wrap)
-        scale_form.addRow("Squares per row (layout)", self.row_width_input)
-        scale_form.addRow("Measurement unit", self.measure_unit_input)
-        scale_form.addRow("", self.show_measurements_btn)
-        scale_group.setContentLayout(scale_form)
-        side_layout.addWidget(scale_group)
-
-        # Squares section
-        squares_group = CollapsibleSection("Squares")
-        squares_layout = QVBoxLayout()
-        sq_form = QFormLayout()
-        self.remove_square_input = QLineEdit()
-        self.remove_square_input.setPlaceholderText("Square no (blank = last)")
-        self.add_count_input = QSpinBox()
-        self.add_count_input.setMinimum(1)
-        self.add_count_input.setMaximum(500)
-        self.add_count_input.setValue(5)
-        sq_form.addRow("Remove square no", self.remove_square_input)
-        sq_form.addRow("Squares to add (row)", self.add_count_input)
-        squares_layout.addLayout(sq_form)
-
-        # Boundary / partial controls for selected square
-        boundary_row = QHBoxLayout()
-        self.boundary_n_cb = QCheckBox("N")
-        self.boundary_s_cb = QCheckBox("S")
-        self.boundary_e_cb = QCheckBox("E")
-        self.boundary_w_cb = QCheckBox("W")
-        for cb in (self.boundary_n_cb, self.boundary_s_cb, self.boundary_e_cb, self.boundary_w_cb):
-            boundary_row.addWidget(cb)
-        squares_layout.addWidget(QLabel("Boundary sides (selected square):"))
-        squares_layout.addLayout(boundary_row)
-        self.square_partial_cb = QCheckBox("Mark selected square as partial")
-        squares_layout.addWidget(self.square_partial_cb)
-        apply_boundary_btn = QPushButton("Apply boundary/partial to selected square")
-        apply_boundary_btn.clicked.connect(self._apply_square_boundary)
-        squares_layout.addWidget(apply_boundary_btn)
-        apply_btn = QPushButton("Apply settings")
-        add_square_btn = QPushButton("Add 1 square")
-        add_n_btn = QPushButton("Add N squares (row)")
-        remove_btn = QPushButton("Remove square")
-        clear_btn = QPushButton("Clear squares")
-        apply_btn.clicked.connect(self._apply_settings)
-        add_square_btn.clicked.connect(self._add_one_square)
-        add_n_btn.clicked.connect(self._add_n_squares)
-        remove_btn.clicked.connect(self._remove_square)
-        clear_btn.clicked.connect(self._clear_squares)
-        for b in (apply_btn, add_square_btn, add_n_btn, remove_btn, clear_btn):
-            squares_layout.addWidget(b)
-        squares_group.setContentLayout(squares_layout)
-        side_layout.addWidget(squares_group)
-
-        # Selection / edit section
-        edit_group = CollapsibleSection("Selection / Edit")
-        edit_layout = QVBoxLayout()
-        self.selection_label = QLabel("Selected: none")
-        self.selection_label.setWordWrap(True)
-        edit_layout.addWidget(self.selection_label)
-
-        move_form = QFormLayout()
-        self.move_row_input = QLineEdit("0")
-        self.move_col_input = QLineEdit("0")
-        move_form.addRow("Square row", self.move_row_input)
-        move_form.addRow("Square col", self.move_col_input)
-        edit_layout.addLayout(move_form)
-        move_btn = QPushButton("Move selected square")
-        move_btn.clicked.connect(self._move_selected_square)
-        edit_layout.addWidget(move_btn)
-        edit_group.setContentLayout(edit_layout)
-        side_layout.addWidget(edit_group)
-
-        # Split / killa section
         split_group = CollapsibleSection("Split / Killa")
         split_layout = QVBoxLayout()
         split_form = QFormLayout()
@@ -389,7 +443,6 @@ class MainWindow(QMainWindow):
         split_form.addRow("Killa width (karams)", self.killa_width_input)
         split_form.addRow("Killa height (karams)", self.killa_height_input)
         split_layout.addLayout(split_form)
-
         split_btn = QPushButton("Split selected killa")
         rename_btn = QPushButton("Rename selected killa")
         partial_btn = QPushButton("Apply killa size/partial")
@@ -401,9 +454,21 @@ class MainWindow(QMainWindow):
         for b in (split_btn, rename_btn, partial_btn, delete_killa_btn):
             split_layout.addWidget(b)
         split_group.setContentLayout(split_layout)
-        side_layout.addWidget(split_group)
+        props_layout.addWidget(split_group)
 
-        # History / info section
+        props_layout.addStretch(1)
+        self.props_dock = QDockWidget("Properties / Palettes", self)
+        self.props_dock.setObjectName("dock_props")
+        self.props_dock.setWidget(make_scroll(props_content, 340))
+        self.props_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+        self.props_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable | QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.props_dock)
+
+        # ---------- BOTTOM: Info / quick status dock ----------
+        info_content = QWidget(self)
+        info_layout = QVBoxLayout(info_content)
+        info_layout.setContentsMargins(8, 6, 8, 6)
+        info_layout.setSpacing(6)
         history_group = CollapsibleSection("History / Info")
         history_layout = QVBoxLayout()
         undo_row = QHBoxLayout()
@@ -414,40 +479,30 @@ class MainWindow(QMainWindow):
         undo_row.addWidget(undo_btn)
         undo_row.addWidget(redo_btn)
         history_layout.addLayout(undo_row)
+        self.cursor_label = QLabel("Cursor: -")
+        self.cursor_label.setWordWrap(True)
+        self.cursor_label.setStyleSheet("color: #555;")
+        history_layout.addWidget(self.cursor_label)
         self.info_label = QLabel("")
         self.info_label.setWordWrap(True)
         self.info_label.setStyleSheet("color: #555;")
         history_layout.addWidget(self.info_label)
         history_group.setContentLayout(history_layout)
-        side_layout.addWidget(history_group)
+        info_layout.addWidget(history_group)
+        info_layout.addStretch(1)
+        self.info_dock = QDockWidget("Info", self)
+        self.info_dock.setObjectName("dock_info")
+        self.info_dock.setWidget(make_scroll(info_content, 200))
+        self.info_dock.setAllowedAreas(Qt.DockWidgetArea.BottomDockWidgetArea | Qt.DockWidgetArea.TopDockWidgetArea)
+        self.info_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable | QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.info_dock)
 
-        side_layout.addStretch(1)
-
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(side_content)
-        scroll.setMinimumWidth(300)
-
-        self.side_dock = QDockWidget("Controls", self)
-        self.side_dock.setWidget(scroll)
-        self.side_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
-        self.side_dock.setFeatures(
-            QDockWidget.DockWidgetFeature.DockWidgetClosable
-            | QDockWidget.DockWidgetFeature.DockWidgetMovable
-            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
-        )
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.side_dock)
-
-        # View menu: panel + sections visibility (Photoshop/GIMP style)
+        # ---------- Menus: View / Workspace ----------
         view_menu = self.menuBar().addMenu("View")
-        toggle_panel_action = self.side_dock.toggleViewAction()
-        toggle_panel_action.setText("Controls Panel")
-        view_menu.addAction(toggle_panel_action)
-
-        dock_action = view_menu.addAction("Dock Controls Panel")
-        dock_action.triggered.connect(self._dock_controls_panel)
-        float_action = view_menu.addAction("Float Controls Panel")
-        float_action.triggered.connect(self._float_controls_panel)
+        for dock, name in [(self.tools_dock, "Tools Panel"), (self.props_dock, "Properties Panel"), (self.info_dock, "Info Panel")]:
+            act = dock.toggleViewAction()
+            act.setText(name)
+            view_menu.addAction(act)
         view_menu.addSeparator()
 
         self._section_actions = {}
@@ -455,9 +510,9 @@ class MainWindow(QMainWindow):
             ("Project / Metadata", project_group),
             ("Title / Footer", footer_group),
             ("Area Totals", area_group),
-            ("Symbols / Village Marks", symbols_group),
             ("Scale / Display", scale_group),
-            ("Squares", squares_group),
+            ("Symbols / Village Marks", symbols_group),
+            ("Squares / Placement", squares_group),
             ("Selection / Edit", edit_group),
             ("Split / Killa", split_group),
             ("History / Info", history_group),
@@ -465,12 +520,19 @@ class MainWindow(QMainWindow):
             act = view_menu.addAction(name)
             act.setCheckable(True)
             act.setChecked(True)
-            # View menu controls show/hide (visibility). Section title checkbox controls collapse/expand.
             act.toggled.connect(lambda checked, g=group: g.setVisible(checked))
             self._section_actions[name] = (act, group)
 
         view_menu.addSeparator()
         view_menu.addAction(self.action_fit)
+
+        workspace_menu = self.menuBar().addMenu("Workspace")
+        save_layout_act = workspace_menu.addAction("Save Workspace Layout...")
+        load_layout_act = workspace_menu.addAction("Load Workspace Layout...")
+        reset_layout_act = workspace_menu.addAction("Reset Workspace Layout")
+        save_layout_act.triggered.connect(self._save_workspace_layout)
+        load_layout_act.triggered.connect(self._load_workspace_layout)
+        reset_layout_act.triggered.connect(self._reset_workspace_layout)
 
         settings_menu = self.menuBar().addMenu("Settings")
         shortcuts_action = settings_menu.addAction("Keyboard Shortcuts...")
@@ -478,6 +540,9 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(self.canvas)
         self.statusBar().showMessage("Ready (standalone module)")
+        self.status_cursor = QLabel("Cursor: -")
+        self.status_cursor.setStyleSheet("color:#334155; padding-right:8px;")
+        self.statusBar().addPermanentWidget(self.status_cursor)
 
     def _new_project(self) -> None:
         self._project = ShajraProject()
@@ -584,18 +649,39 @@ class MainWindow(QMainWindow):
             count = 5
         self._add_squares(max(1, count))
 
+    def _start_offset(self, row_width: int) -> tuple[int, int]:
+        # returns (row_offset, col_offset) for layout origin
+        mode = self.start_position_input.currentText() if hasattr(self, 'start_position_input') else 'North-West'
+        if mode == 'North-East':
+            return (0, max(0, row_width - 1))
+        if mode == 'Top-Middle':
+            return (0, max(0, row_width // 2))
+        return (0, 0)
+
+    def _layout_positions(self, total: int, row_width: int) -> list[tuple[int, int, int]]:
+        rows_needed = (total + row_width - 1) // row_width
+        row_lengths = [row_width for _ in range(rows_needed)]
+        positions = serpentine_square_numbering(row_lengths, start_number=1)
+        mode = self.start_position_input.currentText() if hasattr(self, 'start_position_input') else 'North-West'
+        out = []
+        for number, grid_row, grid_col in positions[:total]:
+            if mode == 'North-East':
+                # mirror columns within row width so start is at east
+                grid_col = (row_width - 1) - grid_col
+            elif mode == 'Top-Middle':
+                # shift right so first square is middle
+                grid_col = grid_col + max(0, row_width // 2)
+            out.append((number, grid_row, grid_col))
+        return out
+
     def _add_squares(self, count: int) -> None:
         self._apply_settings()
         self._push_undo()
         row_width = self._row_width()
         start = self._next_square_number()
         existing = len(self._project.squares)
-        # Build positions for enough squares in a serpentine layout.
         total = existing + count
-        rows_needed = (total + row_width - 1) // row_width
-        row_lengths = [row_width for _ in range(rows_needed)]
-        positions = serpentine_square_numbering(row_lengths, start_number=1)
-        # Take positions for the new range.
+        positions = self._layout_positions(total, row_width)
         for number, grid_row, grid_col in positions[existing:total]:
             sq_no = start + (number - (existing + 1))
             self._project.squares.append(
@@ -604,6 +690,36 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self.canvas.fit_project()
         self._set_status(f"Added {count} square(s)")
+
+    def _add_square_at_position(self) -> None:
+        self._apply_settings()
+        try:
+            row = int(self.add_row_input.text().strip() or "0")
+            col = int(self.add_col_input.text().strip() or "0")
+        except Exception:
+            QMessageBox.warning(self, "Invalid position", "Row/col must be integers.")
+            return
+        self._push_undo()
+        sq_no = self._next_square_number()
+        self._project.squares.append(generate_square(sq_no, grid_row=row, grid_col=col, grid=self._project.grid))
+        self._refresh_canvas()
+        self.canvas.fit_project()
+        self._set_status(f"Added square {sq_no} at row {row}, col {col}")
+
+    def _relayout_squares(self) -> None:
+        if not self._project.squares:
+            return
+        self._apply_settings()
+        self._push_undo()
+        row_width = self._row_width()
+        positions = self._layout_positions(len(self._project.squares), row_width)
+        # Keep squares in their current order but reassign row/col
+        for sq, (_, grid_row, grid_col) in zip(self._project.squares, positions):
+            sq.grid_row = grid_row
+            sq.grid_col = grid_col
+        self._refresh_canvas()
+        self.canvas.fit_project()
+        self._set_status("Re-laid out squares by start position")
 
     def _refresh_symbols_list(self) -> None:
         if not hasattr(self, "symbols_list"):
@@ -626,8 +742,47 @@ class MainWindow(QMainWindow):
         sq.boundary_east = self.boundary_e_cb.isChecked()
         sq.boundary_west = self.boundary_w_cb.isChecked()
         sq.is_partial = self.square_partial_cb.isChecked()
+        # boundary cut (straight line)
+        side = self.cut_side_input.currentText().strip().lower() if hasattr(self, 'cut_side_input') else 'none'
+        dist_text = self.cut_distance_input.text().strip() if hasattr(self, 'cut_distance_input') else ''
+        if side and side != 'none' and dist_text:
+            try:
+                dist = Decimal(dist_text)
+                if dist <= 0:
+                    raise ValueError("Cut distance must be > 0")
+                max_d = self._project.grid.square_height_karams if side in ('north','south') else self._project.grid.square_width_karams
+                if dist >= max_d:
+                    raise ValueError("Cut distance must be inside the square.")
+                sq.cut_side = side
+                sq.cut_distance_karams = dist
+                sq.is_partial = True
+                # also mark that side as boundary
+                if side == 'north': sq.boundary_north = True
+                if side == 'south': sq.boundary_south = True
+                if side == 'east': sq.boundary_east = True
+                if side == 'west': sq.boundary_west = True
+            except Exception as exc:
+                # rollback
+                if self._undo._undo:
+                    self._undo._undo.pop()
+                QMessageBox.warning(self, "Invalid cut", str(exc))
+                return
+        elif side == 'none':
+            sq.cut_side = ''
+            sq.cut_distance_karams = None
         self._refresh_canvas()
-        self._set_status(f"Updated boundary/partial for square {sq.number}")
+        self._set_status(f"Updated boundary/partial/cut for square {sq.number}")
+
+    def _clear_square_cut(self) -> None:
+        sq = self._get_square(self.canvas.selected_square)
+        if sq is None:
+            QMessageBox.warning(self, "No selection", "Select a square first.")
+            return
+        self._push_undo()
+        sq.cut_side = ''
+        sq.cut_distance_karams = None
+        self._refresh_canvas()
+        self._set_status(f"Cleared cut for square {sq.number}")
 
     def _add_symbol(self) -> None:
         targets: list[tuple[int | None, str | None]] = []
@@ -686,6 +841,23 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self._set_status(f"Removed symbol: {removed.symbol_type}")
 
+    def _on_canvas_mouse_move(self, info: dict) -> None:
+        if not hasattr(self, 'cursor_label'):
+            return
+        xk = info.get('x_karam'); yk = info.get('y_karam')
+        sq = info.get('square'); k = info.get('killa')
+        parts = [f"Cursor: {xk:.2f}, {yk:.2f} karams" if xk is not None else "Cursor: -"]
+        if sq is not None:
+            parts.append(f"sq {sq}")
+        if k is not None:
+            parts.append(f"killa {k}")
+        if info.get('killa_x') is not None:
+            parts.append(f"inside killa: {info['killa_x']:.2f}E, {info['killa_y']:.2f}S karams")
+        text = " | ".join(parts)
+        self.cursor_label.setText(text)
+        if hasattr(self, 'status_cursor'):
+            self.status_cursor.setText(text)
+
     def _on_canvas_select(self, square_number, killa_number) -> None:
         self._update_selection_label(square_number, killa_number)
         sq = self._get_square(square_number)
@@ -698,6 +870,12 @@ class MainWindow(QMainWindow):
                 self.boundary_e_cb.setChecked(bool(getattr(sq, 'boundary_east', False)))
                 self.boundary_w_cb.setChecked(bool(getattr(sq, 'boundary_west', False)))
                 self.square_partial_cb.setChecked(bool(getattr(sq, 'is_partial', False)))
+                if hasattr(self, 'cut_side_input'):
+                    side = (getattr(sq, 'cut_side', '') or '').strip().lower()
+                    side_map = {'north':'North','south':'South','east':'East','west':'West'}
+                    self.cut_side_input.setCurrentText(side_map.get(side, 'None'))
+                    d = getattr(sq, 'cut_distance_karams', None)
+                    self.cut_distance_input.setText('' if d is None else str(d))
         k = self._get_killa(square_number, killa_number)
         if k is not None:
             self.custom_killa_number_input.setText(str(k.number))
@@ -1262,14 +1440,59 @@ class MainWindow(QMainWindow):
         self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
         self._set_status(f"Exported SVG: {path}")
 
+    def _workspace_config_path(self) -> Path:
+        return Path.home() / ".land_office" / "shajra_workspace.json"
+
+    def _save_workspace_layout(self) -> None:
+        name, ok = QFileDialog.getSaveFileName(self, "Save Workspace Layout", str(self._workspace_config_path()), "Workspace (*.json)")
+        if not name:
+            return
+        try:
+            payload = {
+                "geometry": bytes(self.saveGeometry().toBase64()).decode('ascii'),
+                "state": bytes(self.saveState().toBase64()).decode('ascii'),
+            }
+            Path(name).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+            self._set_status(f"Workspace saved: {name}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Workspace", f"Could not save workspace: {exc}")
+
+    def _load_workspace_layout(self) -> None:
+        name, _ = QFileDialog.getOpenFileName(self, "Load Workspace Layout", str(self._workspace_config_path().parent), "Workspace (*.json)")
+        if not name:
+            return
+        try:
+            payload = json.loads(Path(name).read_text(encoding='utf-8'))
+            from PySide6.QtCore import QByteArray
+            geom = QByteArray.fromBase64(payload.get('geometry','').encode('ascii'))
+            state = QByteArray.fromBase64(payload.get('state','').encode('ascii'))
+            if not geom.isEmpty():
+                self.restoreGeometry(geom)
+            if not state.isEmpty():
+                self.restoreState(state)
+            self._set_status(f"Workspace loaded: {name}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Workspace", f"Could not load workspace: {exc}")
+
+    def _reset_workspace_layout(self) -> None:
+        try:
+            # simple reset: show docks in default areas
+            self.tools_dock.setFloating(False); self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.tools_dock); self.tools_dock.show()
+            self.props_dock.setFloating(False); self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.props_dock); self.props_dock.show()
+            self.info_dock.setFloating(False);  self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.info_dock); self.info_dock.show()
+            self._set_status("Workspace reset to default")
+        except Exception as exc:
+            QMessageBox.warning(self, "Workspace", f"Could not reset workspace: {exc}")
+
     def _dock_controls_panel(self) -> None:
-        self.side_dock.setFloating(False)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.side_dock)
-        self.side_dock.show()
+        # Legacy no-op (layout now uses Tools/Properties/Info docks).
+        self._reset_workspace_layout()
 
     def _float_controls_panel(self) -> None:
-        self.side_dock.setFloating(True)
-        self.side_dock.show()
+        for dock in (getattr(self, 'tools_dock', None), getattr(self, 'props_dock', None), getattr(self, 'info_dock', None)):
+            if dock is not None:
+                dock.setFloating(True)
+                dock.show()
 
     def _set_section_visible(self, group: CollapsibleSection, action, checked: bool) -> None:
         # Show/hide whole section from View menu (Photoshop-style).

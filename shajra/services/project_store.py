@@ -126,6 +126,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
                     y_offset_karams=_dec(k.get("y_offset_karams"), Decimal("0")),
                 )
             )
+        cut_dist = sq.get("cut_distance_karams", None)
         squares.append(
             Square(
                 number=_int(sq.get("number"), 0),
@@ -138,6 +139,8 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
                 boundary_south=bool(sq.get("boundary_south", False)),
                 boundary_east=bool(sq.get("boundary_east", False)),
                 boundary_west=bool(sq.get("boundary_west", False)),
+                cut_side=str(sq.get("cut_side", "") or ""),
+                cut_distance_karams=(_dec(cut_dist, Decimal("0")) if cut_dist not in (None, "") else None),
             )
         )
 

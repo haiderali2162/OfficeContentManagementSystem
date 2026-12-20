@@ -35,9 +35,11 @@ class ShajraCanvasView(QGraphicsView):
         self.setBackgroundBrush(QColor("#FAFAF7"))
         self._zoom = 1.0
         self.selection_callback = None  # callable(square_number, killa_number|None)
+        self.mouse_move_callback = None  # callable(dict)
         self.selected_square: int | None = None
         self.selected_killa: str | None = None
         self.selected_cells: set[tuple[int, str]] = set()  # multi-select (sq, killa)
+        self.setMouseTracking(True)
 
     def wheelEvent(self, event):  # type: ignore[override]
         delta = event.angleDelta().y()
@@ -139,6 +141,33 @@ class ShajraCanvasView(QGraphicsView):
                 w, h = 20, 20
             self._draw_one_symbol(sym, x, y, w, h)
 
+    def _killa_is_cut(self, square, killa, grid) -> bool:
+        cut_side = (getattr(square, 'cut_side', '') or '').lower()
+        cut_dist = getattr(square, 'cut_distance_karams', None)
+        if not cut_side or cut_dist is None:
+            return False
+        try:
+            d = float(cut_dist)
+        except Exception:
+            return False
+        if d <= 0:
+            return False
+        ox, oy = killa_origin_karams(killa, grid)
+        cx = float(ox) + float(killa.width_karams) / 2.0
+        cy = float(oy) + float(killa.height_karams) / 2.0
+        sw = float(grid.square_width_karams)
+        sh = float(grid.square_height_karams)
+        # Keep the side indicated as retained distance from that side.
+        if cut_side == 'north':
+            return cy > d
+        if cut_side == 'south':
+            return cy < (sh - d)
+        if cut_side == 'west':
+            return cx > d
+        if cut_side == 'east':
+            return cx < (sw - d)
+        return False
+
     def _draw_one_symbol(self, sym, x: float, y: float, w: float, h: float) -> None:
         color = QColor(sym.color or "#333333")
         if not color.isValid():
@@ -233,6 +262,39 @@ class ShajraCanvasView(QGraphicsView):
             t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
             t.setPos(ix, iy - 2)
             self._scene.addItem(t)
+
+    def mouseMoveEvent(self, event):  # type: ignore[override]
+        super().mouseMoveEvent(event)
+        project = getattr(self, "_project", None)
+        if project is None or self.mouse_move_callback is None:
+            return
+        pos = self.mapToScene(event.position().toPoint())
+        info = {"x_karam": float(pos.x()), "y_karam": float(pos.y()), "square": None, "killa": None}
+        for square in project.squares:
+            x0 = float(square.grid_col) * float(project.grid.square_width_karams)
+            y0 = float(square.grid_row) * float(project.grid.square_height_karams)
+            w = float(project.grid.square_width_karams)
+            h = float(project.grid.square_height_karams)
+            if x0 <= pos.x() <= x0 + w and y0 <= pos.y() <= y0 + h:
+                info["square"] = square.number
+                info["sq_x"] = float(pos.x() - x0)
+                info["sq_y"] = float(pos.y() - y0)
+                for k in square.killas:
+                    ox, oy = killa_origin_karams(k, project.grid)
+                    kx = x0 + float(ox)
+                    ky = y0 + float(oy)
+                    kw = float(k.width_karams)
+                    kh = float(k.height_karams)
+                    if kx <= pos.x() <= kx + kw and ky <= pos.y() <= ky + kh:
+                        info["killa"] = str(k.number)
+                        info["killa_x"] = float(pos.x() - kx)
+                        info["killa_y"] = float(pos.y() - ky)
+                        break
+                break
+        try:
+            self.mouse_move_callback(info)
+        except Exception:
+            pass
 
     def mousePressEvent(self, event):  # type: ignore[override]
         super().mousePressEvent(event)
@@ -340,6 +402,8 @@ class ShajraCanvasView(QGraphicsView):
 
         # Draw killas (if any). For partial/empty squares, just draw outline.
         for killa in square.killas:
+            if self._killa_is_cut(square, killa, grid):
+                continue
             self._draw_killa(square, killa, grid, x0, y0, killa_pen, project, measurement_unit, show_measurements)
 
         # Square outline on top.
@@ -357,6 +421,32 @@ class ShajraCanvasView(QGraphicsView):
             self._scene.addLine(x0, y0, x0, y0 + h, bpen)
         if getattr(square, "boundary_east", False):
             self._scene.addLine(x0 + w, y0, x0 + w, y0 + h, bpen)
+
+        # Straight boundary cut line (practical cut workflow).
+        cut_side = (getattr(square, 'cut_side', '') or '').lower()
+        cut_dist = getattr(square, 'cut_distance_karams', None)
+        if cut_side and cut_dist is not None:
+            try:
+                d = float(cut_dist)
+            except Exception:
+                d = None
+            if d is not None and 0 < d < (h if cut_side in ('north','south') else w):
+                cpen = QPen(QColor(grid.boundary_line_color))
+                cpen.setWidthF(2.4)
+                cpen.setCosmetic(True)
+                cpen.setStyle(Qt.PenStyle.DashLine)
+                if cut_side == 'north':
+                    y = y0 + d
+                    self._scene.addLine(x0, y, x0 + w, y, cpen)
+                elif cut_side == 'south':
+                    y = y0 + h - d
+                    self._scene.addLine(x0, y, x0 + w, y, cpen)
+                elif cut_side == 'west':
+                    x = x0 + d
+                    self._scene.addLine(x, y0, x, y0 + h, cpen)
+                elif cut_side == 'east':
+                    x = x0 + w - d
+                    self._scene.addLine(x, y0, x, y0 + h, cpen)
 
         # Square number label: place in killa 13 (center) when present.
         target_killa = None

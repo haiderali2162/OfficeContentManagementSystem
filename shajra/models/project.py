@@ -107,6 +107,9 @@ class Square:
     boundary_south: bool = False
     boundary_east: bool = False
     boundary_west: bool = False
+    # Optional straight boundary cut (practical workflow; not freehand).
+    cut_side: str = ""  # north/south/east/west
+    cut_distance_karams: Decimal | None = None  # distance from cut_side into square
 
 
 @dataclass(slots=True)
