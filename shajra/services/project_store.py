@@ -124,6 +124,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
                     notes=str(k.get("notes", "") or ""),
                     x_offset_karams=_dec(k.get("x_offset_karams"), Decimal("0")),
                     y_offset_karams=_dec(k.get("y_offset_karams"), Decimal("0")),
+                    polygon_points=[p for p in (k.get("polygon_points") or []) if isinstance(p, dict)],
                 )
             )
         cut_dist = sq.get("cut_distance_karams", None)

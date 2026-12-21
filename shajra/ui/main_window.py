@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -79,7 +80,9 @@ class CollapsibleSection(QGroupBox):
                 self._set_layout_visible(sub, visible)
 
 from shajra.models.project import GridSettings, Killa, ScaleSettings, ShajraProject, VillageMetadata, VillageSymbol
-from shajra.services.geometry_service import generate_square, serpentine_square_numbering
+from shajra.services.geometry_service import (
+    generate_square, killa_polygon_points, polygon_bbox, serpentine_square_numbering, split_polygon_by_line,
+)
 from shajra.services.numbering_service import next_killa_number, normalize_killa_number, split_killa_number
 from shajra.services.project_store import ProjectStoreError, load_project, save_project
 from shajra.services.undo_service import UndoRedoStack
@@ -95,6 +98,7 @@ DEFAULT_SHORTCUTS = {
     "undo": "Ctrl+Z",
     "redo": "Ctrl+Y, Ctrl+Shift+Z",
     "add_symbol": "Ctrl+M",
+    "toggle_point_placement": "Ctrl+P",
     "delete_killa": "Delete",
     "split_killa": "Ctrl+K",
     "add_square": "Ctrl+Shift+A",
@@ -146,6 +150,8 @@ class MainWindow(QMainWindow):
         self.canvas = ShajraCanvasView(self)
         self.canvas.selection_callback = self._on_canvas_select
         self.canvas.mouse_move_callback = self._on_canvas_mouse_move
+        self.canvas.point_callback = self._on_canvas_point
+        self.canvas.line_callback = self._on_canvas_line
         self._shortcuts = _load_shortcuts()
         self._shortcut_bindings: list[QShortcut] = []
         self._build_ui()
@@ -385,12 +391,17 @@ class MainWindow(QMainWindow):
         self.symbol_type_input = QComboBox()
         self.symbol_type_input.addItems(["Road", "Residential", "River", "Stream", "Graveyard", "Furl", "Drainage", "Bemean/Sam", "Other"])
         self.symbol_shape_input = QComboBox()
-        self.symbol_shape_input.addItems(["Auto (by type)", "Rectangle", "Circle", "Triangle", "Diamond", "Cross", "Line", "Star"])
+        self.symbol_shape_input.addItems(["Auto (by type)", "Rectangle", "Circle", "Triangle", "Diamond", "Cross", "Line", "Star", "Polyline"])
         self.symbol_label_input = QLineEdit()
         self.symbol_khasra_input = QLineEdit()
         self.symbol_square_input = QLineEdit()
         self.symbol_killa_input = QLineEdit()
         self.symbol_color_input, symbol_color_wrap = self._make_color_field("#333333")
+        self.snap_input = QComboBox()
+        self.snap_input.addItems(["Free (no snap)", "0.5", "1", "2", "5", "10", "20"])
+        self.snap_input.setCurrentText("1")
+        self.snap_input.currentTextChanged.connect(self._on_snap_changed)
+        self.symbol_size_input = QLineEdit("20")
         sym_form.addRow("Type", self.symbol_type_input)
         sym_form.addRow("Shape", self.symbol_shape_input)
         sym_form.addRow("Label", self.symbol_label_input)
@@ -398,11 +409,36 @@ class MainWindow(QMainWindow):
         sym_form.addRow("Square no (optional)", self.symbol_square_input)
         sym_form.addRow("Killa no (optional)", self.symbol_killa_input)
         sym_form.addRow("Color", symbol_color_wrap)
+        sym_form.addRow("Snap while placing", self.snap_input)
+        sym_form.addRow("Point symbol size (karams)", self.symbol_size_input)
         symbols_layout.addLayout(sym_form)
-        hint = QLabel("Tip: select killa(s) on canvas (Ctrl+click for multiple). Add uses selected killa(s); manual square/killa is fallback.")
+        hint = QLabel(
+            "Tip: select killa(s) on canvas (Ctrl+click for multiple). Add uses selected killa(s); "
+            "manual square/killa is fallback. For exact marks, enable point placement and click the map."
+        )
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#555;")
         symbols_layout.addWidget(hint)
+        self.point_placement_btn = QPushButton("Point placement: OFF")
+        self.point_placement_btn.setCheckable(True)
+        self.point_placement_btn.setToolTip("When ON, click the canvas to add a mark at the exact snapped karam point.")
+        self.point_placement_btn.toggled.connect(self._toggle_point_placement)
+        symbols_layout.addWidget(self.point_placement_btn)
+
+        line_row = QHBoxLayout()
+        self.line_draw_btn = QPushButton("Line drawing: OFF")
+        self.line_draw_btn.setCheckable(True)
+        self.line_draw_btn.setToolTip("When ON, left-click to add points, right-click or Finish to save segmented line.")
+        self.line_draw_btn.toggled.connect(self._toggle_line_drawing)
+        self.finish_line_btn = QPushButton("Finish line")
+        self.finish_line_btn.clicked.connect(self._finish_line_drawing)
+        self.cancel_line_btn = QPushButton("Cancel line")
+        self.cancel_line_btn.clicked.connect(self._cancel_line_drawing)
+        line_row.addWidget(self.line_draw_btn)
+        line_row.addWidget(self.finish_line_btn)
+        line_row.addWidget(self.cancel_line_btn)
+        line_wrap = QWidget(); line_wrap.setLayout(line_row)
+        symbols_layout.addWidget(line_wrap)
         add_sym_btn = QPushButton("Add symbol/mark")
         remove_sym_btn = QPushButton("Remove selected symbol")
         add_sym_btn.clicked.connect(self._add_symbol)
@@ -444,14 +480,18 @@ class MainWindow(QMainWindow):
         split_form.addRow("Killa height (karams)", self.killa_height_input)
         split_layout.addLayout(split_form)
         split_btn = QPushButton("Split selected killa")
+        split_line_btn = QPushButton("Split selected killa by drawn line")
+        merge_btn = QPushButton("Merge selected killas")
         rename_btn = QPushButton("Rename selected killa")
         partial_btn = QPushButton("Apply killa size/partial")
         delete_killa_btn = QPushButton("Delete selected killa")
         split_btn.clicked.connect(self._split_selected_killa)
+        split_line_btn.clicked.connect(self._split_selected_killa_by_line)
+        merge_btn.clicked.connect(self._merge_selected_killas)
         rename_btn.clicked.connect(self._rename_selected_killa)
         partial_btn.clicked.connect(self._apply_killa_size)
         delete_killa_btn.clicked.connect(self._delete_selected_killa)
-        for b in (split_btn, rename_btn, partial_btn, delete_killa_btn):
+        for b in (split_btn, split_line_btn, merge_btn, rename_btn, partial_btn, delete_killa_btn):
             split_layout.addWidget(b)
         split_group.setContentLayout(split_layout)
         props_layout.addWidget(split_group)
@@ -784,6 +824,149 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self._set_status(f"Cleared cut for square {sq.number}")
 
+    def _symbol_form_values(self) -> tuple[str, str, str, str, str, Decimal]:
+        """Read common symbol fields from the right-side palette."""
+        shape = self.symbol_shape_input.currentText().strip() if hasattr(self, 'symbol_shape_input') else "Auto (by type)"
+        shape_map = {
+            "Auto (by type)": "auto", "Rectangle": "rectangle", "Circle": "circle", "Triangle": "triangle",
+            "Diamond": "diamond", "Cross": "cross", "Line": "line", "Star": "star", "Polyline": "polyline",
+        }
+        try:
+            size = Decimal(self.symbol_size_input.text().strip() or "20") if hasattr(self, 'symbol_size_input') else Decimal("20")
+            if size <= 0:
+                raise ValueError("Size must be > 0")
+        except Exception:
+            size = Decimal("20")
+        return (
+            self.symbol_type_input.currentText().strip() or "Other",
+            self.symbol_label_input.text().strip(),
+            self.symbol_khasra_input.text().strip(),
+            self.symbol_color_input.text().strip() or "#333333",
+            shape_map.get(shape, "auto"),
+            size,
+        )
+
+    def _snap_step(self) -> Decimal | None:
+        if not hasattr(self, 'snap_input'):
+            return None
+        text = self.snap_input.currentText().strip()
+        if not text or text.lower().startswith("free"):
+            return None
+        try:
+            step = Decimal(text)
+        except Exception:
+            return None
+        return step if step > 0 else None
+
+    def _toggle_point_placement(self, checked: bool) -> None:
+        checked = bool(checked)
+        if checked and hasattr(self, 'line_draw_btn') and self.line_draw_btn.isChecked():
+            self.line_draw_btn.setChecked(False)
+        self.canvas.set_point_placement(checked, self._snap_step())
+        self.point_placement_btn.setText(
+            "Point placement: ON (click map)" if checked else "Point placement: OFF"
+        )
+        self._set_status(
+            "Point placement ON - click the map to add an exact karam mark"
+            if checked else "Point placement OFF"
+        )
+
+    def _toggle_point_placement_from_shortcut(self) -> None:
+        self.point_placement_btn.setChecked(not self.point_placement_btn.isChecked())
+
+    def _on_snap_changed(self, _text: str) -> None:
+        if self.canvas.point_placement_enabled or self.canvas.line_drawing_enabled:
+            self.canvas.snap_karams = self._snap_step()
+
+    def _toggle_line_drawing(self, checked: bool) -> None:
+        checked = bool(checked)
+        if checked and self.point_placement_btn.isChecked():
+            self.point_placement_btn.setChecked(False)
+        self.canvas.set_line_drawing(checked, self._snap_step())
+        self.line_draw_btn.setText("Line drawing: ON (click points)" if checked else "Line drawing: OFF")
+        self._set_status(
+            "Line drawing ON - left click adds points, right-click/double-click/Finish saves"
+            if checked else "Line drawing OFF"
+        )
+
+    def _finish_line_drawing(self) -> None:
+        pts = list(getattr(self.canvas, 'draft_line_points', []) or [])
+        if len(pts) < 2:
+            self._set_status("Add at least 2 points before finishing a line")
+            return
+        self._on_canvas_line({"points": pts, "finish": True, "square": None, "killa": None})
+        self.canvas.draft_line_points = []
+        self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+
+    def _cancel_line_drawing(self) -> None:
+        self.canvas.draft_line_points = []
+        if self.canvas.line_drawing_enabled:
+            self.line_draw_btn.setChecked(False)
+        else:
+            self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+        self._set_status("Line drawing cancelled")
+
+    def _on_canvas_line(self, info: dict) -> None:
+        if not info.get('finish'):
+            if info.get('cancelled'):
+                self._set_status("Line drawing cancelled (need at least 2 points)")
+            return
+        points = info.get('points') or []
+        if len(points) < 2:
+            self._set_status("Line needs at least 2 points")
+            return
+        sym_type, label, khasra, color, _shape_val, _size = self._symbol_form_values()
+        self._push_undo()
+        self._project.symbols.append(VillageSymbol(
+            symbol_type=sym_type,
+            label=label,
+            khasra_no=khasra,
+            square_number=info.get('square'),
+            killa_number=info.get('killa'),
+            points=list(points),
+            color=color,
+            shape='polyline',
+        ))
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        self._set_status(f"Added segmented line with {len(points)} points")
+
+    def _on_canvas_point(self, info: dict) -> None:
+        """Add a symbol at an exact, snapped karam coordinate."""
+        x_karam = info.get("x_karam")
+        y_karam = info.get("y_karam")
+        if x_karam is None or y_karam is None:
+            return
+        sym_type, label, khasra, color, shape_val, size = self._symbol_form_values()
+        step = self._snap_step()
+        point = {
+            "x_karam": str(x_karam),
+            "y_karam": str(y_karam),
+            "snap_karams": "" if step is None else str(step),
+            "size_karams": str(size),
+        }
+        self._push_undo()
+        self._project.symbols.append(
+            VillageSymbol(
+                symbol_type=sym_type,
+                label=label,
+                khasra_no=khasra,
+                square_number=info.get("square"),
+                killa_number=info.get("killa"),
+                points=[point],
+                color=color,
+                shape=shape_val,
+            )
+        )
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        square = info.get("square")
+        killa = info.get("killa")
+        self._set_status(
+            f"Placed {sym_type} at {x_karam}, {y_karam} karams "
+            f"(sq {square if square is not None else '-'}, killa {killa or '-'})"
+        )
+
     def _add_symbol(self) -> None:
         targets: list[tuple[int | None, str | None]] = []
         # Prefer canvas selection (supports multi-select).
@@ -805,17 +988,7 @@ class MainWindow(QMainWindow):
                 return
             targets = [(sq_no, killa_no)]
 
-        shape = self.symbol_shape_input.currentText().strip() if hasattr(self, 'symbol_shape_input') else "Auto (by type)"
-        shape_map = {
-            "Auto (by type)": "auto", "Rectangle": "rectangle", "Circle": "circle", "Triangle": "triangle",
-            "Diamond": "diamond", "Cross": "cross", "Line": "line", "Star": "star",
-        }
-        shape_val = shape_map.get(shape, "auto")
-        sym_type = self.symbol_type_input.currentText().strip() or "Other"
-        label = self.symbol_label_input.text().strip()
-        khasra = self.symbol_khasra_input.text().strip()
-        color = self.symbol_color_input.text().strip() or "#333333"
-
+        sym_type, label, khasra, color, shape_val, _size = self._symbol_form_values()
         self._push_undo()
         for sq_no, killa_no in targets:
             self._project.symbols.append(VillageSymbol(
@@ -926,6 +1099,8 @@ class MainWindow(QMainWindow):
         self._project = result
         self.canvas.selected_square = None
         self.canvas.selected_killa = None
+        self.canvas.selected_cells = set()
+        self._refresh_symbols_list()
         self._refresh_canvas()
         self._update_selection_label()
         self._set_status("Undo")
@@ -938,6 +1113,8 @@ class MainWindow(QMainWindow):
         self._project = result
         self.canvas.selected_square = None
         self.canvas.selected_killa = None
+        self.canvas.selected_cells = set()
+        self._refresh_symbols_list()
         self._refresh_canvas()
         self._update_selection_label()
         self._set_status("Redo")
@@ -960,6 +1137,153 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self.canvas.fit_project()
         self._set_status(f"Moved square {sq_no}")
+
+    def _split_selected_killa_by_line(self) -> None:
+        sq_no = self.canvas.selected_square
+        k_no = self.canvas.selected_killa
+        sq = self._get_square(sq_no)
+        k = self._get_killa(sq_no, k_no)
+        if sq is None or k is None:
+            QMessageBox.warning(self, "No selection", "Select a killa first.")
+            return
+        # Find a line/polyline to use: selected symbol if polyline, else last polyline
+        sym = None
+        idx = self.symbols_list.currentIndex() if hasattr(self, "symbols_list") else -1
+        if 0 <= idx < len(self._project.symbols):
+            cand = self._project.symbols[idx]
+            if (cand.shape or "").lower() == "polyline" and len(cand.points) >= 2:
+                sym = cand
+        if sym is None:
+            for cand in reversed(self._project.symbols):
+                if (cand.shape or "").lower() == "polyline" and len(cand.points) >= 2:
+                    sym = cand
+                    break
+        if sym is None:
+            QMessageBox.warning(self, "No line", "Draw/select a segmented line first (Line drawing tool), then split by line.")
+            return
+        # use first and last point as cut line (straight)
+        try:
+            p1 = sym.points[0]; p2 = sym.points[-1]
+            a = (Decimal(str(p1["x_karam"])), Decimal(str(p1["y_karam"])))
+            b = (Decimal(str(p2["x_karam"])), Decimal(str(p2["y_karam"])))
+        except Exception as ex:
+            QMessageBox.warning(self, "Invalid line", f"Line points invalid: {ex}")
+            return
+        # convert to square-local coords
+        x0 = Decimal(sq.grid_col) * self._project.grid.square_width_karams
+        y0 = Decimal(sq.grid_row) * self._project.grid.square_height_karams
+        a = (a[0]-x0, a[1]-y0)
+        b = (b[0]-x0, b[1]-y0)
+        poly = killa_polygon_points(k, self._project.grid)
+        parts = split_polygon_by_line(poly, a, b)
+        if not parts:
+            QMessageBox.warning(self, "Cannot split", "The drawn line does not cleanly split the selected killa. Draw a line that crosses the killa.")
+            return
+        left, right = parts
+        name1 = normalize_killa_number(self.split_name1_input.text()) or split_killa_number(str(k.number), 2)[0]
+        name2 = normalize_killa_number(self.split_name2_input.text()) or split_killa_number(str(k.number), 2)[1]
+        def mk(number, pts):
+            xs=[p[0] for p in pts]; ys=[p[1] for p in pts]
+            return Killa(
+                number=number,
+                row=k.row, col=k.col,
+                width_karams=max(xs)-min(xs),
+                height_karams=max(ys)-min(ys),
+                is_partial=True,
+                parent_number=str(k.number),
+                notes=k.notes,
+                x_offset_karams=min(xs),
+                y_offset_karams=min(ys),
+                polygon_points=[{"x": str(x), "y": str(y)} for x,y in pts],
+            )
+        self._push_undo()
+        idx_k = sq.killas.index(k)
+        new_killas = [mk(name1, left), mk(name2, right)]
+        sq.killas[idx_k:idx_k+1] = new_killas
+        sq.is_partial = True
+        self.canvas.selected_killa = new_killas[0].number
+        self.canvas.selected_cells = {(int(sq.number), str(new_killas[0].number))}
+        self._refresh_canvas()
+        self._update_selection_label(sq_no, self.canvas.selected_killa)
+        self._set_status(f"Split killa {k_no} by drawn line into {name1} and {name2}")
+
+    def _merge_selected_killas(self) -> None:
+        sq_no = self.canvas.selected_square
+        sq = self._get_square(sq_no)
+        if sq is None:
+            QMessageBox.warning(self, "No selection", "Select a square first.")
+            return
+        selected = [(s,k) for s,k in getattr(self.canvas,'selected_cells',set()) if int(s)==int(sq_no)]
+        if len(selected) < 2:
+            QMessageBox.warning(self, "Select killas", "Ctrl+click to select 2+ killas in the same square, then merge.")
+            return
+        killas = []
+        for _, kn in selected:
+            kk = self._get_killa(sq_no, kn)
+            if kk is not None:
+                killas.append(kk)
+        if len(killas) < 2:
+            QMessageBox.warning(self, "Select killas", "Could not resolve selected killas.")
+            return
+        # collect all points (square-local)
+        pts = []
+        for kk in killas:
+            pts.extend(killa_polygon_points(kk, self._project.grid))
+        if len(pts) < 3:
+            return
+        # convex hull (monotone chain) - works for split/merge of convex killas
+        pts = sorted(set(pts))
+        def cross(o,a,b): return (a[0]-o[0])*(b[1]-o[1]) - (a[1]-o[1])*(b[0]-o[0])
+        lower=[]
+        for p in pts:
+            while len(lower)>=2 and cross(lower[-2], lower[-1], p) <= 0: lower.pop()
+            lower.append(p)
+        upper=[]
+        for p in reversed(pts):
+            while len(upper)>=2 and cross(upper[-2], upper[-1], p) <= 0: upper.pop()
+            upper.append(p)
+        hull = lower[:-1] + upper[:-1]
+        if len(hull) < 3:
+            QMessageBox.warning(self, "Merge failed", "Could not compute merged shape.")
+            return
+        # name: prefer common parent number, else prompt/use first
+        parent = killas[0].parent_number or str(killas[0].number).split('/')[0]
+        name = normalize_killa_number(self.custom_killa_number_input.text()) or parent
+        xs=[p[0] for p in hull]; ys=[p[1] for p in hull]
+        # if hull is an axis-aligned rectangle matching grid cell, store as rect
+        is_rect = len(hull)==4
+        merged = Killa(
+            number=name,
+            row=killas[0].row, col=killas[0].col,
+            width_karams=max(xs)-min(xs),
+            height_karams=max(ys)-min(ys),
+            is_partial=True,
+            parent_number=parent if '/' in name else None,
+            notes="",
+            x_offset_karams=min(xs),
+            y_offset_karams=min(ys),
+            polygon_points=[] if (is_rect and self._is_axis_aligned_rect(hull)) else [{"x":str(x),"y":str(y)} for x,y in hull],
+        )
+        # if it became a plain full-size rect aligned to grid, normalize to rect killa
+        if not merged.polygon_points:
+            # keep as rect
+            pass
+        self._push_undo()
+        # remove selected killas
+        remove_nums = {str(k) for _,k in selected}
+        sq.killas = [kk for kk in sq.killas if str(kk.number) not in remove_nums]
+        sq.killas.append(merged)
+        sq.is_partial = True
+        self.canvas.selected_killa = merged.number
+        self.canvas.selected_cells = {(int(sq.number), str(merged.number))}
+        self._refresh_canvas()
+        self._update_selection_label(sq_no, merged.number)
+        self._set_status(f"Merged {len(remove_nums)} killas into {merged.number}")
+
+    def _is_axis_aligned_rect(self, hull):
+        if len(hull)!=4: return False
+        xs=sorted(set([p[0] for p in hull])); ys=sorted(set([p[1] for p in hull]))
+        return len(xs)==2 and len(ys)==2
 
     def _split_selected_killa(self) -> None:
         sq_no = self.canvas.selected_square
@@ -1247,6 +1571,7 @@ class MainWindow(QMainWindow):
             'undo': self._undo_action,
             'redo': self._redo_action,
             'add_symbol': self._add_symbol,
+            'toggle_point_placement': self._toggle_point_placement_from_shortcut,
             'delete_killa': self._delete_selected_killa,
             'split_killa': self._split_selected_killa,
             'add_square': self._add_n_squares,

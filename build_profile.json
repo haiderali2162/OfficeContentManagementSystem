@@ -1,4 +1,4 @@
-﻿{
+{
   "$comment": "Default SOURCE-RUN profile (full/unrestricted). Build *.bat files pass their own profile from build_profiles/ and bundle it for EXE builds.",
   "profile_format": 1,
   "profile_name": "full",
@@ -14,6 +14,7 @@
     "inheritance": "normal",
     "drawings": "normal",
     "extensions": "normal",
+    "help": "normal",
     "settings": "normal"
   },
   "features": {

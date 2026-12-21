@@ -91,6 +91,9 @@ class Killa:
     notes: str = ""
     x_offset_karams: Decimal = Decimal("0")
     y_offset_karams: Decimal = Decimal("0")
+    # Optional polygon vertices (square-local karams). When present, this takes
+    # precedence over rect row/col/offset/size for rendering and splitting.
+    polygon_points: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)

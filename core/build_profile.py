@@ -50,6 +50,7 @@ PAGE_KEYS: tuple[str, ...] = (
     "inheritance",
     "drawings",
     "extensions",
+    "help",
     "settings",
 )
 
@@ -64,6 +65,7 @@ PAGE_LABELS: dict[str, str] = {
     "inheritance": "Inheritance",
     "drawings": "Aks / Masavi / Shajra",
     "extensions": "Extensions",
+    "help": "Help / User Manual",
     "settings": "Settings",
 }
 

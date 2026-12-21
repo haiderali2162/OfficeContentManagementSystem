@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
@@ -16,7 +18,10 @@ from PySide6.QtWidgets import (
 )
 
 from shajra.models.project import GridSettings, Killa, ShajraProject, Square
-from shajra.services.geometry_service import killa_origin_karams
+from shajra.services.geometry_service import (
+    killa_origin_karams, killa_polygon_points, locate_point, polygon_edge_lengths,
+    point_in_polygon, snap_karam,
+)
 
 
 class ShajraCanvasView(QGraphicsView):
@@ -36,6 +41,12 @@ class ShajraCanvasView(QGraphicsView):
         self._zoom = 1.0
         self.selection_callback = None  # callable(square_number, killa_number|None)
         self.mouse_move_callback = None  # callable(dict)
+        self.point_callback = None  # callable(dict) for exact karam mark placement
+        self.point_placement_enabled = False
+        self.snap_karams: Decimal | None = Decimal("1")
+        self.line_callback = None  # callable(dict) for segmented line drawing
+        self.line_drawing_enabled = False
+        self.draft_line_points: list[dict] = []
         self.selected_square: int | None = None
         self.selected_killa: str | None = None
         self.selected_cells: set[tuple[int, str]] = set()  # multi-select (sq, killa)
@@ -51,6 +62,34 @@ class ShajraCanvasView(QGraphicsView):
             self.scale(factor, factor)
             self._zoom = new_zoom
 
+    def set_point_placement(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
+        """Enable click-to-place marks at exact (snapped) karam coordinates."""
+        self.point_placement_enabled = bool(enabled)
+        self.snap_karams = snap_karams
+        if self.point_placement_enabled:
+            self.line_drawing_enabled = False
+            self.draft_line_points = []
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif not self.line_drawing_enabled:
+            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+            self.unsetCursor()
+
+    def set_line_drawing(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
+        """Enable segmented boundary/line drawing by clicking points."""
+        self.line_drawing_enabled = bool(enabled)
+        self.snap_karams = snap_karams
+        if self.line_drawing_enabled:
+            self.point_placement_enabled = False
+            self.draft_line_points = []
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.draft_line_points = []
+            if not self.point_placement_enabled:
+                self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+                self.unsetCursor()
+
     def render_project(self, project: ShajraProject, measurement_unit: str = "karams", show_measurements: bool = True) -> None:
         self._project = project
         self._measurement_unit = measurement_unit
@@ -60,6 +99,7 @@ class ShajraCanvasView(QGraphicsView):
         for square in project.squares:
             self._draw_square(square, grid, project, measurement_unit, show_measurements)
         self._draw_symbols(project)
+        self._draw_draft_line()
         self._draw_selection(project)
         self._draw_meta_overlay(project)
         self._scene.setSceneRect(self._scene.itemsBoundingRect().adjusted(-60, -80, 60, 100))
@@ -116,6 +156,29 @@ class ShajraCanvasView(QGraphicsView):
     def _draw_symbols(self, project: ShajraProject) -> None:
         grid = project.grid
         for sym in project.symbols:
+            # Exact karam points take priority over square/killa placement.
+            if getattr(sym, "points", None):
+                if (sym.shape or "").lower() == "polyline" and len(sym.points) >= 2:
+                    self._draw_polyline_symbol(sym)
+                    continue
+                drawn = False
+                for point in sym.points:
+                    if not isinstance(point, dict):
+                        continue
+                    try:
+                        px = Decimal(str(point.get("x_karam", 0)))
+                        py = Decimal(str(point.get("y_karam", 0)))
+                        size = Decimal(str(point.get("size_karams", grid.killa_size_karams / 2)))
+                    except Exception:
+                        continue
+                    if size <= 0:
+                        continue
+                    s = float(size)
+                    self._draw_one_symbol(sym, float(px) - s / 2, float(py) - s / 2, s, s)
+                    drawn = True
+                if drawn:
+                    continue
+
             x = y = w = h = None
             if sym.square_number is not None:
                 for sq in project.squares:
@@ -167,6 +230,65 @@ class ShajraCanvasView(QGraphicsView):
         if cut_side == 'east':
             return cx < (sw - d)
         return False
+
+    def _draw_polyline_symbol(self, sym) -> None:
+        color = QColor(sym.color or "#333333")
+        if not color.isValid():
+            color = QColor("#333333")
+        pen = QPen(color)
+        pen.setWidthF(1.6)
+        pen.setCosmetic(True)
+        pts = []
+        for point in sym.points:
+            if not isinstance(point, dict):
+                continue
+            try:
+                pts.append((float(Decimal(str(point.get("x_karam", 0)))), float(Decimal(str(point.get("y_karam", 0))))))
+            except Exception:
+                continue
+        if len(pts) < 2:
+            return
+        for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+            line = QGraphicsLineItem(x1, y1, x2, y2)
+            line.setPen(pen)
+            self._scene.addItem(line)
+        # vertex markers
+        vpen = QPen(color); vpen.setCosmetic(True)
+        for x, y in pts:
+            dot = QGraphicsEllipseItem(x - 0.8, y - 0.8, 1.6, 1.6)
+            dot.setPen(vpen)
+            dot.setBrush(QBrush(color))
+            self._scene.addItem(dot)
+        label = (sym.label or sym.khasra_no or sym.symbol_type or "").strip()
+        if label:
+            t = QGraphicsSimpleTextItem(label)
+            t.setBrush(color)
+            f = QFont(); f.setPointSizeF(6); f.setBold(True); t.setFont(f)
+            t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            t.setPos(pts[0][0] + 1.5, pts[0][1] - 1.5)
+            self._scene.addItem(t)
+
+    def _draw_draft_line(self) -> None:
+        pts = getattr(self, "draft_line_points", []) or []
+        if len(pts) < 1:
+            return
+        color = QColor("#0EA5E9")
+        pen = QPen(color); pen.setWidthF(1.6); pen.setCosmetic(True); pen.setStyle(Qt.PenStyle.DashLine)
+        xy = []
+        for p in pts:
+            try:
+                xy.append((float(Decimal(str(p["x_karam"]))), float(Decimal(str(p["y_karam"])))))
+            except Exception:
+                continue
+        for (x1, y1), (x2, y2) in zip(xy, xy[1:]):
+            line = QGraphicsLineItem(x1, y1, x2, y2)
+            line.setPen(pen)
+            self._scene.addItem(line)
+        for x, y in xy:
+            dot = QGraphicsEllipseItem(x - 1.0, y - 1.0, 2.0, 2.0)
+            dot.setPen(QPen(color))
+            dot.setBrush(QBrush(color))
+            self._scene.addItem(dot)
 
     def _draw_one_symbol(self, sym, x: float, y: float, w: float, h: float) -> None:
         color = QColor(sym.color or "#333333")
@@ -263,12 +385,20 @@ class ShajraCanvasView(QGraphicsView):
             t.setPos(ix, iy - 2)
             self._scene.addItem(t)
 
+    def _event_scene_position(self, event) -> QPointF:
+        # PySide6's mapToScene only accepts integer QPoint; use the viewport
+        # transform directly so sub-karam click precision is preserved.
+        inverted, ok = self.viewportTransform().inverted()
+        if not ok:
+            return QPointF(0, 0)
+        return inverted.map(event.position())
+
     def mouseMoveEvent(self, event):  # type: ignore[override]
         super().mouseMoveEvent(event)
         project = getattr(self, "_project", None)
         if project is None or self.mouse_move_callback is None:
             return
-        pos = self.mapToScene(event.position().toPoint())
+        pos = self._event_scene_position(event)
         info = {"x_karam": float(pos.x()), "y_karam": float(pos.y()), "square": None, "killa": None}
         for square in project.squares:
             x0 = float(square.grid_col) * float(project.grid.square_width_karams)
@@ -280,6 +410,15 @@ class ShajraCanvasView(QGraphicsView):
                 info["sq_x"] = float(pos.x() - x0)
                 info["sq_y"] = float(pos.y() - y0)
                 for k in square.killas:
+                    poly = killa_polygon_points(k, project.grid)
+                    local = (Decimal(str(pos.x() - x0)), Decimal(str(pos.y() - y0)))
+                    if getattr(k, "polygon_points", None) and len(poly) >= 3:
+                        if point_in_polygon(local, poly):
+                            info["killa"] = str(k.number)
+                            info["killa_x"] = float(local[0] - min(p[0] for p in poly))
+                            info["killa_y"] = float(local[1] - min(p[1] for p in poly))
+                            break
+                        continue
                     ox, oy = killa_origin_karams(k, project.grid)
                     kx = x0 + float(ox)
                     ky = y0 + float(oy)
@@ -296,6 +435,35 @@ class ShajraCanvasView(QGraphicsView):
         except Exception:
             pass
 
+    def mouseDoubleClickEvent(self, event):  # type: ignore[override]
+        super().mouseDoubleClickEvent(event)
+        if not self.line_drawing_enabled or not self.line_callback:
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        # Finish draft on double-click (last point already added by press event).
+        if len(self.draft_line_points) >= 2:
+            project = getattr(self, "_project", None)
+            if project is None:
+                return
+            self.line_callback({"points": list(self.draft_line_points), "finish": True, "square": None, "killa": None})
+            self.draft_line_points = []
+            self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+
+    def contextMenuEvent(self, event):  # type: ignore[override]
+        if self.line_drawing_enabled:
+            project = getattr(self, "_project", None)
+            if project is not None and self.line_callback and len(self.draft_line_points) >= 2:
+                self.line_callback({"points": list(self.draft_line_points), "finish": True, "square": None, "killa": None})
+            elif self.line_callback:
+                self.line_callback({"points": list(self.draft_line_points), "finish": False, "cancelled": True})
+            self.draft_line_points = []
+            if getattr(self, '_project', None) is not None:
+                self.render_project(self._project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+            event.accept()
+            return
+        super().contextMenuEvent(event)
+
     def mousePressEvent(self, event):  # type: ignore[override]
         super().mousePressEvent(event)
         if event.button() != Qt.MouseButton.LeftButton:
@@ -303,7 +471,50 @@ class ShajraCanvasView(QGraphicsView):
         project = getattr(self, "_project", None)
         if project is None:
             return
-        pos = self.mapToScene(event.position().toPoint())
+        pos = self._event_scene_position(event)
+
+        if self.point_placement_enabled and self.point_callback:
+            x_karam = snap_karam(Decimal(str(pos.x())), self.snap_karams)
+            y_karam = snap_karam(Decimal(str(pos.y())), self.snap_karams)
+            square_number, killa_number = locate_point(project, x_karam, y_karam)
+            self.point_callback(
+                {
+                    "x_karam": x_karam,
+                    "y_karam": y_karam,
+                    "square": square_number,
+                    "killa": killa_number,
+                }
+            )
+            return
+
+        if self.line_drawing_enabled:
+            x_karam = snap_karam(Decimal(str(pos.x())), self.snap_karams)
+            y_karam = snap_karam(Decimal(str(pos.y())), self.snap_karams)
+            square_number, killa_number = locate_point(project, x_karam, y_karam)
+            pt = {
+                "x_karam": str(x_karam),
+                "y_karam": str(y_karam),
+                "snap_karams": "" if self.snap_karams is None else str(self.snap_karams),
+            }
+            # Right-click finishes line; left-click adds point.
+            if event.button() == Qt.MouseButton.RightButton:
+                if self.line_callback and len(self.draft_line_points) >= 2:
+                    self.line_callback({"points": list(self.draft_line_points), "finish": True, "square": square_number, "killa": killa_number})
+                elif self.line_callback:
+                    self.line_callback({"points": list(self.draft_line_points), "finish": False, "cancelled": True})
+                self.draft_line_points = []
+                self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                return
+            if event.button() == Qt.MouseButton.LeftButton:
+                self.draft_line_points.append(pt)
+                # Double-click finishes too
+                if event.type() == event.Type.MouseButtonDblClick and len(self.draft_line_points) >= 2:
+                    if self.line_callback:
+                        self.line_callback({"points": list(self.draft_line_points), "finish": True, "square": square_number, "killa": killa_number})
+                    self.draft_line_points = []
+                self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+            return
+
         found_sq = None
         found_killa = None
         for square in project.squares:
@@ -314,6 +525,13 @@ class ShajraCanvasView(QGraphicsView):
             if x0 <= pos.x() <= x0 + w and y0 <= pos.y() <= y0 + h:
                 found_sq = square.number
                 for k in square.killas:
+                    poly = killa_polygon_points(k, project.grid)
+                    local = (Decimal(str(pos.x() - x0)), Decimal(str(pos.y() - y0)))
+                    if getattr(k, "polygon_points", None) and len(poly) >= 3:
+                        if point_in_polygon(local, poly):
+                            found_killa = str(k.number)
+                            break
+                        continue
                     ox, oy = killa_origin_karams(k, project.grid)
                     kx = x0 + float(ox)
                     ky = y0 + float(oy)
@@ -366,15 +584,22 @@ class ShajraCanvasView(QGraphicsView):
                 y0 = float(square.grid_row) * float(grid.square_height_karams)
                 for k in square.killas:
                     if str(k.number) == str(k_no):
-                        ox, oy = killa_origin_karams(k, grid)
-                        kx = x0 + float(ox)
-                        ky = y0 + float(oy)
-                        kw = float(k.width_karams)
-                        kh = float(k.height_karams)
+                        poly = killa_polygon_points(k, grid)
                         kpen = QPen(QColor("#F97316"))
                         kpen.setWidthF(2.0)
                         kpen.setCosmetic(True)
-                        self._scene.addRect(kx, ky, kw, kh, kpen)
+                        if getattr(k, "polygon_points", None) and len(poly) >= 3:
+                            pts=[QPointF(x0+float(x), y0+float(y)) for x,y in poly]
+                            item=QGraphicsPolygonItem(QPolygonF(pts))
+                            item.setPen(kpen); item.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+                            self._scene.addItem(item)
+                        else:
+                            ox, oy = killa_origin_karams(k, grid)
+                            kx = x0 + float(ox)
+                            ky = y0 + float(oy)
+                            kw = float(k.width_karams)
+                            kh = float(k.height_karams)
+                            self._scene.addRect(kx, ky, kw, kh, kpen)
                         break
                 break
 
@@ -492,31 +717,50 @@ class ShajraCanvasView(QGraphicsView):
         measurement_unit: str,
         show_measurements: bool,
     ) -> None:
-        ox, oy = killa_origin_karams(killa, grid)
-        x = square_x0 + float(ox)
-        y = square_y0 + float(oy)
-        w = float(killa.width_karams)
-        h = float(killa.height_karams)
-        self._scene.addRect(x, y, w, h, pen)
+        poly = killa_polygon_points(killa, grid)
+        if getattr(killa, "polygon_points", None) and len(poly) >= 3:
+            pts = [QPointF(square_x0 + float(x), square_y0 + float(y)) for x, y in poly]
+            item = QGraphicsPolygonItem(QPolygonF(pts))
+            item.setPen(pen)
+            item.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+            self._scene.addItem(item)
+            # centroid-ish label position
+            cx = sum(p[0] for p in poly) / Decimal(len(poly))
+            cy = sum(p[1] for p in poly) / Decimal(len(poly))
+            lx = square_x0 + float(cx)
+            ly = square_y0 + float(cy)
+            if show_measurements:
+                # edge lengths (supports diagonal/irregular splits)
+                for (x1,y1),(x2,y2) in zip(poly, poly[1:]+poly[:1]):
+                    dx = float(x2-x1); dy = float(y2-y1)
+                    length = Decimal(str((dx*dx+dy*dy) ** 0.5))
+                    label = self._format_measurement(length, project, measurement_unit)
+                    mx = square_x0 + (float(x1)+float(x2))/2
+                    my = square_y0 + (float(y1)+float(y2))/2
+                    self._add_measure_label(label, mx - 6, my - 6)
+        else:
+            ox, oy = killa_origin_karams(killa, grid)
+            x = square_x0 + float(ox)
+            y = square_y0 + float(oy)
+            w = float(killa.width_karams)
+            h = float(killa.height_karams)
+            self._scene.addRect(x, y, w, h, pen)
+            lx = x + (w / 2)
+            ly = y + (h / 2)
+            if show_measurements:
+                width_label = self._format_measurement(killa.width_karams, project, measurement_unit)
+                height_label = self._format_measurement(killa.height_karams, project, measurement_unit)
+                self._add_measure_label(width_label, x + (w / 2) - 6, y + 2)
+                self._add_measure_label(height_label, x + 2, y + (h / 2) - 6)
 
-        # Killa number centered.
         text = QGraphicsSimpleTextItem(str(killa.number))
         text.setBrush(QColor("#333333"))
         font = QFont()
         font.setPointSizeF(7)
         text.setFont(font)
         text.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
-        # Position near center; because ItemIgnoresTransformations uses screen coords,
-        # place in scene then adjust with a small offset.
-        text.setPos(x + (w / 2) - 4, y + (h / 2) - 4)
+        text.setPos(lx - 4, ly - 4)
         self._scene.addItem(text)
-
-        # Measurements along killa lines (user-selected unit).
-        if show_measurements:
-            width_label = self._format_measurement(killa.width_karams, project, measurement_unit)
-            height_label = self._format_measurement(killa.height_karams, project, measurement_unit)
-            self._add_measure_label(width_label, x + (w / 2) - 6, y + 2)
-            self._add_measure_label(height_label, x + 2, y + (h / 2) - 6)
 
     def _format_measurement(self, karams_value, project: ShajraProject, measurement_unit: str) -> str:
         if measurement_unit == "feet":

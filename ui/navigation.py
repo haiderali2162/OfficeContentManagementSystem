@@ -117,6 +117,13 @@ def build_navigation() -> list[NavigationItem]:
             ),
         ),
         NavigationItem(
+            key="help",
+            title="Help / Manual",
+            description="Searchable user guide",
+            icon=get_icon("HELP"),
+            page_builder=lambda page: __import__("ui.pages.help", fromlist=["build_help_page"]).build_help_page(page),
+        ),
+        NavigationItem(
             key="settings",
             title="Settings",
             description="Application preferences",
