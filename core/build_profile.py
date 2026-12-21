@@ -30,6 +30,7 @@ import json
 import logging
 import sys
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -160,6 +161,8 @@ def default_profile() -> dict[str, Any]:
         "features": {key: True for key in FEATURE_KEYS},
         "limits": {key: 0 for key in LIMIT_KEYS},
         "cooldowns": {key: 0 for key in COOLDOWN_KEYS},
+        # Optional YYYY-MM-DD. After this local date, content actions are silently disabled.
+        "disable_actions_after": None,
     }
 
 
@@ -316,6 +319,7 @@ def normalize_profile(raw: Any) -> dict[str, Any]:
         "features",
         "limits",
         "cooldowns",
+        "disable_actions_after",
         "$comment",
     }
     unknown_top_level = set(raw) - allowed_top_level
@@ -428,6 +432,20 @@ def normalize_profile(raw: Any) -> dict[str, Any]:
             )
         except BuildProfileError as exc:
             errors.append(str(exc))
+
+    # Optional expiry (silent action disable after date).
+    raw_expiry = raw.get("disable_actions_after", None)
+    if raw_expiry is None or (isinstance(raw_expiry, str) and not raw_expiry.strip()):
+        profile["disable_actions_after"] = None
+    elif isinstance(raw_expiry, str):
+        try:
+            # Validate YYYY-MM-DD
+            date.fromisoformat(raw_expiry.strip())
+            profile["disable_actions_after"] = raw_expiry.strip()
+        except ValueError:
+            errors.append("disable_actions_after must be null or a YYYY-MM-DD date string.")
+    else:
+        errors.append("disable_actions_after must be null or a YYYY-MM-DD date string.")
 
     if errors:
         raise BuildProfileError("\n".join(errors))
@@ -554,6 +572,24 @@ def page_visible(key: str) -> bool:
 
 def page_locked(key: str) -> bool:
     return page_mode(key) == "locked"
+
+def disable_actions_after() -> str | None:
+    """Optional YYYY-MM-DD date after which UI actions are silently disabled."""
+    val = get_profile().get("disable_actions_after")
+    return str(val) if val else None
+
+def actions_disabled_now(today: date | None = None) -> bool:
+    """True when configured expiry date has passed (local date > expiry date)."""
+    raw = disable_actions_after()
+    if not raw:
+        return False
+    try:
+        expiry = date.fromisoformat(raw)
+    except Exception:
+        return False
+    today = today or date.today()
+    return today > expiry
+
 
 
 def feature_enabled(name: str, page: str | None = None) -> bool:

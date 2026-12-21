@@ -397,10 +397,25 @@ class MainWindow(QMainWindow):
         self.symbol_square_input = QLineEdit()
         self.symbol_killa_input = QLineEdit()
         self.symbol_color_input, symbol_color_wrap = self._make_color_field("#333333")
-        self.snap_input = QComboBox()
-        self.snap_input.addItems(["Free (no snap)", "0.5", "1", "2", "5", "10", "20"])
-        self.snap_input.setCurrentText("1")
-        self.snap_input.currentTextChanged.connect(self._on_snap_changed)
+        self.snap_enabled_input = QCheckBox("Enable snap")
+        self.snap_enabled_input.setChecked(True)
+        self.snap_enabled_input.toggled.connect(lambda _v: self._on_snap_changed())
+        self.snap_step_input = QLineEdit("1")
+        self.snap_step_input.setPlaceholderText("e.g. 1")
+        self.snap_step_input.editingFinished.connect(self._on_snap_changed)
+        self.snap_unit_input = QComboBox()
+        self.snap_unit_input.addItems(["Karam", "Foot", "Meter"])
+        self.snap_unit_input.currentTextChanged.connect(self._on_snap_changed)
+        self.feet_per_karam_input = QLineEdit("5.5")
+        self.feet_per_karam_input.setPlaceholderText("5.5")
+        self.feet_per_karam_input.setToolTip("Conversion factor used when snapping in Foot/Meter. Default 5.5 ft per karam (adjust if your local convention differs).")
+        self.feet_per_karam_input.editingFinished.connect(self._on_snap_changed)
+        snap_row = QHBoxLayout()
+        snap_row.addWidget(self.snap_enabled_input)
+        snap_row.addWidget(QLabel("Step"))
+        snap_row.addWidget(self.snap_step_input)
+        snap_row.addWidget(self.snap_unit_input)
+        snap_wrap = QWidget(); snap_wrap.setLayout(snap_row)
         self.symbol_size_input = QLineEdit("20")
         sym_form.addRow("Type", self.symbol_type_input)
         sym_form.addRow("Shape", self.symbol_shape_input)
@@ -409,7 +424,8 @@ class MainWindow(QMainWindow):
         sym_form.addRow("Square no (optional)", self.symbol_square_input)
         sym_form.addRow("Killa no (optional)", self.symbol_killa_input)
         sym_form.addRow("Color", symbol_color_wrap)
-        sym_form.addRow("Snap while placing", self.snap_input)
+        sym_form.addRow("Snap", snap_wrap)
+        sym_form.addRow("Feet per karam (for Foot/Meter snap)", self.feet_per_karam_input)
         sym_form.addRow("Point symbol size (karams)", self.symbol_size_input)
         symbols_layout.addLayout(sym_form)
         hint = QLabel(
@@ -847,16 +863,33 @@ class MainWindow(QMainWindow):
         )
 
     def _snap_step(self) -> Decimal | None:
-        if not hasattr(self, 'snap_input'):
+        """Return snap step in karams, or None when snap is off."""
+        if not hasattr(self, 'snap_enabled_input'):
             return None
-        text = self.snap_input.currentText().strip()
-        if not text or text.lower().startswith("free"):
+        if not self.snap_enabled_input.isChecked():
             return None
         try:
-            step = Decimal(text)
+            step = Decimal(str(self.snap_step_input.text()).strip() or '0')
         except Exception:
             return None
-        return step if step > 0 else None
+        if step <= 0:
+            return None
+        unit = self.snap_unit_input.currentText().strip().lower() if hasattr(self, 'snap_unit_input') else 'karam'
+        if unit.startswith('karam'):
+            return step
+        # Foot/Meter conversion to karams (explicit factor; default 5.5 ft per karam).
+        try:
+            feet_per_karam = Decimal(str(self.feet_per_karam_input.text()).strip() or '5.5')
+        except Exception:
+            feet_per_karam = Decimal('5.5')
+        if feet_per_karam <= 0:
+            feet_per_karam = Decimal('5.5')
+        if unit.startswith('foot') or unit.startswith('feet') or unit == 'ft':
+            return step / feet_per_karam
+        if unit.startswith('meter'):
+            feet = step * Decimal('3.280839895')
+            return feet / feet_per_karam
+        return step
 
     def _toggle_point_placement(self, checked: bool) -> None:
         checked = bool(checked)

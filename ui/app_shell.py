@@ -500,14 +500,25 @@ class AppShell:
         banner = self.build_warning_banner()
         if banner is not None:
             content_controls.append(banner)
-        content_controls.append(
-            ft.Container(
-                data="shell_page_content",
-                content=page_content,
-                padding=26,
+
+        page_body: ft.Control = ft.Container(
+            data="shell_page_content",
+            content=page_content,
+            padding=26,
+            expand=True,
+        )
+        # Silent expiry mode (profile-configured): allow navigation, but block
+        # content interactions (buttons/searches) without showing any message.
+        if build_profile.actions_disabled_now():
+            page_body = ft.Stack(
+                controls=[
+                    page_body,
+                    ft.Container(expand=True, bgcolor="#00000000", on_click=lambda _e: None),
+                ],
                 expand=True,
             )
-        )
+
+        content_controls.append(page_body)
         content = ft.Column(
             controls=content_controls,
             spacing=0,
