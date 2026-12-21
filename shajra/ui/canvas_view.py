@@ -47,6 +47,8 @@ class ShajraCanvasView(QGraphicsView):
         self.line_callback = None  # callable(dict) for segmented line drawing
         self.line_drawing_enabled = False
         self.draft_line_points: list[dict] = []
+        self.selected_symbol_index: int | None = None
+        self.symbol_callback = None  # callable(int|None)
         self.selected_square: int | None = None
         self.selected_killa: str | None = None
         self.selected_cells: set[tuple[int, str]] = set()  # multi-select (sq, killa)
@@ -99,6 +101,7 @@ class ShajraCanvasView(QGraphicsView):
         for square in project.squares:
             self._draw_square(square, grid, project, measurement_unit, show_measurements)
         self._draw_symbols(project)
+        self._draw_symbol_selection(project)
         self._draw_draft_line()
         self._draw_selection(project)
         self._draw_meta_overlay(project)
@@ -267,6 +270,111 @@ class ShajraCanvasView(QGraphicsView):
             t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
             t.setPos(pts[0][0] + 1.5, pts[0][1] - 1.5)
             self._scene.addItem(t)
+
+    def _hit_test_symbol(self, project: ShajraProject, scene_x: float, scene_y: float) -> int | None:
+        tol = 8.0
+        best = None
+        best_d = tol
+        for idx, sym in enumerate(project.symbols):
+            pts = getattr(sym, 'points', None) or []
+            if (sym.shape or '').lower() == 'polyline' and len(pts) >= 2:
+                xy = []
+                for p in pts:
+                    try:
+                        xy.append((float(Decimal(str(p.get('x_karam',0)))), float(Decimal(str(p.get('y_karam',0))))))
+                    except Exception:
+                        continue
+                for (x1,y1),(x2,y2) in zip(xy, xy[1:]):
+                    # distance point to segment
+                    px,py = scene_x-x1, scene_y-y1
+                    vx,vy = x2-x1, y2-y1
+                    denom = vx*vx+vy*vy
+                    t = 0.0 if denom == 0 else max(0.0, min(1.0, (px*vx+py*vy)/denom))
+                    cx,cy = x1+t*vx, y1+t*vy
+                    d = ((scene_x-cx)**2 + (scene_y-cy)**2) ** 0.5
+                    if d <= best_d:
+                        best_d = d; best = idx
+                continue
+            # point symbols
+            if pts:
+                for p in pts:
+                    try:
+                        x = float(Decimal(str(p.get('x_karam',0))))
+                        y = float(Decimal(str(p.get('y_karam',0))))
+                        size = float(Decimal(str(p.get('size_karams', project.grid.killa_size_karams/2))))
+                    except Exception:
+                        continue
+                    d = ((scene_x-x)**2 + (scene_y-y)**2) ** 0.5
+                    if d <= max(best_d, size/2):
+                        best_d = d; best = idx
+            else:
+                # killa-placed symbol: approximate by killa center
+                if sym.square_number is None or sym.killa_number is None:
+                    continue
+                sq = project.get_square(int(sym.square_number))
+                if sq is None: continue
+                k = sq.get_killa(str(sym.killa_number))
+                if k is None: continue
+                x0 = float(Decimal(sq.grid_col) * project.grid.square_width_karams)
+                y0 = float(Decimal(sq.grid_row) * project.grid.square_height_karams)
+                ox, oy = killa_origin_karams(k, project.grid)
+                cx = x0 + float(ox) + float(k.width_karams)/2
+                cy = y0 + float(oy) + float(k.height_karams)/2
+                d = ((scene_x-cx)**2 + (scene_y-cy)**2) ** 0.5
+                if d <= max(best_d, float(project.grid.killa_size_karams)/2):
+                    best_d = d; best = idx
+        return best
+
+    def _draw_symbol_selection(self, project: ShajraProject) -> None:
+        idx = self.selected_symbol_index
+        if idx is None or idx < 0 or idx >= len(project.symbols):
+            return
+        sym = project.symbols[idx]
+        pen = QPen(QColor('#2563EB'))
+        pen.setWidthF(2.0)
+        pen.setCosmetic(True)
+        pts = getattr(sym, 'points', None) or []
+        if (sym.shape or '').lower() == 'polyline' and len(pts) >= 2:
+            xy = []
+            for p in pts:
+                try:
+                    xy.append((float(Decimal(str(p.get('x_karam',0)))), float(Decimal(str(p.get('y_karam',0))))))
+                except Exception:
+                    continue
+            for (x1,y1),(x2,y2) in zip(xy, xy[1:]):
+                line = QGraphicsLineItem(x1,y1,x2,y2)
+                line.setPen(pen)
+                self._scene.addItem(line)
+            for x,y in xy:
+                d = QGraphicsEllipseItem(x-1.5,y-1.5,3,3)
+                d.setPen(pen); d.setBrush(QBrush(QColor('#2563EB')))
+                self._scene.addItem(d)
+            return
+        if pts:
+            for p in pts:
+                try:
+                    x=float(Decimal(str(p.get('x_karam',0)))); y=float(Decimal(str(p.get('y_karam',0))))
+                    size=float(Decimal(str(p.get('size_karams', project.grid.killa_size_karams/2))))
+                except Exception:
+                    continue
+                r = QGraphicsRectItem(x-size/2-1, y-size/2-1, size+2, size+2)
+                r.setPen(pen); r.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+                self._scene.addItem(r)
+            return
+        # killa-placed symbol
+        if sym.square_number is not None and sym.killa_number is not None:
+            sq = project.get_square(int(sym.square_number))
+            if sq is None: return
+            k = sq.get_killa(str(sym.killa_number))
+            if k is None: return
+            x0 = float(Decimal(sq.grid_col) * project.grid.square_width_karams)
+            y0 = float(Decimal(sq.grid_row) * project.grid.square_height_karams)
+            ox, oy = killa_origin_karams(k, project.grid)
+            x = x0 + float(ox); y = y0 + float(oy)
+            w = float(k.width_karams); h = float(k.height_karams)
+            r = QGraphicsRectItem(x-1,y-1,w+2,h+2)
+            r.setPen(pen); r.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+            self._scene.addItem(r)
 
     def _draw_draft_line(self) -> None:
         pts = getattr(self, "draft_line_points", []) or []
@@ -517,6 +625,13 @@ class ShajraCanvasView(QGraphicsView):
 
         found_sq = None
         found_killa = None
+        # Symbol/line selection (does not block killa selection)
+        if not self.point_placement_enabled and not self.line_drawing_enabled:
+            sym_idx = self._hit_test_symbol(project, float(pos.x()), float(pos.y()))
+            if sym_idx != self.selected_symbol_index:
+                self.selected_symbol_index = sym_idx
+                if self.symbol_callback:
+                    self.symbol_callback(sym_idx)
         for square in project.squares:
             x0 = float(square.grid_col) * float(project.grid.square_width_karams)
             y0 = float(square.grid_row) * float(project.grid.square_height_karams)
@@ -558,6 +673,8 @@ class ShajraCanvasView(QGraphicsView):
                 self.selected_cells.add((int(found_sq), str(found_killa)))
         if self.selection_callback:
             self.selection_callback(found_sq, found_killa)
+        # Refresh so killa/symbol selection highlights update immediately.
+        self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
 
     def _draw_selection(self, project: ShajraProject) -> None:
         grid = project.grid

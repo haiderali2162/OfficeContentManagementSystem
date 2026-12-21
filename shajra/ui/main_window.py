@@ -6,7 +6,7 @@ import json
 from decimal import Decimal
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QElapsedTimer, Qt
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -108,6 +110,7 @@ DEFAULT_SHORTCUTS = {
     "clear_squares": "",
     "toggle_measurements": "Ctrl+Shift+M",
     "move_square": "Ctrl+Shift+G",
+    "command_palette": "Ctrl+Shift+P",
 }
 
 
@@ -136,6 +139,58 @@ def _save_shortcuts(data: dict[str, str]) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+class CommandPaletteDialog(QDialog):
+    """Searchable command palette (double Shift or Ctrl+Shift+P)."""
+
+    def __init__(self, commands: list[tuple[str, str, object]], parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Command Palette")
+        self.resize(560, 420)
+        self.commands = commands
+        layout = QVBoxLayout(self)
+        self.search = QLineEdit(self)
+        self.search.setPlaceholderText("Search commands/tools/settings... (e.g. snap, split, export)")
+        layout.addWidget(self.search)
+        self.list = QListWidget(self)
+        layout.addWidget(self.list)
+        hint = QLabel("Enter or double-click to run. Esc to close.")
+        hint.setStyleSheet("color:#666;")
+        layout.addWidget(hint)
+        self.search.textChanged.connect(self._filter)
+        self.list.itemActivated.connect(self._activate)
+        self.search.returnPressed.connect(self._run_current)
+        self._filter("")
+
+    def _filter(self, text: str) -> None:
+        q = (text or "").strip().lower()
+        self.list.clear()
+        for title, keywords, fn in self.commands:
+            if q and q not in f"{title} {keywords}".lower():
+                continue
+            item = QListWidgetItem(title)
+            item.setData(1, fn)
+            self.list.addItem(item)
+        if self.list.count():
+            self.list.setCurrentRow(0)
+
+    def _current(self):
+        return self.list.currentItem()
+
+    def _activate(self, item) -> None:
+        self._run_item(item)
+
+    def _run_current(self) -> None:
+        self._run_item(self._current())
+
+    def _run_item(self, item) -> None:
+        if item is None:
+            return
+        fn = item.data(1)
+        self.accept()
+        if callable(fn):
+            fn()
+
+
 class MainWindow(QMainWindow):
     """Native top-level window with basic map canvas (Stage 2)."""
 
@@ -152,8 +207,16 @@ class MainWindow(QMainWindow):
         self.canvas.mouse_move_callback = self._on_canvas_mouse_move
         self.canvas.point_callback = self._on_canvas_point
         self.canvas.line_callback = self._on_canvas_line
+        self.canvas.symbol_callback = self._on_canvas_symbol
         self._shortcuts = _load_shortcuts()
         self._shortcut_bindings: list[QShortcut] = []
+        self._last_shift_press = QElapsedTimer()
+        self._last_shift_press.invalidate()
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._build_ui()
         self._install_shortcuts()
         self._new_project()
@@ -169,12 +232,14 @@ class MainWindow(QMainWindow):
         self.action_save_as = toolbar.addAction("Save As")
         toolbar.addSeparator()
         self.action_fit = toolbar.addAction("Fit View")
+        self.action_palette = toolbar.addAction("Command Palette")
 
         self.action_new.triggered.connect(self._new_project)
         self.action_open.triggered.connect(self._open_project)
         self.action_save.triggered.connect(self._save_project)
         self.action_save_as.triggered.connect(self._save_project_as)
         self.action_fit.triggered.connect(self.canvas.fit_project)
+        self.action_palette.triggered.connect(self._open_command_palette)
 
         export_menu = self.menuBar().addMenu("Export")
         export_svg = export_menu.addAction("Export SVG...")
@@ -225,8 +290,9 @@ class MainWindow(QMainWindow):
         self.remove_square_input.setPlaceholderText("Square no (blank = last)")
         self.add_count_input = QSpinBox()
         self.add_count_input.setMinimum(1)
-        self.add_count_input.setMaximum(500)
+        self.add_count_input.setMaximum(100000)
         self.add_count_input.setValue(5)
+        self.add_count_input.setToolTip("Number of squares to add in one row (1-100000).")
         self.start_position_input = QComboBox()
         self.start_position_input.addItems(["North-West", "North-East", "Top-Middle"])
         self.add_row_input = QLineEdit("0")
@@ -463,7 +529,17 @@ class MainWindow(QMainWindow):
         symbols_layout.addWidget(remove_sym_btn)
         self.symbols_list = QComboBox()
         self.symbols_list.setPlaceholderText("No symbols yet")
+        self.symbols_list.currentIndexChanged.connect(self._on_symbol_selected)
         symbols_layout.addWidget(self.symbols_list)
+        sym_btn_row = QHBoxLayout()
+        del_sym_btn = QPushButton("Delete selected symbol")
+        del_sym_btn.clicked.connect(self._delete_selected_symbol)
+        clear_sym_btn = QPushButton("Clear all symbols")
+        clear_sym_btn.clicked.connect(self._clear_all_symbols)
+        sym_btn_row.addWidget(del_sym_btn)
+        sym_btn_row.addWidget(clear_sym_btn)
+        sym_btn_wrap = QWidget(); sym_btn_wrap.setLayout(sym_btn_row)
+        symbols_layout.addWidget(sym_btn_wrap)
         symbols_group.setContentLayout(symbols_layout)
         props_layout.addWidget(symbols_group)
 
@@ -780,12 +856,74 @@ class MainWindow(QMainWindow):
     def _refresh_symbols_list(self) -> None:
         if not hasattr(self, "symbols_list"):
             return
+        current = self.canvas.selected_symbol_index
+        if current is not None and not (0 <= current < len(self._project.symbols)):
+            current = None
+            self.canvas.selected_symbol_index = None
+        self.symbols_list.blockSignals(True)
         self.symbols_list.clear()
         for i, sym in enumerate(self._project.symbols):
-            label = f"{i+1}. {sym.symbol_type} {sym.label or sym.khasra_no or ''} (sq {sym.square_number or '-'}, k {sym.killa_number or '-'})".strip()
+            extra = ""
+            pts = getattr(sym, 'points', None) or []
+            if (sym.shape or '').lower() == 'polyline':
+                extra = f" [line:{len(pts)} pts]"
+            elif pts:
+                extra = f" [point]"
+            label = f"{i+1}. {sym.symbol_type} {sym.label or sym.khasra_no or ''} (sq {sym.square_number or '-'}, k {sym.killa_number or '-'}){extra}".strip()
             self.symbols_list.addItem(label)
         if not self._project.symbols:
             self.symbols_list.addItem("No symbols")
+        self.symbols_list.blockSignals(False)
+        if current is not None and 0 <= current < len(self._project.symbols):
+            self.symbols_list.setCurrentIndex(current)
+
+    def _on_symbol_selected(self, index: int) -> None:
+        if not self._project.symbols:
+            self.canvas.selected_symbol_index = None
+            return
+        if 0 <= index < len(self._project.symbols):
+            self.canvas.selected_symbol_index = index
+            self._refresh_canvas()
+
+    def _on_canvas_symbol(self, index):
+        self.canvas.selected_symbol_index = index
+        if hasattr(self, 'symbols_list') and index is not None and 0 <= index < len(self._project.symbols):
+            self.symbols_list.blockSignals(True)
+            self.symbols_list.setCurrentIndex(index)
+            self.symbols_list.blockSignals(False)
+        self._refresh_canvas()
+        if index is not None and 0 <= index < len(self._project.symbols):
+            sym = self._project.symbols[index]
+            self._set_status(f"Selected symbol #{index+1}: {sym.symbol_type} {sym.label or sym.khasra_no or ''}".strip())
+
+    def _delete_selected_symbol(self) -> None:
+        idx = self.canvas.selected_symbol_index
+        combo_idx = self.symbols_list.currentIndex() if hasattr(self, 'symbols_list') else -1
+        if idx is None or not (0 <= idx < len(self._project.symbols)):
+            idx = combo_idx
+        if not (0 <= idx < len(self._project.symbols)):
+            QMessageBox.warning(self, "No symbol", "Select a symbol/line first.")
+            return
+        self._push_undo()
+        removed = self._project.symbols.pop(idx)
+        if self._project.symbols:
+            self.canvas.selected_symbol_index = min(idx, len(self._project.symbols)-1)
+        else:
+            self.canvas.selected_symbol_index = None
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        self._set_status(f"Deleted symbol: {removed.symbol_type} {removed.label or removed.khasra_no or ''}".strip())
+
+    def _clear_all_symbols(self) -> None:
+        if not self._project.symbols:
+            return
+        self._push_undo()
+        count = len(self._project.symbols)
+        self._project.symbols.clear()
+        self.canvas.selected_symbol_index = None
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        self._set_status(f"Cleared {count} symbol(s)")
 
     def _apply_square_boundary(self) -> None:
         sq = self._get_square(self.canvas.selected_square)
@@ -1586,6 +1724,108 @@ class MainWindow(QMainWindow):
         row.addWidget(btn)
         return line, wrap
 
+    def eventFilter(self, obj, event):  # type: ignore[override]
+        # Double Shift works even when a child control (e.g. search field) has focus.
+        if event.type() == event.Type.KeyPress:
+            key = getattr(event, 'key', lambda: None)()
+            if key == Qt.Key.Key_Shift and not event.isAutoRepeat():
+                if self._last_shift_press.isValid() and self._last_shift_press.elapsed() < 450:
+                    self._last_shift_press.invalidate()
+                    self._open_command_palette()
+                    return True
+                self._last_shift_press.restart()
+        return super().eventFilter(obj, event)
+
+    def _command_list(self) -> list[tuple[str, str, object]]:
+        cmds: list[tuple[str, str, object]] = []
+        # Menu/toolbar actions are the most complete source of app commands.
+        seen = set()
+        def collect(menu):
+            for act in menu.actions():
+                text = act.text().replace("&", "").strip()
+                if text and text not in seen and act.isEnabled():
+                    seen.add(text)
+                    cmds.append((text, text, act.trigger))
+                sub = act.menu()
+                if sub:
+                    collect(sub)
+        for menu in self.menuBar().findChildren(QMenu):
+            collect(menu)
+        # Add explicit controls/settings and actions from docks.
+        explicit = [
+            ("New project", "new open project", self._new_project),
+            ("Open project", "open load project", self._open_project),
+            ("Save project", "save project", self._save_project),
+            ("Save project as", "save as project", self._save_project_as),
+            ("Fit view", "zoom fit canvas", self.canvas.fit_project),
+            ("Undo", "undo", self._undo_action),
+            ("Redo", "redo", self._redo_action),
+            ("Add N squares", "squares row add", self._add_n_squares),
+            ("Add 1 square", "square add", self._add_one_square),
+            ("Add square at row/col", "square position add", self._add_square_at_position),
+            ("Re-layout squares", "squares layout rearrange", self._relayout_squares),
+            ("Apply settings", "settings apply square killa dimensions", self._apply_settings),
+            ("Split selected killa", "split killa", self._split_selected_killa),
+            ("Split killa by drawn line", "split line killa polyline", self._split_selected_killa_by_line),
+            ("Merge selected killas", "merge killa parts", self._merge_selected_killas),
+            ("Rename selected killa", "rename killa", self._rename_selected_killa),
+            ("Delete selected killa", "delete killa", self._delete_selected_killa),
+            ("Delete selected symbol/line", "delete symbol line mark", self._delete_selected_symbol),
+            ("Clear all symbols", "clear symbols marks lines", self._clear_all_symbols),
+            ("Point placement ON/OFF", "point placement exact mark", self._toggle_point_placement_from_shortcut),
+            ("Line drawing ON/OFF", "line drawing polyline", self._toggle_line_drawing_from_shortcut),
+            ("Finish line", "finish line drawing", self._finish_line_drawing),
+            ("Cancel line", "cancel line drawing", self._cancel_line_drawing),
+            ("Add symbol/mark", "symbol mark add", self._add_symbol),
+            ("Toggle measurements", "show measurements dimensions", self._toggle_measurements),
+            ("Export SVG", "export svg", self._export_svg),
+            ("Export PNG", "export png", self._export_png),
+            ("Export JPG", "export jpg", self._export_jpg),
+            ("Export PDF", "export pdf", self._export_pdf),
+            ("Save workspace layout", "workspace save layout dock", self._save_workspace_layout),
+            ("Load workspace layout", "workspace load layout dock", self._load_workspace_layout),
+            ("Reset workspace layout", "workspace reset layout dock", self._reset_workspace_layout),
+            ("Keyboard shortcuts", "settings shortcuts keyboard", self._open_shortcuts_dialog),
+        ]
+        for title, kw, fn in explicit:
+            if callable(fn):
+                cmds.append((title, kw, fn))
+        # Make common settings fields searchable/selectable.
+        focus_cmds = [
+            ("Snap enable", "snap setting on off karam feet meter", getattr(self, 'snap_enabled_input', None)),
+            ("Snap step", "snap setting step karam feet meter", getattr(self, 'snap_step_input', None)),
+            ("Snap unit", "snap setting unit karam feet meter", getattr(self, 'snap_unit_input', None)),
+            ("Feet per karam", "snap setting conversion feet karam", getattr(self, 'feet_per_karam_input', None)),
+            ("Point symbol size", "symbol setting size karam", getattr(self, 'symbol_size_input', None)),
+            ("Squares to add", "squares setting row count", getattr(self, 'add_count_input', None)),
+            ("Killa width", "killa setting width karam", getattr(self, 'killa_width_input', None)),
+            ("Killa height", "killa setting height karam", getattr(self, 'killa_height_input', None)),
+        ]
+        for title, kw, widget in focus_cmds:
+            if widget is not None:
+                cmds.append((f"Focus: {title}", kw, (lambda w=widget: (w.setFocus(), w.activateWindow()))))
+        # de-dupe by title
+        out = []
+        seen_titles = set()
+        for c in cmds:
+            if c[0] in seen_titles:
+                continue
+            seen_titles.add(c[0]); out.append(c)
+        return out
+
+    def _open_command_palette(self) -> None:
+        # Avoid nested palettes if Shift is pressed rapidly while one is open.
+        for dlg in self.findChildren(CommandPaletteDialog):
+            if dlg.isVisible():
+                dlg.raise_(); dlg.activateWindow()
+                return
+        dlg = CommandPaletteDialog(self._command_list(), self)
+        dlg.exec()
+
+    def _toggle_line_drawing_from_shortcut(self) -> None:
+        if hasattr(self, 'line_draw_btn'):
+            self.line_draw_btn.setChecked(not self.line_draw_btn.isChecked())
+
     def _install_shortcuts(self) -> None:
         # Clear existing
         for sc in getattr(self, '_shortcut_bindings', []):
@@ -1614,6 +1854,7 @@ class MainWindow(QMainWindow):
             'clear_squares': self._clear_squares,
             'toggle_measurements': self._toggle_measurements,
             'move_square': self._move_selected_square,
+            'command_palette': self._open_command_palette,
         }
         for key, fn in mapping.items():
             seq = (self._shortcuts.get(key) or '').strip()
