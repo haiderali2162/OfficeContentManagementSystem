@@ -1495,23 +1495,30 @@ class MainWindow(QMainWindow):
         sections = root.findChildren(QGroupBox)
         for sec in sections:
             title = (sec.title() or '').lower()
-            # also match some inner labels/button text
-            inner = ''
             if not q:
                 sec.setVisible(True)
                 continue
             if q in title:
                 sec.setVisible(True)
                 continue
-            for child in sec.findChildren((QPushButton, QLabel, QCheckBox, QLineEdit)):
+            inner_match = False
+            for cls in (QPushButton, QLabel, QCheckBox, QLineEdit):
                 try:
-                    txt = (child.text() if hasattr(child,'text') else '') or ''
-                    if q in txt.lower():
-                        inner = txt
-                        break
+                    children = sec.findChildren(cls)
                 except Exception:
-                    pass
-            sec.setVisible(bool(inner))
+                    continue
+                for child in children:
+                    try:
+                        txt = child.text() if hasattr(child, 'text') else ''
+                        txt = '' if txt is None else str(txt)
+                        if q in txt.lower():
+                            inner_match = True
+                            break
+                    except Exception:
+                        pass
+                if inner_match:
+                    break
+            sec.setVisible(inner_match)
 
     def _show_canvas_context_menu(self, global_pos, ctx: dict) -> None:
         menu = QMenu(self)
