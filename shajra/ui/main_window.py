@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QDockWidget,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -27,11 +28,13 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -120,6 +123,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("section_symbols", "Toggle section: Symbols / Village Marks", "view section symbols village marks", ""),
     ("section_squares", "Toggle section: Squares / Placement", "view section squares placement", ""),
     ("section_selection_edit", "Toggle section: Selection / Edit", "view section selection edit", ""),
+    ("section_text_labels", "Toggle section: Text / Labels", "view section text labels layers", ""),
     ("section_split_killa", "Toggle section: Split / Killa", "view section split killa", ""),
     ("section_history_info", "Toggle section: History / Info", "view section history info", ""),
     ("save_workspace_layout", "Save workspace layout", "workspace save layout dock", ""),
@@ -191,6 +195,16 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("add_label_at_default", "Add text at left", "text label add place", ""),
     ("apply_selected_label_style", "Apply style to selected text", "text font size color rotation apply", ""),
     ("delete_selected_label", "Delete selected text", "delete text label", ""),
+    ("duplicate_selected_label", "Duplicate selected text layer", "duplicate copy text label layer", "Ctrl+Shift+T"),
+    ("toggle_selected_label_visible", "Show/hide selected text layer", "text layer visibility toggle", ""),
+    ("toggle_selected_label_lock", "Lock/unlock selected text layer", "text layer lock prevent move", ""),
+    ("raise_selected_label", "Bring text layer forward", "text layer order raise front", ""),
+    ("lower_selected_label", "Send text layer backward", "text layer order lower back", ""),
+    ("set_label_position", "Set selected text layer position (X/Y)", "text label position karam", ""),
+    ("focus_label_layer_name", "Focus: Text layer name", "text layer name", ""),
+    ("focus_label_style", "Focus: Text style (font/character)", "character font style bold italic underline", ""),
+    ("focus_label_paragraph", "Focus: Text paragraph (align/leading)", "paragraph alignment justification leading", ""),
+    ("focus_label_effects", "Focus: Text effects (outline/shadow/background)", "effects outline shadow background opacity", ""),
     ("focus_label_text", "Focus: Text content", "text label content", ""),
     ("focus_label_font", "Focus: Text font", "text font family", ""),
     ("focus_label_size", "Focus: Text size", "text font size", ""),
@@ -831,44 +845,181 @@ class MainWindow(QMainWindow):
         symbols_group.setContentLayout(symbols_layout)
         props_layout.addWidget(symbols_group)
 
-        # ---------- Text / Labels section (free text anywhere) ----------
+        # ---------- Text / Labels section (Photoshop-like text layers) ----------
+        from PySide6.QtGui import QFontDatabase
+
         text_group = CollapsibleSection("Text / Labels")
-        text_form = QFormLayout()
-        self.label_text_input = QLineEdit()
-        self.label_text_input.setPlaceholderText("Text to place on map")
-        self.label_font_input = QComboBox()
-        self.label_font_input.addItems(["Arial", "Calibri", "Times New Roman", "Courier New", "Segoe UI", "DejaVu Sans"])
-        self.label_size_input = QLineEdit("10")
-        self.label_bold_cb = QCheckBox("Bold")
-        self.label_italic_cb = QCheckBox("Italic")
-        self.label_color_input = QLineEdit("#111827")
-        self.label_rotation_input = QLineEdit("0")
-        text_form.addRow("Text", self.label_text_input)
-        text_form.addRow("Font", self.label_font_input)
-        text_form.addRow("Size (pt)", self.label_size_input)
-        text_form.addRow("", self.label_bold_cb)
-        text_form.addRow("", self.label_italic_cb)
-        text_form.addRow("Color (#RRGGBB)", self.label_color_input)
-        text_form.addRow("Rotation (deg)", self.label_rotation_input)
-        text_layout = QVBoxLayout()
-        text_layout.addLayout(text_form)
+        self.text_style_tabs = text_tabs = QTabWidget()
+        text_tabs.setObjectName("text_style_tabs")
+
+        # Tab 1: Text content & layer list
+        text_content_tab = QWidget()
+        t_content_layout = QVBoxLayout(text_content_tab)
+        t_content_form = QFormLayout()
+        self.label_text_input = QPlainTextEdit()
+        self.label_text_input.setPlaceholderText("Text to place on map (multi-line supported)")
+        self.label_text_input.setMaximumHeight(90)
+        self.label_layer_name_input = QLineEdit()
+        self.label_layer_name_input.setPlaceholderText("Optional layer name")
+        t_content_form.addRow("Text", self.label_text_input)
+        t_content_form.addRow("Layer name", self.label_layer_name_input)
+        t_content_layout.addLayout(t_content_form)
+        label_pos_row = QHBoxLayout()
+        self.label_x_input = QLineEdit("0")
+        self.label_y_input = QLineEdit("0")
+        self.label_set_pos_btn = QPushButton("Set position")
+        self.label_set_pos_btn.clicked.connect(self._set_selected_label_position)
+        label_pos_row.addWidget(QLabel("X (karam)"))
+        label_pos_row.addWidget(self.label_x_input)
+        label_pos_row.addWidget(QLabel("Y (karam)"))
+        label_pos_row.addWidget(self.label_y_input)
+        label_pos_row.addWidget(self.label_set_pos_btn)
+        label_pos_wrap = QWidget(); label_pos_wrap.setLayout(label_pos_row)
+        t_content_layout.addWidget(label_pos_wrap)
         text_buttons = QHBoxLayout()
         place_btn = QPushButton("Place text (click map)")
         add_center_btn = QPushButton("Add text at left")
         apply_text_btn = QPushButton("Apply style to selected text")
+        dup_text_btn = QPushButton("Duplicate text")
         del_text_btn = QPushButton("Delete selected text")
         place_btn.clicked.connect(lambda: self._set_active_tool('text'))
         add_center_btn.clicked.connect(self._add_label_at_default)
         apply_text_btn.clicked.connect(self._apply_selected_label_style)
+        dup_text_btn.clicked.connect(self._duplicate_selected_label)
         del_text_btn.clicked.connect(self._delete_selected_label)
-        for b in (place_btn, add_center_btn, apply_text_btn, del_text_btn):
+        for b in (place_btn, add_center_btn, apply_text_btn, dup_text_btn, del_text_btn):
             text_buttons.addWidget(b)
         btn_wrap = QWidget(); btn_wrap.setLayout(text_buttons)
-        text_layout.addWidget(btn_wrap)
+        t_content_layout.addWidget(btn_wrap)
         self.labels_list = QComboBox()
         self.labels_list.setPlaceholderText("No text labels yet")
         self.labels_list.currentIndexChanged.connect(self._on_label_selected)
-        text_layout.addWidget(self.labels_list)
+        t_content_layout.addWidget(QLabel("Layers (top = last added):"))
+        t_content_layout.addWidget(self.labels_list)
+        text_tabs.addTab(text_content_tab, "Text")
+
+        # Tab 2: Character styling
+        char_tab = QWidget()
+        char_form = QFormLayout(char_tab)
+        families = list(dict.fromkeys(["Arial", "Calibri", "Times New Roman", "Courier New", "Segoe UI", "DejaVu Sans"] + list(QFontDatabase.families())))
+        self.label_font_input = QComboBox()
+        self.label_font_input.setEditable(True)
+        self.label_font_input.addItems(families)
+        self.label_size_input = QLineEdit("10")
+        self.label_color_input, label_color_wrap = self._make_color_field("#111827")
+        self.label_bold_cb = QCheckBox("Bold")
+        self.label_italic_cb = QCheckBox("Italic")
+        self.label_underline_cb = QCheckBox("Underline")
+        self.label_strike_cb = QCheckBox("Strikethrough")
+        style_cb_row = QHBoxLayout()
+        for cb in (self.label_bold_cb, self.label_italic_cb, self.label_underline_cb, self.label_strike_cb):
+            style_cb_row.addWidget(cb)
+        style_cb_wrap = QWidget(); style_cb_wrap.setLayout(style_cb_row)
+        self.label_caps_input = QComboBox()
+        self.label_caps_input.addItems(["Normal", "UPPERCASE", "Small caps"])
+        self.label_vert_input = QComboBox()
+        self.label_vert_input.addItems(["Normal", "Superscript", "Subscript"])
+        self.label_tracking_input = QDoubleSpinBox()
+        self.label_tracking_input.setRange(-50.0, 200.0)
+        self.label_tracking_input.setSingleStep(0.5)
+        self.label_tracking_input.setSuffix(" pt")
+        self.label_hscale_input = QSpinBox()
+        self.label_hscale_input.setRange(25, 400)
+        self.label_hscale_input.setValue(100)
+        self.label_hscale_input.setSuffix("%")
+        self.label_opacity_input = QSpinBox()
+        self.label_opacity_input.setRange(0, 100)
+        self.label_opacity_input.setValue(100)
+        self.label_opacity_input.setSuffix("%")
+        char_form.addRow("Font", self.label_font_input)
+        char_form.addRow("Size (pt)", self.label_size_input)
+        char_form.addRow("Color", label_color_wrap)
+        char_form.addRow("", style_cb_wrap)
+        char_form.addRow("Caps", self.label_caps_input)
+        char_form.addRow("Vertical position", self.label_vert_input)
+        char_form.addRow("Tracking", self.label_tracking_input)
+        char_form.addRow("Horizontal scale", self.label_hscale_input)
+        char_form.addRow("Opacity", self.label_opacity_input)
+        text_tabs.addTab(char_tab, "Character")
+
+        # Tab 3: Paragraph
+        para_tab = QWidget()
+        para_form = QFormLayout(para_tab)
+        self.label_align_input = QComboBox()
+        self.label_align_input.addItems(["Left", "Center", "Right", "Justify"])
+        self.label_leading_input = QDoubleSpinBox()
+        self.label_leading_input.setRange(0.2, 10.0)
+        self.label_leading_input.setSingleStep(0.1)
+        self.label_leading_input.setValue(1.0)
+        self.label_rotation_input = QLineEdit("0")
+        self.label_padding_input = QDoubleSpinBox()
+        self.label_padding_input.setRange(0.0, 100.0)
+        self.label_padding_input.setSingleStep(0.5)
+        self.label_padding_input.setValue(2.0)
+        self.label_padding_input.setSuffix(" pt")
+        para_form.addRow("Alignment", self.label_align_input)
+        para_form.addRow("Line spacing (leading)", self.label_leading_input)
+        para_form.addRow("Rotation (deg)", self.label_rotation_input)
+        para_form.addRow("Text box padding", self.label_padding_input)
+        text_tabs.addTab(para_tab, "Paragraph")
+
+        # Tab 4: Effects / Layer
+        fx_tab = QWidget()
+        fx_layout = QVBoxLayout(fx_tab)
+        fx_form = QFormLayout()
+        self.label_visible_cb = QCheckBox("Visible")
+        self.label_visible_cb.setChecked(True)
+        self.label_locked_cb = QCheckBox("Lock layer (prevent move/edit)")
+        fx_form.addRow("", self.label_visible_cb)
+        fx_form.addRow("", self.label_locked_cb)
+        self.label_bg_color_input, label_bg_color_wrap = self._make_color_field("#FFFFFF")
+        self.label_bg_color_input.setText("")
+        self.label_bg_opacity_input = QSpinBox()
+        self.label_bg_opacity_input.setRange(0, 100)
+        self.label_bg_opacity_input.setValue(100)
+        self.label_bg_opacity_input.setSuffix("%")
+        self.label_outline_color_input, label_outline_color_wrap = self._make_color_field("#000000")
+        self.label_outline_color_input.setText("")
+        self.label_outline_width_input = QDoubleSpinBox()
+        self.label_outline_width_input.setRange(0.0, 50.0)
+        self.label_outline_width_input.setSingleStep(0.25)
+        self.label_outline_width_input.setSuffix(" pt")
+        self.label_shadow_color_input, label_shadow_color_wrap = self._make_color_field("#000000")
+        self.label_shadow_color_input.setText("")
+        shadow_row = QHBoxLayout()
+        self.label_shadow_dx_input = QDoubleSpinBox()
+        self.label_shadow_dx_input.setRange(-200.0, 200.0)
+        self.label_shadow_dy_input = QDoubleSpinBox()
+        self.label_shadow_dy_input.setRange(-200.0, 200.0)
+        self.label_shadow_blur_input = QDoubleSpinBox()
+        self.label_shadow_blur_input.setRange(0.0, 50.0)
+        shadow_row.addWidget(QLabel("dx"))
+        shadow_row.addWidget(self.label_shadow_dx_input)
+        shadow_row.addWidget(QLabel("dy"))
+        shadow_row.addWidget(self.label_shadow_dy_input)
+        shadow_row.addWidget(QLabel("blur"))
+        shadow_row.addWidget(self.label_shadow_blur_input)
+        shadow_wrap = QWidget(); shadow_wrap.setLayout(shadow_row)
+        fx_form.addRow("Background color", label_bg_color_wrap)
+        fx_form.addRow("Background opacity", self.label_bg_opacity_input)
+        fx_form.addRow("Outline color", label_outline_color_wrap)
+        fx_form.addRow("Outline width", self.label_outline_width_input)
+        fx_form.addRow("Shadow color", label_shadow_color_wrap)
+        fx_form.addRow("Shadow offset/blur", shadow_wrap)
+        fx_layout.addLayout(fx_form)
+        layer_order_row = QHBoxLayout()
+        raise_btn = QPushButton("Bring text layer forward")
+        lower_btn = QPushButton("Send text layer backward")
+        raise_btn.clicked.connect(self._raise_selected_label)
+        lower_btn.clicked.connect(self._lower_selected_label)
+        layer_order_row.addWidget(raise_btn)
+        layer_order_row.addWidget(lower_btn)
+        layer_order_wrap = QWidget(); layer_order_wrap.setLayout(layer_order_row)
+        fx_layout.addWidget(layer_order_wrap)
+        text_tabs.addTab(fx_tab, "Effects / Layer")
+
+        text_layout = QVBoxLayout()
+        text_layout.addWidget(text_tabs)
         text_group.setContentLayout(text_layout)
         props_layout.addWidget(text_group)
 
@@ -988,6 +1139,7 @@ class MainWindow(QMainWindow):
             ("Symbols / Village Marks", symbols_group),
             ("Squares / Placement", squares_group),
             ("Selection / Edit", edit_group),
+            ("Text / Labels", text_group),
             ("Split / Killa", split_group),
             ("History / Info", history_group),
         ]:
@@ -1759,6 +1911,11 @@ class MainWindow(QMainWindow):
         t_menu.addAction("Place text (click map)", lambda: self._set_active_tool('text'))
         t_menu.addAction("Add text at (0,0)", self._add_label_at_default)
         t_menu.addAction("Apply style to selected text", self._apply_selected_label_style)
+        t_menu.addAction("Duplicate selected text layer", self._duplicate_selected_label)
+        t_menu.addAction("Show/hide selected text layer", self._toggle_selected_label_visible)
+        t_menu.addAction("Lock/unlock selected text layer", self._toggle_selected_label_lock)
+        t_menu.addAction("Bring text layer forward", self._raise_selected_label)
+        t_menu.addAction("Send text layer backward", self._lower_selected_label)
         t_menu.addAction("Delete selected text", self._delete_selected_label)
 
         g_menu = menu.addMenu("Guides")
@@ -2426,7 +2583,7 @@ class MainWindow(QMainWindow):
         btn = QPushButton("Pick")
         btn.setFixedWidth(52)
         def pick():
-            col = QColorDialog.getColor(QColor(line.text().strip() or initial), self, "Select color")
+            col = QColorDialog.getColor(QColor(line.text().strip() or initial or "#000000"), self, "Select color")
             if col.isValid():
                 line.setText(col.name().upper())
         btn.clicked.connect(pick)
@@ -2484,6 +2641,7 @@ class MainWindow(QMainWindow):
             "section_symbols": trigger_section("Symbols / Village Marks"),
             "section_squares": trigger_section("Squares / Placement"),
             "section_selection_edit": trigger_section("Selection / Edit"),
+            "section_text_labels": trigger_section("Text / Labels"),
             "section_split_killa": trigger_section("Split / Killa"),
             "section_history_info": trigger_section("History / Info"),
             "save_workspace_layout": self._save_workspace_layout,
@@ -2545,6 +2703,16 @@ class MainWindow(QMainWindow):
             "add_label_at_default": self._add_label_at_default,
             "apply_selected_label_style": self._apply_selected_label_style,
             "delete_selected_label": self._delete_selected_label,
+            "duplicate_selected_label": self._duplicate_selected_label,
+            "toggle_selected_label_visible": self._toggle_selected_label_visible,
+            "toggle_selected_label_lock": self._toggle_selected_label_lock,
+            "raise_selected_label": self._raise_selected_label,
+            "lower_selected_label": self._lower_selected_label,
+            "set_label_position": self._set_selected_label_position,
+            "focus_label_layer_name": focus("label_layer_name_input"),
+            "focus_label_style": lambda: self._focus_text_tab("Character", "label_font_input"),
+            "focus_label_paragraph": lambda: self._focus_text_tab("Paragraph", "label_align_input"),
+            "focus_label_effects": lambda: self._focus_text_tab("Effects / Layer", "label_bg_color_input"),
             "focus_label_text": focus("label_text_input"),
             "focus_label_font": focus("label_font_input"),
             "focus_label_size": focus("label_size_input"),
@@ -2608,24 +2776,106 @@ class MainWindow(QMainWindow):
             self.move_symbol_mode_btn.setChecked(not self.move_symbol_mode_btn.isChecked())
 
     def _label_style_from_form(self) -> dict:
-        def _f(key, default):
+        from shajra.services.label_style import normalize_label_style
+
+        def _f(field, default):
             try:
-                return float(self.label_size_input.text().strip()) if key == 'font_size' else float(self.label_rotation_input.text().strip())
-            except Exception:
+                return float((field.text() if hasattr(field, 'text') else field.currentText()).strip())
+            except (TypeError, ValueError):
                 return default
-        from PySide6.QtGui import QColor
-        color = self.label_color_input.text().strip() or '#111827'
-        if not QColor(color).isValid():
-            color = '#111827'
-        return {
-            'text': self.label_text_input.text(),
-            'font_family': self.label_font_input.currentText() or 'Arial',
-            'font_size': _f('font_size', 10.0),
-            'bold': bool(self.label_bold_cb.isChecked()),
-            'italic': bool(self.label_italic_cb.isChecked()),
-            'color': color,
-            'rotation': _f('rotation', 0.0),
+
+        caps_map = {"Normal": "normal", "UPPERCASE": "upper", "Small caps": "small"}
+        vert_map = {"Normal": "normal", "Superscript": "super", "Subscript": "sub"}
+        align_map = {"Left": "left", "Center": "center", "Right": "right", "Justify": "justify"}
+        values = {
+            "text": self.label_text_input.toPlainText(),
+            "layer_name": self.label_layer_name_input.text(),
+            "font_family": self.label_font_input.currentText() or "Arial",
+            "font_size": _f(self.label_size_input, 10.0),
+            "bold": bool(self.label_bold_cb.isChecked()),
+            "italic": bool(self.label_italic_cb.isChecked()),
+            "color": self.label_color_input.text().strip() or "#111827",
+            "rotation": _f(self.label_rotation_input, 0.0),
+            "underline": bool(self.label_underline_cb.isChecked()),
+            "strike_out": bool(self.label_strike_cb.isChecked()),
+            "caps": caps_map.get(self.label_caps_input.currentText(), "normal"),
+            "vertical_align": vert_map.get(self.label_vert_input.currentText(), "normal"),
+            "letter_spacing": float(self.label_tracking_input.value()),
+            "horizontal_scale": int(self.label_hscale_input.value()),
+            "opacity": int(self.label_opacity_input.value()),
+            "align": align_map.get(self.label_align_input.currentText(), "left"),
+            "line_spacing": float(self.label_leading_input.value()),
+            "padding": float(self.label_padding_input.value()),
+            "visible": bool(self.label_visible_cb.isChecked()),
+            "locked": bool(self.label_locked_cb.isChecked()),
+            "background_color": self.label_bg_color_input.text().strip(),
+            "background_opacity": int(self.label_bg_opacity_input.value()),
+            "outline_color": self.label_outline_color_input.text().strip(),
+            "outline_width": float(self.label_outline_width_input.value()),
+            "shadow_color": self.label_shadow_color_input.text().strip(),
+            "shadow_offset_x": float(self.label_shadow_dx_input.value()),
+            "shadow_offset_y": float(self.label_shadow_dy_input.value()),
+            "shadow_blur": float(self.label_shadow_blur_input.value()),
         }
+        style = normalize_label_style(values)
+        style["text"] = values["text"]
+        style["layer_name"] = values["layer_name"]
+        return style
+
+    def _load_label_to_form(self, lbl) -> None:
+        """Populate all text/layer controls from a saved MapLabel."""
+        self.label_text_input.setPlainText(str(lbl.text or ''))
+        self.label_layer_name_input.setText(str(getattr(lbl, 'layer_name', '') or ''))
+        self.label_color_input.setText(str(lbl.color or '#111827'))
+        self.label_rotation_input.setText(str(lbl.rotation))
+        self.label_size_input.setText(str(lbl.font_size))
+        self.label_bold_cb.setChecked(bool(lbl.bold))
+        self.label_italic_cb.setChecked(bool(lbl.italic))
+        self.label_underline_cb.setChecked(bool(getattr(lbl, 'underline', False)))
+        self.label_strike_cb.setChecked(bool(getattr(lbl, 'strike_out', False)))
+        self.label_x_input.setText(str(lbl.x_karam))
+        self.label_y_input.setText(str(lbl.y_karam))
+        caps_map = {"upper": "UPPERCASE", "small": "Small caps"}
+        self.label_caps_input.setCurrentText(caps_map.get(str(getattr(lbl, 'caps', 'normal')), "Normal"))
+        vert_map = {"super": "Superscript", "sub": "Subscript"}
+        self.label_vert_input.setCurrentText(vert_map.get(str(getattr(lbl, 'vertical_align', 'normal')), "Normal"))
+        try:
+            self.label_tracking_input.setValue(float(getattr(lbl, 'letter_spacing', 0.0) or 0.0))
+        except (TypeError, ValueError):
+            self.label_tracking_input.setValue(0.0)
+        try:
+            self.label_hscale_input.setValue(int(getattr(lbl, 'horizontal_scale', 100) or 100))
+        except (TypeError, ValueError):
+            self.label_hscale_input.setValue(100)
+        try:
+            self.label_opacity_input.setValue(int(getattr(lbl, 'opacity', 100)))
+        except (TypeError, ValueError):
+            self.label_opacity_input.setValue(100)
+        align_map = {"center": "Center", "right": "Right", "justify": "Justify"}
+        self.label_align_input.setCurrentText(align_map.get(str(getattr(lbl, 'align', 'left')), "Left"))
+        try:
+            self.label_leading_input.setValue(float(getattr(lbl, 'line_spacing', 1.0) or 1.0))
+        except (TypeError, ValueError):
+            self.label_leading_input.setValue(1.0)
+        try:
+            self.label_padding_input.setValue(float(getattr(lbl, 'padding', 2.0) or 0.0))
+        except (TypeError, ValueError):
+            self.label_padding_input.setValue(2.0)
+        self.label_visible_cb.setChecked(bool(getattr(lbl, 'visible', True)))
+        self.label_locked_cb.setChecked(bool(getattr(lbl, 'locked', False)))
+        self.label_bg_color_input.setText(str(getattr(lbl, 'background_color', '') or ''))
+        self.label_bg_opacity_input.setValue(int(getattr(lbl, 'background_opacity', 100)))
+        self.label_outline_color_input.setText(str(getattr(lbl, 'outline_color', '') or ''))
+        self.label_outline_width_input.setValue(float(getattr(lbl, 'outline_width', 0.0) or 0.0))
+        self.label_shadow_color_input.setText(str(getattr(lbl, 'shadow_color', '') or ''))
+        self.label_shadow_dx_input.setValue(float(getattr(lbl, 'shadow_offset_x', 0.0) or 0.0))
+        self.label_shadow_dy_input.setValue(float(getattr(lbl, 'shadow_offset_y', 0.0) or 0.0))
+        self.label_shadow_blur_input.setValue(float(getattr(lbl, 'shadow_blur', 0.0) or 0.0))
+        fi = self.label_font_input.findText(str(lbl.font_family or 'Arial'))
+        if fi >= 0:
+            self.label_font_input.setCurrentIndex(fi)
+        else:
+            self.label_font_input.setCurrentText(str(lbl.font_family or 'Arial'))
 
     def _refresh_labels_list(self) -> None:
         if not hasattr(self, 'labels_list'):
@@ -2633,7 +2883,14 @@ class MainWindow(QMainWindow):
         self.labels_list.blockSignals(True)
         self.labels_list.clear()
         for idx, lbl in enumerate(getattr(self._project, 'labels', None) or []):
-            self.labels_list.addItem(f"{idx+1}: {lbl.text[:40]}", idx)
+            name = str(getattr(lbl, 'layer_name', '') or '').strip()
+            preview = str(lbl.text or '').replace('\n', ' ')[:40]
+            title = f"{idx+1}: {name} [{preview}]" if name else f"{idx+1}: {preview}"
+            if not bool(getattr(lbl, 'visible', True)):
+                title += " (hidden)"
+            if bool(getattr(lbl, 'locked', False)):
+                title += " (locked)"
+            self.labels_list.addItem(title, idx)
         sel = getattr(self.canvas, 'selected_label_index', None)
         if sel is not None and 0 <= sel < self.labels_list.count():
             self.labels_list.setCurrentIndex(sel)
@@ -2643,16 +2900,8 @@ class MainWindow(QMainWindow):
         self._refresh_labels_list()
         if index is not None and 0 <= index < len(getattr(self._project, 'labels', None) or []):
             lbl = self._project.labels[index]
-            self.label_text_input.setText(str(lbl.text or ''))
-            self.label_color_input.setText(str(lbl.color or '#111827'))
-            self.label_rotation_input.setText(str(lbl.rotation))
-            self.label_size_input.setText(str(lbl.font_size))
-            self.label_bold_cb.setChecked(bool(lbl.bold))
-            self.label_italic_cb.setChecked(bool(lbl.italic))
-            fi = self.label_font_input.findText(str(lbl.font_family or 'Arial'))
-            if fi >= 0:
-                self.label_font_input.setCurrentIndex(fi)
-            self._set_status(f"Selected text label {index+1}")
+            self._load_label_to_form(lbl)
+            self._set_status(f"Selected text layer {index+1}")
 
     def _on_label_selected(self, index: int) -> None:
         idx = self.labels_list.itemData(index)
@@ -2663,8 +2912,13 @@ class MainWindow(QMainWindow):
         self._on_canvas_label_selected(int(idx))
         self._refresh_canvas()
 
+    def _selected_label_index(self):
+        idx = getattr(self.canvas, 'selected_label_index', None)
+        labels = getattr(self._project, 'labels', None) or []
+        return idx if idx is not None and 0 <= idx < len(labels) else None
+
     def _create_label_at(self, x_karam, y_karam) -> None:
-        from decimal import Decimal
+        from decimal import Decimal, InvalidOperation
         from shajra.models.project import MapLabel
         style = self._label_style_from_form()
         if not style['text'].strip():
@@ -2673,14 +2927,15 @@ class MainWindow(QMainWindow):
         self._push_undo()
         lbl = MapLabel(
             text=style['text'], x_karam=Decimal(str(x_karam)), y_karam=Decimal(str(y_karam)),
-            font_family=style['font_family'], font_size=style['font_size'],
-            bold=style['bold'], italic=style['italic'], color=style['color'], rotation=style['rotation'],
         )
+        for key, value in style.items():
+            if key != 'text' and hasattr(lbl, key):
+                setattr(lbl, key, value)
         self._project.labels.append(lbl)
         self.canvas.selected_label_index = len(self._project.labels) - 1
         self._refresh_labels_list()
         self._refresh_canvas()
-        self._set_status(f"Placed text label: {lbl.text[:40]}")
+        self._set_status(f"Placed text layer: {lbl.text.replace(chr(10), ' ')[:40]}")
 
     def _on_canvas_text(self, info: dict) -> None:
         self._create_label_at(info.get('x_karam', 0), info.get('y_karam', 0))
@@ -2689,35 +2944,137 @@ class MainWindow(QMainWindow):
         self._create_label_at(0, 0)
 
     def _apply_selected_label_style(self) -> None:
-        idx = getattr(self.canvas, 'selected_label_index', None)
-        if idx is None or not (0 <= idx < len(getattr(self._project, 'labels', None) or [])):
+        idx = self._selected_label_index()
+        if idx is None:
             QMessageBox.warning(self, "No text selected", "Select a text label on canvas or in 'Text / Labels'.")
+            return
+        lbl = self._project.labels[idx]
+        if bool(getattr(lbl, 'locked', False)):
+            QMessageBox.warning(self, "Locked layer", "Unlock this text layer before editing it.")
+            return
+        self._push_undo()
+        style = self._label_style_from_form()
+        for key, value in style.items():
+            if hasattr(lbl, key):
+                setattr(lbl, key, value)
+        self._refresh_labels_list()
+        self._refresh_canvas()
+        self._set_status(f"Updated text layer {idx+1}")
+
+    def _duplicate_selected_label(self) -> None:
+        from dataclasses import replace
+        from decimal import Decimal
+        idx = self._selected_label_index()
+        if idx is None:
+            QMessageBox.warning(self, "No text selected", "Select a text label first.")
+            return
+        self._push_undo()
+        orig = self._project.labels[idx]
+        copy = replace(orig, x_karam=Decimal(str(orig.x_karam)) + Decimal('2'), y_karam=Decimal(str(orig.y_karam)) + Decimal('2'), locked=False)
+        if copy.layer_name:
+            copy.layer_name = f"{copy.layer_name} copy"
+        self._project.labels.append(copy)
+        self.canvas.selected_label_index = len(self._project.labels) - 1
+        self._refresh_labels_list()
+        self._load_label_to_form(copy)
+        self._refresh_canvas()
+        self._set_status("Duplicated text layer")
+
+    def _set_selected_label_position(self) -> None:
+        from decimal import Decimal, InvalidOperation
+        idx = self._selected_label_index()
+        if idx is None:
+            QMessageBox.warning(self, "No text selected", "Select a text label first.")
+            return
+        lbl = self._project.labels[idx]
+        if bool(getattr(lbl, 'locked', False)):
+            QMessageBox.warning(self, "Locked layer", "Unlock this text layer before moving it.")
+            return
+        try:
+            nx = Decimal(self.label_x_input.text().strip() or '0')
+            ny = Decimal(self.label_y_input.text().strip() or '0')
+        except InvalidOperation:
+            QMessageBox.warning(self, "Invalid position", "Enter numeric X/Y karam coordinates.")
+            return
+        self._push_undo()
+        lbl.x_karam = nx
+        lbl.y_karam = ny
+        self._refresh_canvas()
+        self._set_status(f"Moved text layer to ({nx}, {ny}) karam")
+
+    def _toggle_selected_label_visible(self) -> None:
+        idx = self._selected_label_index()
+        if idx is None:
+            QMessageBox.warning(self, "No text selected", "Select a text label first.")
             return
         self._push_undo()
         lbl = self._project.labels[idx]
-        style = self._label_style_from_form()
-        lbl.text = style['text']
-        lbl.font_family = style['font_family']
-        lbl.font_size = style['font_size']
-        lbl.bold = style['bold']
-        lbl.italic = style['italic']
-        lbl.color = style['color']
-        lbl.rotation = style['rotation']
+        lbl.visible = not bool(getattr(lbl, 'visible', True))
+        self._load_label_to_form(lbl)
         self._refresh_labels_list()
         self._refresh_canvas()
-        self._set_status(f"Updated text label {idx+1}")
+
+    def _toggle_selected_label_lock(self) -> None:
+        idx = self._selected_label_index()
+        if idx is None:
+            QMessageBox.warning(self, "No text selected", "Select a text label first.")
+            return
+        self._push_undo()
+        lbl = self._project.labels[idx]
+        lbl.locked = not bool(getattr(lbl, 'locked', False))
+        self._load_label_to_form(lbl)
+        self._refresh_labels_list()
+        self._set_status("Text layer " + ("locked" if lbl.locked else "unlocked"))
+
+    def _raise_selected_label(self) -> None:
+        self._reorder_selected_label(1)
+
+    def _lower_selected_label(self) -> None:
+        self._reorder_selected_label(-1)
+
+    def _reorder_selected_label(self, delta: int) -> None:
+        idx = self._selected_label_index()
+        if idx is None:
+            QMessageBox.warning(self, "No text selected", "Select a text label first.")
+            return
+        target = idx + delta
+        labels = self._project.labels
+        if not (0 <= target < len(labels)):
+            return
+        self._push_undo()
+        labels[idx], labels[target] = labels[target], labels[idx]
+        self.canvas.selected_label_index = target
+        self._refresh_labels_list()
+        self._refresh_canvas()
+        self._set_status(f"Text layer order changed (index {target+1})")
 
     def _delete_selected_label(self) -> None:
-        idx = getattr(self.canvas, 'selected_label_index', None)
-        if idx is None or not (0 <= idx < len(getattr(self._project, 'labels', None) or [])):
+        idx = self._selected_label_index()
+        if idx is None:
             QMessageBox.warning(self, "No text selected", "Select a text label first.")
+            return
+        if bool(getattr(self._project.labels[idx], 'locked', False)):
+            QMessageBox.warning(self, "Locked layer", "Unlock this text layer before deleting it.")
             return
         self._push_undo()
         self._project.labels.pop(idx)
         self.canvas.selected_label_index = None
         self._refresh_labels_list()
         self._refresh_canvas()
-        self._set_status("Deleted text label")
+        self._set_status("Deleted text layer")
+
+    def _focus_text_tab(self, tab_name: str, widget_attr: str) -> None:
+        tabs = getattr(self, 'text_style_tabs', None)
+        if tabs is None:
+            tabs = self.findChild(QTabWidget, "text_style_tabs")
+        if tabs is not None:
+            for i in range(tabs.count()):
+                if tabs.tabText(i) == tab_name:
+                    tabs.setCurrentIndex(i)
+                    break
+        widget = getattr(self, widget_attr, None)
+        if widget is not None:
+            widget.setFocus()
 
     def _set_active_tool(self, tool: str) -> None:
         tool = (tool or 'select').lower()

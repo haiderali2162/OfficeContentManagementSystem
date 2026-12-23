@@ -293,34 +293,22 @@ class ShajraCanvasView(QGraphicsView):
             self._draw_one_symbol(sym, x, y, w, h)
 
     def _draw_labels(self, project: ShajraProject) -> None:
+        from shajra.ui.label_render import TextLabelItem
+
         for idx, lbl in enumerate(getattr(project, 'labels', None) or []):
             text = str(getattr(lbl, 'text', '') or '')
             if not text:
                 continue
-            from PySide6.QtGui import QFont
-            f = QFont(str(getattr(lbl, 'font_family', 'Arial') or 'Arial'))
+            item = TextLabelItem(lbl)
+            item.setVisible(bool(getattr(lbl, 'visible', True)))
             try:
-                f.setPointSizeF(float(getattr(lbl, 'font_size', 10) or 10))
-            except Exception:
-                f.setPointSizeF(10.0)
-            f.setBold(bool(getattr(lbl, 'bold', False)))
-            f.setItalic(bool(getattr(lbl, 'italic', False)))
-            color = QColor(str(getattr(lbl, 'color', '#111827') or '#111827'))
-            if not color.isValid():
-                color = QColor('#111827')
-            item = QGraphicsSimpleTextItem(text)
-            item.setFont(f)
-            item.setBrush(color)
-            item.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
-            item.setPos(float(lbl.x_karam), float(lbl.y_karam))
-            try:
-                item.setRotation(float(getattr(lbl, 'rotation', 0) or 0))
-            except Exception:
+                item.setRotation(float(getattr(lbl, 'rotation', 0.0) or 0.0))
+            except (TypeError, ValueError):
                 pass
+            item.setPos(float(lbl.x_karam), float(lbl.y_karam))
             self._scene.addItem(item)
             if self.selected_label_index == idx:
-                br = item.boundingRect()
-                br = br.adjusted(-3, -3, 3, 3)
+                br = item.boundingRect().adjusted(-3, -3, 3, 3)
                 sel = QGraphicsRectItem(br)
                 sel.setPen(QPen(QColor('#2563EB'), 1.5))
                 sel.setBrush(QBrush(QColor(37, 99, 235, 30)))
@@ -332,21 +320,22 @@ class ShajraCanvasView(QGraphicsView):
                 self._scene.addItem(sel)
 
     def _hit_test_label(self, project: ShajraProject, scene_x: float, scene_y: float) -> int | None:
-        def _font_width(lbl):
-            size = float(getattr(lbl, 'font_size', 10) or 10)
-            return max(2.0, len(str(getattr(lbl, 'text', '') or '')) * size * 0.09)
+        from shajra.ui.label_render import label_scene_bounding_rect
+
         best = None
         best_d = 6.0
         for idx, lbl in enumerate(getattr(project, 'labels', None) or []):
+            if not bool(getattr(lbl, 'visible', True)):
+                continue
             if not str(getattr(lbl, 'text', '') or '').strip():
                 continue
-            x = float(lbl.x_karam); y = float(lbl.y_karam)
-            w = _font_width(lbl); h = max(2.0, float(getattr(lbl, 'font_size', 10) or 10) * 0.16)
-            cx = x + w / 2; cy = y + h / 2
-            d = max(abs(scene_x - cx) - w / 2, 0.0) ** 2 + max(abs(scene_y - cy) - h / 2, 0.0) ** 2
+            rect = label_scene_bounding_rect(lbl)
+            d = max(rect.left() - scene_x, 0.0, scene_x - rect.right()) ** 2
+            d += max(rect.top() - scene_y, 0.0, scene_y - rect.bottom()) ** 2
             d = d ** 0.5
             if d <= best_d:
-                best_d = d; best = idx
+                best_d = d
+                best = idx
         return best
 
     def set_text_placement(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
@@ -688,6 +677,8 @@ class ShajraCanvasView(QGraphicsView):
             project = getattr(self, '_project', None)
             if project is not None and 0 <= self._drag_label_index < len(getattr(project, 'labels', None) or []):
                 lbl = project.labels[self._drag_label_index]
+                if bool(getattr(lbl, 'locked', False)):
+                    return
                 pos_s = self._event_scene_position(event)
                 raw_dx = Decimal(str(float(pos_s.x()) - self._drag_label_last_scene[0]))
                 raw_dy = Decimal(str(float(pos_s.y()) - self._drag_label_last_scene[1]))
@@ -980,7 +971,7 @@ class ShajraCanvasView(QGraphicsView):
                 self.selected_label_index = label_idx
                 if self.label_callback:
                     self.label_callback(label_idx)
-            if label_idx is not None and self.symbol_move_enabled:
+            if label_idx is not None and self.symbol_move_enabled and not bool(getattr(project.labels[label_idx], 'locked', False)):
                 self._drag_label_index = label_idx
                 self._drag_label_last_scene = (float(pos.x()), float(pos.y()))
                 if self.symbol_drag_start_callback:

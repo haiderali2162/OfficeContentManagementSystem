@@ -169,23 +169,14 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             )
         )
 
+    from shajra.services.label_style import label_from_dict
+
     labels: list[MapLabel] = []
     for lbl in data.get("labels") or []:
-        if not isinstance(lbl, dict):
-            raise ProjectStoreError("Each label must be an object.")
-        labels.append(
-            MapLabel(
-                text=str(lbl.get("text", "") or ""),
-                x_karam=_dec(lbl.get("x_karam"), Decimal("0")),
-                y_karam=_dec(lbl.get("y_karam"), Decimal("0")),
-                font_family=str(lbl.get("font_family", "Arial") or "Arial"),
-                font_size=float(_dec(lbl.get("font_size"), Decimal("10"))),
-                bold=bool(lbl.get("bold", False)),
-                italic=bool(lbl.get("italic", False)),
-                color=str(lbl.get("color", "#111827") or "#111827"),
-                rotation=float(_dec(lbl.get("rotation"), Decimal("0"))),
-            )
-        )
+        try:
+            labels.append(label_from_dict(lbl))
+        except ValueError as exc:
+            raise ProjectStoreError(str(exc)) from exc
 
     guides: list[MapGuide] = []
     for gd_item in data.get("guides") or []:

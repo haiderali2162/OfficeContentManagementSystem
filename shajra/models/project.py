@@ -144,6 +144,28 @@ class MapLabel:
     italic: bool = False
     color: str = "#111827"
     rotation: float = 0.0  # degrees counter-clockwise
+    # Rich text / layer styling (additive; defaults preserve older labels)
+    align: str = "left"  # left|center|right|justify
+    underline: bool = False
+    strike_out: bool = False
+    caps: str = "normal"  # normal|upper|small
+    vertical_align: str = "normal"  # normal|super|sub
+    letter_spacing: float = 0.0  # pt tracking
+    line_spacing: float = 1.0  # leading multiplier
+    horizontal_scale: int = 100  # percent width stretch
+    opacity: int = 100  # 0-100 layer opacity
+    outline_color: str = ""
+    outline_width: float = 0.0  # pt
+    shadow_color: str = ""
+    shadow_offset_x: float = 0.0  # pt
+    shadow_offset_y: float = 0.0  # pt
+    shadow_blur: float = 0.0  # pt
+    background_color: str = ""
+    background_opacity: int = 100  # 0-100
+    padding: float = 2.0  # pt around text box
+    locked: bool = False
+    visible: bool = True
+    layer_name: str = ""
 
 
 @dataclass(slots=True)

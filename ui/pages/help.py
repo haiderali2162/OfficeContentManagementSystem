@@ -57,7 +57,7 @@ SECTIONS: list[dict[str, str]] = [
     },
     {
         "title": "Aks Masavi Shajra (Drawing)",
-        "keywords": "shajra aks masavi drawing square killa map symbol line boundary cut export png pdf svg workspace shortcut point placement polyline",
+        "keywords": "shajra aks masavi drawing square killa map symbol line boundary cut export png pdf svg workspace shortcut point placement polyline text layer font character paragraph effects outline shadow opacity tracking",
         "body": (
             "? Open from Aks / Masavi / Shajra page (launches separate PySide6 window).\n"
             "? Squares: add 1/N squares, set start position, add at row/col, or re-layout.\n"
@@ -68,7 +68,7 @@ SECTIONS: list[dict[str, str]] = [
             "? Merge: Ctrl+click select split parts in the same square, then use 'Merge selected killas'.\n"
             "? Boundary/cut: select square, set boundary sides and optional straight cut distance, then Apply.\n"
             "? Rulers & guides: Right dock Properties / Palettes -> Scale / Display: Show rulers / crosshair, Show guide lines, Snap to guides, Ruler unit, Add/Remove/Clear guide. Right-click top/left ruler to add a guide; drag a guide line on canvas (Select/Move tool) to reposition.\n"
-            "? Text / labels: Top toolbar Text (Ctrl+7) and Right dock Properties / Palettes -> Text / Labels (font, size, bold/italic, color, rotation, place/apply/delete).\n"
+            "? Text / labels (text layers): Top toolbar Text (Ctrl+7) and Right dock Properties / Palettes -> Text / Labels. Tabs: Text (multi-line text, layer name, X/Y karam + Set position, Place text (click map), Add text at left, Apply style to selected text, Duplicate text, Delete selected text, Layers list); Character (editable font, size, color + Pick, bold/italic/underline/strikethrough, caps, superscript/subscript, tracking, horizontal scale, opacity); Paragraph (alignment, line spacing/leading, rotation, padding); Effects / Layer (visible, lock, background color/opacity, outline color/width, shadow color/dx/dy/blur, Bring text layer forward, Send text layer backward). Locked layers cannot be moved or edited; hidden layers are not drawn or selected.\n"
             "? Killa names & Find: Right dock Properties / Palettes -> Split / Killa -> Killa name / Set selected killa name; Scale / Display -> Show killa names; Top toolbar Find: (Ctrl+F) searches square/killa number or name.\n"
             "? Workspace: drag docks (Tools/Properties/Info), use View menu to show/hide panels, and Workspace menu to Save/Load/Reset layout.\n"
             "? Command palette: double-press Shift or Ctrl+Shift+P (Top toolbar Command Palette). Every Shajra feature is listed and searchable here.\n"

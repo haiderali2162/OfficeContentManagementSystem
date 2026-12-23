@@ -47,7 +47,12 @@ python -m shajra
 - **Line drawing**: enable line drawing, left-click to add points, then Finish line (or right-click/double-click) to save segmented line.
 - **Boundary/cut**: mark boundary sides and apply straight cut distance from a side.
 - **Rulers & guides**: Right dock `Properties / Palettes` -> `Scale / Display` (`Show rulers / crosshair`, `Show guide lines`, `Snap to guides`, `Ruler unit`, guide add/remove/clear). Right-click the top/left ruler to add a guide; drag a guide on canvas to reposition.
-- **Text / labels**: Top toolbar `Text` (Ctrl+7) and Right dock `Properties / Palettes` -> `Text / Labels`.
+- **Text / labels (text layers)**: Top toolbar `Text` (Ctrl+7) and Right dock `Properties / Palettes` -> `Text / Labels` with tabs:
+  - `Text`: multi-line text, layer name, X/Y karam position + `Set position`, `Place text (click map)`, `Add text at left`, `Apply style to selected text`, `Duplicate text`, `Delete selected text`, and the Layers list.
+  - `Character`: editable font family, size, color + `Pick`, bold/italic/underline/strikethrough, caps (Normal/UPPERCASE/Small caps), vertical position (Normal/Superscript/Subscript), tracking, horizontal scale, opacity.
+  - `Paragraph`: alignment (Left/Center/Right/Justify), line spacing (leading), rotation, text box padding.
+  - `Effects / Layer`: visible/lock checkboxes, background color + opacity, outline color + width, shadow color + dx/dy/blur, `Bring text layer forward`, `Send text layer backward`.
+  - Canvas right-click -> `Text` submenu and `Settings -> Keyboard Shortcuts...` include the text-layer actions (including `Ctrl+Shift+T` to duplicate). Locked layers cannot be moved or edited; hidden layers are not drawn or selected.
 - **Killa names & Find**: Right dock `Properties / Palettes` -> `Split / Killa` (`Killa name`, `Set selected killa name`), `Scale / Display` (`Show killa names`), and Top toolbar `Find:` (Ctrl+F).
 - **Workspace**: Tools/Properties/Info docks are movable/detachable; save/load/reset workspace layout.
 - **Command palette**: press double `Shift` or `Ctrl+Shift+P` (Top toolbar `Command Palette`) — every Shajra feature/command is listed and searchable here.
