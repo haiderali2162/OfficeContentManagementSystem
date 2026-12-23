@@ -113,6 +113,8 @@ DEFAULT_SHORTCUTS = {
     "command_palette": "Ctrl+Shift+P",
     "tool_select": "Ctrl+1",
     "tool_move": "Ctrl+2",
+    "tool_insert_vertex": "Ctrl+5",
+    "tool_delete_vertex": "Ctrl+6",
     "tool_point": "Ctrl+3",
     "tool_line": "Ctrl+4",
 }
@@ -249,14 +251,26 @@ class MainWindow(QMainWindow):
 
         toolbar.addSeparator()
         self.tool_select_action = toolbar.addAction("Select")
-        self.tool_move_action = toolbar.addAction("Move Symbol")
+        self.tool_move_action = toolbar.addAction("Move")
+        self.tool_insert_vertex_action = toolbar.addAction("Insert Vertex")
+        self.tool_delete_vertex_action = toolbar.addAction("Delete Vertex")
         self.tool_point_action = toolbar.addAction("Point")
         self.tool_line_action = toolbar.addAction("Line")
-        for a in (self.tool_select_action, self.tool_move_action, self.tool_point_action, self.tool_line_action):
+        self._tool_actions = {
+            'select': self.tool_select_action,
+            'move': self.tool_move_action,
+            'insert_vertex': self.tool_insert_vertex_action,
+            'delete_vertex': self.tool_delete_vertex_action,
+            'point': self.tool_point_action,
+            'line': self.tool_line_action,
+        }
+        for a in self._tool_actions.values():
             a.setCheckable(True)
         self.tool_select_action.setChecked(True)
         self.tool_select_action.triggered.connect(lambda checked: self._set_active_tool('select'))
         self.tool_move_action.triggered.connect(lambda checked: self._set_active_tool('move' if checked else 'select'))
+        self.tool_insert_vertex_action.triggered.connect(lambda checked: self._set_active_tool('insert_vertex' if checked else 'select'))
+        self.tool_delete_vertex_action.triggered.connect(lambda checked: self._set_active_tool('delete_vertex' if checked else 'select'))
         self.tool_point_action.triggered.connect(lambda checked: self._set_active_tool('point' if checked else 'select'))
         self.tool_line_action.triggered.connect(lambda checked: self._set_active_tool('line' if checked else 'select'))
 
@@ -1190,6 +1204,8 @@ class MainWindow(QMainWindow):
             self.canvas.set_line_drawing(True, snap)
         if getattr(self.canvas, 'symbol_move_enabled', False):
             self.canvas.set_symbol_move(True, snap)
+        if getattr(self.canvas, 'vertex_insert_enabled', False):
+            self.canvas.set_vertex_insert(True, snap)
 
     def _toggle_line_drawing(self, checked: bool) -> None:
         self._set_active_tool('line' if checked else 'select')
@@ -1912,7 +1928,9 @@ class MainWindow(QMainWindow):
             ("Line drawing ON/OFF", "line drawing polyline", self._toggle_line_drawing_from_shortcut),
             ("Move symbol mode ON/OFF", "move drag symbol line", self._toggle_symbol_move_from_shortcut),
             ("Select tool", "select tool cursor", lambda: self._set_active_tool('select')),
-            ("Move symbol/vertex tool", "move tool cursor drag", lambda: self._set_active_tool('move')),
+            ("Move tool (drag symbol/vertex)", "move tool cursor drag", lambda: self._set_active_tool('move')),
+            ("Insert Vertex tool", "insert vertex polyline segment", lambda: self._set_active_tool('insert_vertex')),
+            ("Delete Vertex tool", "delete vertex polyline point", lambda: self._set_active_tool('delete_vertex')),
             ("Point tool", "point tool cursor mark", lambda: self._set_active_tool('point')),
             ("Line tool", "line tool cursor draw", lambda: self._set_active_tool('line')),
             ("Delete selected polyline vertex", "delete vertex line point", self._delete_selected_vertex),
@@ -1978,7 +1996,10 @@ class MainWindow(QMainWindow):
     def _set_active_tool(self, tool: str) -> None:
         tool = (tool or 'select').lower()
         # sync toolbar buttons
-        mapping = {'select': self.tool_select_action, 'move': self.tool_move_action, 'point': self.tool_point_action, 'line': self.tool_line_action}
+        mapping = getattr(self, '_tool_actions', {
+            'select': self.tool_select_action, 'move': self.tool_move_action,
+            'point': self.tool_point_action, 'line': self.tool_line_action,
+        })
         for name, act in mapping.items():
             act.blockSignals(True); act.setChecked(name == tool); act.blockSignals(False)
         # sync mode buttons
@@ -1990,15 +2011,23 @@ class MainWindow(QMainWindow):
             self.line_draw_btn.setText("Line drawing: ON (click points)" if tool == 'line' else "Line drawing: OFF")
         if hasattr(self, 'move_symbol_mode_btn'):
             self.move_symbol_mode_btn.blockSignals(True); self.move_symbol_mode_btn.setChecked(tool == 'move'); self.move_symbol_mode_btn.blockSignals(False)
-            self.move_symbol_mode_btn.setText("Move symbol mode: ON (drag symbol)" if tool == 'move' else "Move symbol mode: OFF")
+            self.move_symbol_mode_btn.setText("Move mode: ON (drag symbol/vertex)" if tool == 'move' else "Move mode: OFF")
         # apply to canvas
         snap = self._snap_step()
         self.canvas.set_point_placement(tool == 'point', snap)
         self.canvas.set_line_drawing(tool == 'line', snap)
         self.canvas.set_symbol_move(tool == 'move', snap)
-        labels = {'select': 'Select tool', 'move': 'Move symbol/vertex tool', 'point': 'Point placement tool', 'line': 'Line drawing tool'}
-        cursors = {'select': 'arrow/pan', 'move': 'move', 'point': 'crosshair', 'line': 'crosshair'}
-        self._set_status(f"{labels.get(tool,'Select tool')} active ({cursors.get(tool,'')})")
+        self.canvas.set_vertex_insert(tool == 'insert_vertex', snap)
+        self.canvas.set_vertex_delete(tool == 'delete_vertex')
+        labels = {
+            'select': 'Select tool',
+            'move': 'Move tool (drag symbol/vertex)',
+            'insert_vertex': 'Insert Vertex tool (click polyline segment)',
+            'delete_vertex': 'Delete Vertex tool (click polyline vertex)',
+            'point': 'Point placement tool',
+            'line': 'Line drawing tool',
+        }
+        self._set_status(f"{labels.get(tool,'Select tool')} active")
 
     def _on_symbol_drag_start(self, index: int) -> None:
         # push undo once at drag start
@@ -2045,6 +2074,8 @@ class MainWindow(QMainWindow):
             'command_palette': self._open_command_palette,
             'tool_select': lambda: self._set_active_tool('select'),
             'tool_move': lambda: self._set_active_tool('move'),
+            'tool_insert_vertex': lambda: self._set_active_tool('insert_vertex'),
+            'tool_delete_vertex': lambda: self._set_active_tool('delete_vertex'),
             'tool_point': lambda: self._set_active_tool('point'),
             'tool_line': lambda: self._set_active_tool('line'),
         }

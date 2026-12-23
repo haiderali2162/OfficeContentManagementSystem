@@ -56,6 +56,8 @@ class ShajraCanvasView(QGraphicsView):
         self.symbol_drag_end_callback = None  # callable(int)
         self.selected_vertex_index: int | None = None
         self._drag_vertex_index: int | None = None
+        self.vertex_insert_enabled = False
+        self.vertex_delete_enabled = False
         self.selected_square: int | None = None
         self.selected_killa: str | None = None
         self.selected_cells: set[tuple[int, str]] = set()  # multi-select (sq, killa)
@@ -78,10 +80,12 @@ class ShajraCanvasView(QGraphicsView):
         if self.point_placement_enabled:
             self.line_drawing_enabled = False
             self.symbol_move_enabled = False
+            self.vertex_insert_enabled = False
+            self.vertex_delete_enabled = False
             self.draft_line_points = []
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
-        elif not self.line_drawing_enabled and not self.symbol_move_enabled:
+        elif not self.line_drawing_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled:
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             self.unsetCursor()
 
@@ -92,12 +96,14 @@ class ShajraCanvasView(QGraphicsView):
         if self.line_drawing_enabled:
             self.point_placement_enabled = False
             self.symbol_move_enabled = False
+            self.vertex_insert_enabled = False
+            self.vertex_delete_enabled = False
             self.draft_line_points = []
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.draft_line_points = []
-            if not self.point_placement_enabled and not self.symbol_move_enabled:
+            if not self.point_placement_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled:
                 self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
                 self.unsetCursor()
 
@@ -112,13 +118,45 @@ class ShajraCanvasView(QGraphicsView):
         if self.symbol_move_enabled:
             self.point_placement_enabled = False
             self.line_drawing_enabled = False
+            self.vertex_insert_enabled = False
+            self.vertex_delete_enabled = False
             self.draft_line_points = []
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.SizeAllCursor)
         else:
-            if not self.point_placement_enabled and not self.line_drawing_enabled:
+            if not self.point_placement_enabled and not self.line_drawing_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled:
                 self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
                 self.unsetCursor()
+
+    def set_vertex_insert(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
+        self.vertex_insert_enabled = bool(enabled)
+        if snap_karams is not None:
+            self.snap_karams = snap_karams
+        if self.vertex_insert_enabled:
+            self.point_placement_enabled = False
+            self.line_drawing_enabled = False
+            self.symbol_move_enabled = False
+            self.vertex_delete_enabled = False
+            self.draft_line_points = []
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif not self.point_placement_enabled and not self.line_drawing_enabled and not self.symbol_move_enabled and not self.vertex_delete_enabled:
+            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+            self.unsetCursor()
+
+    def set_vertex_delete(self, enabled: bool) -> None:
+        self.vertex_delete_enabled = bool(enabled)
+        if self.vertex_delete_enabled:
+            self.point_placement_enabled = False
+            self.line_drawing_enabled = False
+            self.symbol_move_enabled = False
+            self.vertex_insert_enabled = False
+            self.draft_line_points = []
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.setCursor(Qt.CursorShape.ForbiddenCursor)
+        elif not self.point_placement_enabled and not self.line_drawing_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled:
+            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+            self.unsetCursor()
 
     def render_project(self, project: ShajraProject, measurement_unit: str = "karams", show_measurements: bool = True) -> None:
         self._project = project
@@ -738,9 +776,8 @@ class ShajraCanvasView(QGraphicsView):
                 self.selected_symbol_index = sym_idx
                 if self.symbol_callback:
                     self.symbol_callback(sym_idx)
-            # Drag-move selected point/polyline symbol (or selected polyline vertex)
+            # Move tool: drag selected vertex or whole symbol (no insert/delete here)
             if self.symbol_move_enabled and event.button() == Qt.MouseButton.LeftButton:
-                # Vertex drag / insert for selected polyline
                 if self.selected_symbol_index is not None and 0 <= self.selected_symbol_index < len(project.symbols):
                     sym = project.symbols[self.selected_symbol_index]
                     pts = getattr(sym, 'points', None) or []
@@ -764,7 +801,24 @@ class ShajraCanvasView(QGraphicsView):
                                 self.symbol_drag_start_callback(self.selected_symbol_index)
                             event.accept()
                             return
-                        # Insert new vertex on nearest segment when clicking close to line.
+                if sym_idx is not None:
+                    sym = project.symbols[sym_idx]
+                    if getattr(sym, 'points', None):
+                        self.selected_vertex_index = None
+                        self._drag_vertex_index = None
+                        self._drag_symbol_index = sym_idx
+                        self._drag_last_scene = (float(pos.x()), float(pos.y()))
+                        if self.symbol_drag_start_callback:
+                            self.symbol_drag_start_callback(sym_idx)
+                        event.accept()
+                        return
+
+            # Insert Vertex tool: click near polyline segment to insert.
+            if self.vertex_insert_enabled and event.button() == Qt.MouseButton.LeftButton:
+                if self.selected_symbol_index is not None and 0 <= self.selected_symbol_index < len(project.symbols):
+                    sym = project.symbols[self.selected_symbol_index]
+                    pts = getattr(sym, 'points', None) or []
+                    if (sym.shape or '').lower() == 'polyline' and len(pts) >= 2:
                         best_seg = None; best_sd = 5.0; best_pt = None
                         xy = []
                         for p in pts:
@@ -791,23 +845,39 @@ class ShajraCanvasView(QGraphicsView):
                                 self.symbol_drag_start_callback(self.selected_symbol_index)
                             sym.points.insert(best_seg, new_pt)
                             self.selected_vertex_index = best_seg
-                            self._drag_symbol_index = self.selected_symbol_index
-                            self._drag_vertex_index = best_seg
-                            self._drag_last_scene = (float(pos.x()), float(pos.y()))
+                            if self.symbol_drag_end_callback:
+                                self.symbol_drag_end_callback(self.selected_symbol_index)
                             self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
                             event.accept()
                             return
-                if sym_idx is not None:
-                    sym = project.symbols[sym_idx]
-                    if getattr(sym, 'points', None):
-                        self.selected_vertex_index = None
-                        self._drag_vertex_index = None
-                        self._drag_symbol_index = sym_idx
-                        self._drag_last_scene = (float(pos.x()), float(pos.y()))
-                        if self.symbol_drag_start_callback:
-                            self.symbol_drag_start_callback(sym_idx)
-                        event.accept()
-                        return
+                event.accept(); return
+
+            # Delete Vertex tool: click near a vertex to delete it.
+            if self.vertex_delete_enabled and event.button() == Qt.MouseButton.LeftButton:
+                if self.selected_symbol_index is not None and 0 <= self.selected_symbol_index < len(project.symbols):
+                    sym = project.symbols[self.selected_symbol_index]
+                    pts = getattr(sym, 'points', None) or []
+                    if (sym.shape or '').lower() == 'polyline' and len(pts) >= 3:
+                        best_vi = None; best_d = 6.0
+                        for vi, p in enumerate(pts):
+                            try:
+                                vx = float(Decimal(str(p.get('x_karam', 0))))
+                                vy = float(Decimal(str(p.get('y_karam', 0))))
+                            except Exception:
+                                continue
+                            d = ((float(pos.x())-vx)**2 + (float(pos.y())-vy)**2) ** 0.5
+                            if d <= best_d:
+                                best_d = d; best_vi = vi
+                        if best_vi is not None:
+                            if self.symbol_drag_start_callback:
+                                self.symbol_drag_start_callback(self.selected_symbol_index)
+                            del sym.points[best_vi]
+                            self.selected_vertex_index = None
+                            if self.symbol_drag_end_callback:
+                                self.symbol_drag_end_callback(self.selected_symbol_index)
+                            self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                            event.accept(); return
+                event.accept(); return
         for square in project.squares:
             x0 = float(square.grid_col) * float(project.grid.square_width_karams)
             y0 = float(square.grid_row) * float(project.grid.square_height_karams)
