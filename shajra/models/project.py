@@ -147,6 +147,14 @@ class MapLabel:
 
 
 @dataclass(slots=True)
+class MapGuide:
+    """Persistent horizontal or vertical ruler guide (karam coordinate)."""
+
+    orientation: str = "vertical"  # "vertical" (X) or "horizontal" (Y)
+    position_karam: Decimal = Decimal("0")
+
+
+@dataclass(slots=True)
 class ShajraProject:
     schema_version: int = SCHEMA_VERSION
     metadata: VillageMetadata = field(default_factory=VillageMetadata)
@@ -155,3 +163,4 @@ class ShajraProject:
     squares: list[Square] = field(default_factory=list)
     symbols: list[VillageSymbol] = field(default_factory=list)
     labels: list[MapLabel] = field(default_factory=list)
+    guides: list[MapGuide] = field(default_factory=list)

@@ -53,6 +53,14 @@ class ShajraCanvasView(QGraphicsView):
         self._drag_label_index: int | None = None
         self._drag_label_last_scene = None
         self.show_rulers = False
+        self.show_guides = True
+        self.snap_to_guides = True
+        self.guide_snap_tolerance_karams = Decimal('1.5')
+        self.selected_guide_index: int | None = None
+        self._drag_guide_index: int | None = None
+        self.guide_drag_start_callback = None  # callable(int)
+        self.guide_drag_end_callback = None  # callable(int)
+        self.guide_added_callback = None  # callable(orientation, position_karam)
         self.ruler_unit = 'karam'  # karam|feet|meter
         self.cursor_scene_pos = None  # (x,y) in karams/scene units
         self.line_drawing_enabled = False
@@ -664,6 +672,17 @@ class ShajraCanvasView(QGraphicsView):
                 self.viewport().update()
         except Exception:
             pass
+        # Drag persistent guide line
+        if self._drag_guide_index is not None:
+            project = getattr(self, '_project', None)
+            if project is not None and 0 <= self._drag_guide_index < len(getattr(project, 'guides', None) or []):
+                guide = project.guides[self._drag_guide_index]
+                pos_s = self._event_scene_position(event)
+                raw_val = Decimal(str(pos_s.x() if str(getattr(guide, 'orientation', '')).lower() == 'vertical' else pos_s.y()))
+                guide.position_karam = snap_karam(raw_val, getattr(self, 'snap_karams', None))
+                self.viewport().update()
+            return
+
         # Drag-move a free text label
         if self.symbol_move_enabled and self._drag_label_index is not None and self._drag_label_last_scene is not None:
             project = getattr(self, '_project', None)
@@ -673,8 +692,8 @@ class ShajraCanvasView(QGraphicsView):
                 raw_dx = Decimal(str(float(pos_s.x()) - self._drag_label_last_scene[0]))
                 raw_dy = Decimal(str(float(pos_s.y()) - self._drag_label_last_scene[1]))
                 if abs(raw_dx) > Decimal('0.0001') or abs(raw_dy) > Decimal('0.0001'):
-                    new_x = snap_karam(Decimal(str(lbl.x_karam)) + raw_dx, self.snap_karams)
-                    new_y = snap_karam(Decimal(str(lbl.y_karam)) + raw_dy, self.snap_karams)
+                    new_x = self._snap_axis(Decimal(str(lbl.x_karam)) + raw_dx, 'x')
+                    new_y = self._snap_axis(Decimal(str(lbl.y_karam)) + raw_dy, 'y')
                     lbl.x_karam = new_x
                     lbl.y_karam = new_y
                     self._drag_label_last_scene = (float(pos_s.x()), float(pos_s.y()))
@@ -700,8 +719,8 @@ class ShajraCanvasView(QGraphicsView):
                             try:
                                 old_x = Decimal(str(p.get('x_karam', 0)))
                                 old_y = Decimal(str(p.get('y_karam', 0)))
-                                new_x = snap_karam(old_x + raw_dx, self.snap_karams)
-                                new_y = snap_karam(old_y + raw_dy, self.snap_karams)
+                                new_x = self._snap_axis(old_x + raw_dx, 'x')
+                                new_y = self._snap_axis(old_y + raw_dy, 'y')
                                 dx = new_x - old_x
                                 dy = new_y - old_y
                             except Exception:
@@ -713,8 +732,8 @@ class ShajraCanvasView(QGraphicsView):
                             try:
                                 ax = Decimal(str(anchor.get('x_karam', 0)))
                                 ay = Decimal(str(anchor.get('y_karam', 0)))
-                                nax = snap_karam(ax + raw_dx, self.snap_karams)
-                                nay = snap_karam(ay + raw_dy, self.snap_karams)
+                                nax = self._snap_axis(ax + raw_dx, 'x')
+                                nay = self._snap_axis(ay + raw_dy, 'y')
                                 dx = nax - ax
                                 dy = nay - ay
                             except Exception:
@@ -782,6 +801,14 @@ class ShajraCanvasView(QGraphicsView):
             pass
 
     def mouseReleaseEvent(self, event):  # type: ignore[override]
+        if self._drag_guide_index is not None:
+            idx = self._drag_guide_index
+            self._drag_guide_index = None
+            if self.guide_drag_end_callback:
+                self.guide_drag_end_callback(idx)
+            self.viewport().update()
+            event.accept()
+            return
         if self._drag_label_index is not None:
             idx = self._drag_label_index
             self._drag_label_index = None
@@ -815,6 +842,22 @@ class ShajraCanvasView(QGraphicsView):
             self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
 
     def contextMenuEvent(self, event):  # type: ignore[override]
+        if getattr(self, 'show_rulers', False) and getattr(self, 'show_guides', True):
+            vp_pt = event.position()
+            vx, vy = float(vp_pt.x()), float(vp_pt.y())
+            if vx <= 28 or vy <= 28:
+                if vy <= 28 and vx > 28:
+                    orient = 'vertical'
+                    val = self._event_scene_position(event).x()
+                elif vx <= 28 and vy > 28:
+                    orient = 'horizontal'
+                    val = self._event_scene_position(event).y()
+                else:
+                    orient, val = None, None
+                if orient is not None and self.guide_added_callback:
+                    self.guide_added_callback(orient, snap_karam(Decimal(str(val)), getattr(self, 'snap_karams', None)))
+                    event.accept()
+                    return
         pos = self._event_scene_position(event)
         ctx = {
             'scene_x': float(pos.x()), 'scene_y': float(pos.y()),
@@ -857,9 +900,28 @@ class ShajraCanvasView(QGraphicsView):
             return
         pos = self._event_scene_position(event)
 
+        # Drag persistent guide lines (select/move tools only)
+        if getattr(self, 'show_guides', True) and not any((
+            getattr(self, 'point_placement_enabled', False),
+            getattr(self, 'line_drawing_enabled', False),
+            getattr(self, 'text_placement_enabled', False),
+            getattr(self, 'vertex_insert_enabled', False),
+            getattr(self, 'vertex_delete_enabled', False),
+        )):
+            vp_pt = event.position()
+            gi = self._hit_test_guide_viewport(float(vp_pt.x()), float(vp_pt.y()))
+            if gi is not None:
+                self.selected_guide_index = gi
+                self._drag_guide_index = gi
+                if self.guide_drag_start_callback:
+                    self.guide_drag_start_callback(gi)
+                self.viewport().update()
+                event.accept()
+                return
+
         if self.text_placement_enabled and self.text_callback:
-            x_karam = snap_karam(Decimal(str(pos.x())), self.snap_karams)
-            y_karam = snap_karam(Decimal(str(pos.y())), self.snap_karams)
+            x_karam = self._snap_axis(Decimal(str(pos.x())), 'x')
+            y_karam = self._snap_axis(Decimal(str(pos.y())), 'y')
             square_number, killa_number = locate_point(project, x_karam, y_karam)
             self.text_callback({
                 "x_karam": x_karam, "y_karam": y_karam,
@@ -868,8 +930,8 @@ class ShajraCanvasView(QGraphicsView):
             return
 
         if self.point_placement_enabled and self.point_callback:
-            x_karam = snap_karam(Decimal(str(pos.x())), self.snap_karams)
-            y_karam = snap_karam(Decimal(str(pos.y())), self.snap_karams)
+            x_karam = self._snap_axis(Decimal(str(pos.x())), 'x')
+            y_karam = self._snap_axis(Decimal(str(pos.y())), 'y')
             square_number, killa_number = locate_point(project, x_karam, y_karam)
             self.point_callback(
                 {
@@ -882,8 +944,8 @@ class ShajraCanvasView(QGraphicsView):
             return
 
         if self.line_drawing_enabled:
-            x_karam = snap_karam(Decimal(str(pos.x())), self.snap_karams)
-            y_karam = snap_karam(Decimal(str(pos.y())), self.snap_karams)
+            x_karam = self._snap_axis(Decimal(str(pos.x())), 'x')
+            y_karam = self._snap_axis(Decimal(str(pos.y())), 'y')
             square_number, killa_number = locate_point(project, x_karam, y_karam)
             pt = {
                 "x_karam": str(x_karam),
@@ -991,8 +1053,8 @@ class ShajraCanvasView(QGraphicsView):
                             if d <= best_sd:
                                 best_sd = d; best_seg = si+1; best_pt = (cx,cy)
                         if best_seg is not None and best_pt is not None:
-                            nx = snap_karam(Decimal(str(best_pt[0])), self.snap_karams)
-                            ny = snap_karam(Decimal(str(best_pt[1])), self.snap_karams)
+                            nx = self._snap_axis(Decimal(str(best_pt[0])), 'x')
+                            ny = self._snap_axis(Decimal(str(best_pt[1])), 'y')
                             new_pt = {"x_karam": str(nx), "y_karam": str(ny), "snap_karams": "" if self.snap_karams is None else str(self.snap_karams)}
                             if self.symbol_drag_start_callback:
                                 self.symbol_drag_start_callback(self.selected_symbol_index)
@@ -1281,9 +1343,64 @@ class ShajraCanvasView(QGraphicsView):
         text.setPos(lx - 4, ly - 4)
         self._scene.addItem(text)
 
+    def _snap_axis(self, value: Decimal, axis: str) -> Decimal:
+        # Snap on X/Y axis, preferring persistent guides when enabled.
+        axis = (axis or 'x').lower()
+        use_guides = bool(getattr(self, 'show_guides', True) and getattr(self, 'snap_to_guides', True))
+        project = getattr(self, '_project', None)
+        if use_guides and project is not None:
+            tol = getattr(self, 'guide_snap_tolerance_karams', Decimal('1.5'))
+            if getattr(self, 'snap_karams', None) is not None and self.snap_karams > 0:
+                tol = min(Decimal('5'), max(tol, self.snap_karams / 2))
+            want_orient = 'vertical' if axis == 'x' else 'horizontal'
+            best = None; best_d = tol
+            for guide in getattr(project, 'guides', None) or []:
+                if str(getattr(guide, 'orientation', '')).lower() != want_orient:
+                    continue
+                try:
+                    gp = Decimal(str(guide.position_karam))
+                    d = abs(value - gp)
+                    if d <= best_d:
+                        best_d = d; best = gp
+                except Exception:
+                    continue
+            if best is not None:
+                return best
+        return snap_karam(value, getattr(self, 'snap_karams', None))
+
+    def _hit_test_guide_viewport(self, vx: float, vy: float) -> int | None:
+        if not getattr(self, 'show_guides', True):
+            return None
+        project = getattr(self, '_project', None)
+        if project is None:
+            return None
+        from PySide6.QtCore import QPointF
+        best = None; best_d = 6.0
+        for idx, guide in enumerate(getattr(project, 'guides', None) or []):
+            try:
+                pos = float(Decimal(str(guide.position_karam)))
+            except Exception:
+                continue
+            orient = str(getattr(guide, 'orientation', '')).lower()
+            if orient == 'vertical':
+                px = float(self.mapFromScene(QPointF(pos, 0)).x())
+                d = abs(vx - px)
+            elif orient == 'horizontal':
+                py = float(self.mapFromScene(QPointF(0, pos)).y())
+                d = abs(vy - py)
+            else:
+                continue
+            if d <= best_d:
+                best_d = d; best = idx
+        return best
+
     def paintEvent(self, event):  # type: ignore[override]
         super().paintEvent(event)
-        if not getattr(self, 'show_rulers', False):
+        show_rulers = bool(getattr(self, 'show_rulers', False))
+        show_guides = bool(getattr(self, 'show_guides', True))
+        project = getattr(self, '_project', None)
+        guides = (getattr(project, 'guides', None) or []) if project is not None else []
+        if not show_rulers and not (show_guides and guides):
             return
         from PySide6.QtGui import QPainter, QPen, QColor, QFont
         from PySide6.QtCore import QPointF, QRectF, Qt
@@ -1292,12 +1409,13 @@ class ShajraCanvasView(QGraphicsView):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         margin = 28
         w = vp.width(); h = vp.height()
-        # ruler backgrounds
-        painter.fillRect(0, 0, w, margin, QColor('#f3f4f6'))
-        painter.fillRect(0, 0, margin, h, QColor('#f3f4f6'))
-        painter.setPen(QPen(QColor('#9ca3af')))
-        painter.drawLine(0, margin, w, margin)
-        painter.drawLine(margin, 0, margin, h)
+        if show_rulers:
+            # ruler backgrounds
+            painter.fillRect(0, 0, w, margin, QColor('#f3f4f6'))
+            painter.fillRect(0, 0, margin, h, QColor('#f3f4f6'))
+            painter.setPen(QPen(QColor('#9ca3af')))
+            painter.drawLine(0, margin, w, margin)
+            painter.drawLine(margin, 0, margin, h)
         # unit scale
         unit = getattr(self, 'ruler_unit', 'karam') or 'karam'
         project = getattr(self, '_project', None)
@@ -1320,29 +1438,56 @@ class ShajraCanvasView(QGraphicsView):
         y0 = min(top_left.y(), bottom_right.y()); y1 = max(top_left.y(), bottom_right.y())
         font = QFont(); font.setPointSize(7); painter.setFont(font)
         painter.setPen(QPen(QColor('#374151')))
-        # X ticks
-        import math
-        start = math.floor(x0 / step_scene) * step_scene
-        x = start
-        while x <= x1 + step_scene:
-            p = self.mapFromScene(QPointF(x, 0))
-            px = p.x()
-            if margin <= px <= w:
-                painter.drawLine(px, margin-6, px, margin)
-                lbl = str(int(round(scene_to_unit(x)))) if abs(scene_to_unit(x)-round(scene_to_unit(x))) < 0.01 else f"{scene_to_unit(x):.1f}"
-                painter.drawText(px+2, 10, lbl)
-            x += step_scene
-        # Y ticks
-        starty = math.floor(y0 / step_scene) * step_scene
-        y = starty
-        while y <= y1 + step_scene:
-            p = self.mapFromScene(QPointF(0, y))
-            py = p.y()
-            if margin <= py <= h:
-                painter.drawLine(margin-6, py, margin, py)
-                lbl = str(int(round(scene_to_unit(y)))) if abs(scene_to_unit(y)-round(scene_to_unit(y))) < 0.01 else f"{scene_to_unit(y):.1f}"
-                painter.save(); painter.translate(10, py-2); painter.rotate(-90); painter.drawText(0, 0, lbl); painter.restore()
-            y += step_scene
+        if show_rulers:
+            # X ticks
+            import math
+            start = math.floor(x0 / step_scene) * step_scene
+            x = start
+            while x <= x1 + step_scene:
+                p = self.mapFromScene(QPointF(x, 0))
+                px = p.x()
+                if margin <= px <= w:
+                    painter.drawLine(px, margin-6, px, margin)
+                    lbl = str(int(round(scene_to_unit(x)))) if abs(scene_to_unit(x)-round(scene_to_unit(x))) < 0.01 else f"{scene_to_unit(x):.1f}"
+                    painter.drawText(px+2, 10, lbl)
+                x += step_scene
+            # Y ticks
+            starty = math.floor(y0 / step_scene) * step_scene
+            y = starty
+            while y <= y1 + step_scene:
+                p = self.mapFromScene(QPointF(0, y))
+                py = p.y()
+                if margin <= py <= h:
+                    painter.drawLine(margin-6, py, margin, py)
+                    lbl = str(int(round(scene_to_unit(y)))) if abs(scene_to_unit(y)-round(scene_to_unit(y))) < 0.01 else f"{scene_to_unit(y):.1f}"
+                    painter.save(); painter.translate(10, py-2); painter.rotate(-90); painter.drawText(0, 0, lbl); painter.restore()
+                y += step_scene
+        # persistent horizontal/vertical guides
+        if show_guides:
+            for idx, guide in enumerate(guides):
+                try:
+                    gpos = float(Decimal(str(guide.position_karam)))
+                except Exception:
+                    continue
+                orient = str(getattr(guide, 'orientation', '')).lower()
+                selected = (idx == getattr(self, 'selected_guide_index', None))
+                gpen = QPen(QColor('#dc2626') if selected else QColor('#0d9488'))
+                gpen.setWidthF(1.2 if selected else 1.0)
+                gpen.setStyle(Qt.PenStyle.SolidLine)
+                painter.setPen(gpen)
+                glbl = f"{scene_to_unit(gpos):.1f} {unit}"
+                if orient == 'vertical':
+                    px = float(self.mapFromScene(QPointF(gpos, 0)).x())
+                    if margin <= px <= w:
+                        painter.drawLine(px, margin, px, h)
+                        painter.setPen(QPen(QColor('#0f766e')))
+                        painter.drawText(px + 3, margin + 12, glbl)
+                elif orient == 'horizontal':
+                    py = float(self.mapFromScene(QPointF(0, gpos)).y())
+                    if margin <= py <= h:
+                        painter.drawLine(margin, py, w, py)
+                        painter.setPen(QPen(QColor('#0f766e')))
+                        painter.drawText(margin + 4, py - 3, glbl)
         # crosshair / cursor guide
         cur = getattr(self, 'cursor_scene_pos', None)
         if cur is not None:

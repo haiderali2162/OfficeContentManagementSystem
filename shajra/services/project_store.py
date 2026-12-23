@@ -14,6 +14,7 @@ from typing import Any
 from shajra.models.project import (
     GridSettings,
     Killa,
+    MapGuide,
     MapLabel,
     SCHEMA_VERSION,
     ScaleSettings,
@@ -186,6 +187,15 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             )
         )
 
+    guides: list[MapGuide] = []
+    for gd_item in data.get("guides") or []:
+        if not isinstance(gd_item, dict):
+            raise ProjectStoreError("Each guide must be an object.")
+        orient = str(gd_item.get("orientation", "vertical") or "vertical").lower()
+        if orient not in ("vertical", "horizontal"):
+            orient = "vertical"
+        guides.append(MapGuide(orientation=orient, position_karam=_dec(gd_item.get("position_karam"), Decimal("0"))))
+
     return ShajraProject(
         schema_version=version,
         metadata=metadata,
@@ -194,6 +204,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
         squares=squares,
         symbols=symbols,
         labels=labels,
+        guides=guides,
     )
 
 

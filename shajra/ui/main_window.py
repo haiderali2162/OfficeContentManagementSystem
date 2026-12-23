@@ -214,6 +214,9 @@ class MainWindow(QMainWindow):
         self.canvas.context_menu_callback = self._show_canvas_context_menu
         self.canvas.text_callback = self._on_canvas_text
         self.canvas.label_callback = self._on_canvas_label_selected
+        self.canvas.guide_drag_start_callback = lambda *_: self._push_undo()
+        self.canvas.guide_drag_end_callback = lambda *_: self._refresh_guides_list()
+        self.canvas.guide_added_callback = self._on_guide_added_from_ruler
         self.canvas.mouse_move_callback = self._on_canvas_mouse_move
         self.canvas.point_callback = self._on_canvas_point
         self.canvas.line_callback = self._on_canvas_line
@@ -564,8 +567,14 @@ class MainWindow(QMainWindow):
         self.show_killa_names = False
         self.show_killa_names_cb = QCheckBox("Show killa names")
         self.show_killa_names_cb.toggled.connect(self._toggle_killa_names)
-        self.show_rulers_cb = QCheckBox("Show rulers/guides")
+        self.show_rulers_cb = QCheckBox("Show rulers / crosshair")
         self.show_rulers_cb.toggled.connect(self._toggle_rulers)
+        self.show_guides_cb = QCheckBox("Show guide lines")
+        self.show_guides_cb.setChecked(True)
+        self.show_guides_cb.toggled.connect(self._toggle_guides)
+        self.snap_guides_cb = QCheckBox("Snap to guides")
+        self.snap_guides_cb.setChecked(True)
+        self.snap_guides_cb.toggled.connect(self._toggle_snap_guides)
         self.ruler_unit_input = QComboBox()
         self.ruler_unit_input.addItems(["karam", "feet", "meter"])
         self.ruler_unit_input.currentTextChanged.connect(self._on_ruler_unit_changed)
@@ -579,7 +588,31 @@ class MainWindow(QMainWindow):
         scale_form.addRow("", self.show_measurements_btn)
         scale_form.addRow("", self.show_killa_names_cb)
         scale_form.addRow("", self.show_rulers_cb)
+        scale_form.addRow("", self.show_guides_cb)
+        scale_form.addRow("", self.snap_guides_cb)
         scale_form.addRow("Ruler unit", self.ruler_unit_input)
+        self.guide_orientation_input = QComboBox()
+        self.guide_orientation_input.addItems(["Vertical (X)", "Horizontal (Y)"])
+        self.guide_position_input = QLineEdit("0")
+        guide_form = QFormLayout()
+        guide_form.addRow("Guide orientation", self.guide_orientation_input)
+        guide_form.addRow("Guide position (karam)", self.guide_position_input)
+        scale_form.addRow(guide_form)
+        add_guide_btn = QPushButton("Add guide")
+        remove_guide_btn = QPushButton("Remove selected guide")
+        clear_guides_btn = QPushButton("Clear guides")
+        add_guide_btn.clicked.connect(self._add_guide_from_form)
+        remove_guide_btn.clicked.connect(self._remove_selected_guide)
+        clear_guides_btn.clicked.connect(self._clear_guides)
+        guide_btns = QHBoxLayout()
+        for b in (add_guide_btn, remove_guide_btn, clear_guides_btn):
+            guide_btns.addWidget(b)
+        guide_btn_wrap = QWidget(); guide_btn_wrap.setLayout(guide_btns)
+        scale_form.addRow(guide_btn_wrap)
+        self.guides_list = QComboBox()
+        self.guides_list.setPlaceholderText("No guides yet")
+        self.guides_list.currentIndexChanged.connect(self._on_guides_list_selected)
+        scale_form.addRow("Guides", self.guides_list)
         scale_group.setContentLayout(scale_form)
         props_layout.addWidget(scale_group)
 
@@ -923,6 +956,8 @@ class MainWindow(QMainWindow):
         self.killa_color_input.setText(p.grid.killa_line_color)
         self.boundary_color_input.setText(p.grid.boundary_line_color)
         self._refresh_symbols_list()
+        self._refresh_labels_list()
+        self._refresh_guides_list()
 
     def _apply_settings(self) -> None:
         try:
@@ -1628,6 +1663,11 @@ class MainWindow(QMainWindow):
         t_menu.addAction("Apply style to selected text", self._apply_selected_label_style)
         t_menu.addAction("Delete selected text", self._delete_selected_label)
 
+        g_menu = menu.addMenu("Guides")
+        g_menu.addAction("Add vertical guide at cursor X", lambda: self._on_guide_added_from_ruler('vertical', Decimal(str((ctx or {}).get('scene_x', 0)))))
+        g_menu.addAction("Add horizontal guide at cursor Y", lambda: self._on_guide_added_from_ruler('horizontal', Decimal(str((ctx or {}).get('scene_y', 0)))))
+        g_menu.addAction("Clear guides", self._clear_guides)
+
         menu.exec(global_pos)
 
     def _find_square_or_killa(self) -> None:
@@ -1740,6 +1780,7 @@ class MainWindow(QMainWindow):
         self.canvas.selected_cells = set()
         self._refresh_symbols_list()
         self._refresh_labels_list()
+        self._refresh_guides_list()
         self._refresh_canvas()
         self._update_selection_label()
         self._set_status("Undo")
@@ -1755,6 +1796,7 @@ class MainWindow(QMainWindow):
         self.canvas.selected_cells = set()
         self._refresh_symbols_list()
         self._refresh_labels_list()
+        self._refresh_guides_list()
         self._refresh_canvas()
         self._update_selection_label()
         self._set_status("Redo")
@@ -2204,6 +2246,83 @@ class MainWindow(QMainWindow):
             self.canvas.ruler_unit = (text or 'karam').strip().lower()
             self.canvas.viewport().update()
 
+    def _toggle_guides(self, checked: bool) -> None:
+        self.canvas.show_guides = bool(checked)
+        self.canvas.viewport().update()
+
+    def _toggle_snap_guides(self, checked: bool) -> None:
+        self.canvas.snap_to_guides = bool(checked)
+
+    def _refresh_guides_list(self) -> None:
+        if not hasattr(self, 'guides_list'):
+            return
+        self.guides_list.blockSignals(True)
+        self.guides_list.clear()
+        for idx, guide in enumerate(getattr(self._project, 'guides', None) or []):
+            tag = 'V' if str(guide.orientation).lower().startswith('v') else 'H'
+            self.guides_list.addItem(f"{tag} @ {guide.position_karam} karam", idx)
+        sel = getattr(self.canvas, 'selected_guide_index', None)
+        if sel is not None and 0 <= sel < self.guides_list.count():
+            self.guides_list.setCurrentIndex(sel)
+        self.guides_list.blockSignals(False)
+
+    def _on_guides_list_selected(self, index: int) -> None:
+        if index < 0 or not hasattr(self, 'guides_list'):
+            return
+        idx = self.guides_list.itemData(index)
+        if idx is None:
+            return
+        self.canvas.selected_guide_index = int(idx)
+        self.canvas.viewport().update()
+
+    def _add_guide_from_form(self) -> None:
+        from decimal import Decimal, InvalidOperation
+        try:
+            pos = Decimal(self.guide_position_input.text().strip() or '0')
+        except InvalidOperation:
+            QMessageBox.warning(self, 'Invalid guide', 'Enter a numeric guide position in karams.')
+            return
+        orient = 'vertical' if self.guide_orientation_input.currentIndex() == 0 else 'horizontal'
+        self._add_guide(orient, pos)
+
+    def _on_guide_added_from_ruler(self, orient: str, position) -> None:
+        from decimal import Decimal
+        self._add_guide(str(orient), Decimal(str(position)))
+
+    def _add_guide(self, orient: str, position) -> None:
+        from decimal import Decimal
+        from shajra.models.project import MapGuide
+        orient = 'vertical' if str(orient).lower().startswith('v') else 'horizontal'
+        self._push_undo()
+        guide = MapGuide(orientation=orient, position_karam=Decimal(str(position)))
+        self._project.guides.append(guide)
+        self.canvas.selected_guide_index = len(self._project.guides) - 1
+        self._refresh_guides_list()
+        self.canvas.viewport().update()
+        self._set_status(f"Added {orient} guide at {guide.position_karam} karam (drag on canvas to move)")
+
+    def _remove_selected_guide(self) -> None:
+        idx = getattr(self.canvas, 'selected_guide_index', None)
+        if idx is None or not (0 <= idx < len(getattr(self._project, 'guides', None) or [])):
+            QMessageBox.warning(self, 'No guide selected', 'Select a guide in the Guides list or drag a guide on canvas.')
+            return
+        self._push_undo()
+        self._project.guides.pop(idx)
+        self.canvas.selected_guide_index = None
+        self._refresh_guides_list()
+        self.canvas.viewport().update()
+        self._set_status('Removed guide')
+
+    def _clear_guides(self) -> None:
+        if not getattr(self._project, 'guides', None):
+            return
+        self._push_undo()
+        self._project.guides.clear()
+        self.canvas.selected_guide_index = None
+        self._refresh_guides_list()
+        self.canvas.viewport().update()
+        self._set_status('Cleared guides')
+
     def _make_color_field(self, initial: str) -> tuple[QLineEdit, QWidget]:
         line = QLineEdit(initial)
         btn = QPushButton("Pick")
@@ -2286,6 +2405,9 @@ class MainWindow(QMainWindow):
             ("Line tool", "line tool cursor draw", lambda: self._set_active_tool('line')),
             ("Text tool", "text label place write font", lambda: self._set_active_tool('text')),
             ("Delete selected text", "delete text label", self._delete_selected_label),
+            ("Add vertical guide", "guide vertical ruler add", lambda: (self.guide_orientation_input.setCurrentIndex(0), self._add_guide_from_form())),
+            ("Add horizontal guide", "guide horizontal ruler add", lambda: (self.guide_orientation_input.setCurrentIndex(1), self._add_guide_from_form())),
+            ("Clear guides", "remove all ruler guides", self._clear_guides),
             ("Delete selected polyline vertex", "delete vertex line point", self._delete_selected_vertex),
             ("Finish line", "finish line drawing", self._finish_line_drawing),
             ("Cancel line", "cancel line drawing", self._cancel_line_drawing),
