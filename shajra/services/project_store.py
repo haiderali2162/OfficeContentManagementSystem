@@ -115,6 +115,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             killas.append(
                 Killa(
                     number=str(k.get("number", "") or ""),
+                    name=str(k.get("name", "") or ""),
                     row=_int(k.get("row"), 0),
                     col=_int(k.get("col"), 0),
                     width_karams=_dec(k.get("width_karams"), grid.killa_size_karams),

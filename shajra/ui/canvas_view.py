@@ -45,6 +45,7 @@ class ShajraCanvasView(QGraphicsView):
         self.point_placement_enabled = False
         self.snap_karams: Decimal | None = Decimal("1")
         self.line_callback = None  # callable(dict) for segmented line drawing
+        self.context_menu_callback = None  # callable(global_pos, context_dict)
         self.line_drawing_enabled = False
         self.draft_line_points: list[dict] = []
         self.selected_symbol_index: int | None = None
@@ -703,6 +704,25 @@ class ShajraCanvasView(QGraphicsView):
             self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
 
     def contextMenuEvent(self, event):  # type: ignore[override]
+        pos = self._event_scene_position(event)
+        ctx = {
+            'scene_x': float(pos.x()), 'scene_y': float(pos.y()),
+            'square': self.selected_square, 'killa': self.selected_killa,
+            'tool': (
+                'line' if self.line_drawing_enabled else
+                'point' if self.point_placement_enabled else
+                'move' if self.symbol_move_enabled else
+                'insert_vertex' if getattr(self, 'vertex_insert_enabled', False) else
+                'delete_vertex' if getattr(self, 'vertex_delete_enabled', False) else
+                'select'
+            ),
+            'line_points': list(self.draft_line_points),
+        }
+        if self.context_menu_callback:
+            self.context_menu_callback(event.globalPos(), ctx)
+            event.accept()
+            return
+        # fallback: old line finish behavior
         if self.line_drawing_enabled:
             project = getattr(self, "_project", None)
             if project is not None and self.line_callback and len(self.draft_line_points) >= 2:
@@ -1116,7 +1136,10 @@ class ShajraCanvasView(QGraphicsView):
                 self._add_measure_label(width_label, x + (w / 2) - 6, y + 2)
                 self._add_measure_label(height_label, x + 2, y + (h / 2) - 6)
 
-        text = QGraphicsSimpleTextItem(str(killa.number))
+        label = str(killa.number)
+        if getattr(self, 'show_killa_names', False) and getattr(killa, 'name', ''):
+            label = f"{killa.number} ({killa.name})"
+        text = QGraphicsSimpleTextItem(label)
         text.setBrush(QColor("#333333"))
         font = QFont()
         font.setPointSizeF(7)

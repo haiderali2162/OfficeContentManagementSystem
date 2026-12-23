@@ -82,6 +82,7 @@ class Killa:
     """One killa (or partial killa) inside a square."""
 
     number: str  # "1", "1/1", "1/2/3" etc.
+    name: str = ""  # optional user-defined name (shown optionally; number remains canonical)
     row: int = 0  # 0-based from top/north inside square
     col: int = 0  # 0-based from west inside square
     width_karams: Decimal = DEFAULT_KILLA_SIZE_KARAMS

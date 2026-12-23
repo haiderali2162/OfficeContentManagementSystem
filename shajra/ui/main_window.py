@@ -210,6 +210,7 @@ class MainWindow(QMainWindow):
 
         self.canvas = ShajraCanvasView(self)
         self.canvas.selection_callback = self._on_canvas_select
+        self.canvas.context_menu_callback = self._show_canvas_context_menu
         self.canvas.mouse_move_callback = self._on_canvas_mouse_move
         self.canvas.point_callback = self._on_canvas_point
         self.canvas.line_callback = self._on_canvas_line
@@ -250,12 +251,22 @@ class MainWindow(QMainWindow):
         self.action_palette.triggered.connect(self._open_command_palette)
 
         toolbar.addSeparator()
-        self.tool_select_action = toolbar.addAction("Select")
-        self.tool_move_action = toolbar.addAction("Move")
-        self.tool_insert_vertex_action = toolbar.addAction("Insert Vertex")
-        self.tool_delete_vertex_action = toolbar.addAction("Delete Vertex")
-        self.tool_point_action = toolbar.addAction("Point")
-        self.tool_line_action = toolbar.addAction("Line")
+        toolbar.addWidget(QLabel("Find:"))
+        self.find_input = QLineEdit()
+        self.find_input.setPlaceholderText("Square/killa no or name (e.g. 12 or 5/2 or name)")
+        self.find_input.setMaximumWidth(260)
+        self.find_input.returnPressed.connect(self._find_square_or_killa)
+        toolbar.addWidget(self.find_input)
+        find_btn = toolbar.addAction("Go")
+        find_btn.triggered.connect(self._find_square_or_killa)
+
+        toolbar.addSeparator()
+        self.tool_select_action = toolbar.addAction("?")
+        self.tool_move_action = toolbar.addAction("?")
+        self.tool_insert_vertex_action = toolbar.addAction("??")
+        self.tool_delete_vertex_action = toolbar.addAction("??")
+        self.tool_point_action = toolbar.addAction("?")
+        self.tool_line_action = toolbar.addAction("?")
         self._tool_actions = {
             'select': self.tool_select_action,
             'move': self.tool_move_action,
@@ -264,9 +275,20 @@ class MainWindow(QMainWindow):
             'point': self.tool_point_action,
             'line': self.tool_line_action,
         }
-        for a in self._tool_actions.values():
+        tool_tips = {
+            'select': 'Select (V) - pan/select objects',
+            'move': 'Move (Ctrl+2) - drag selected symbol/vertex',
+            'insert_vertex': 'Insert Vertex (Ctrl+5) - click polyline segment to add vertex',
+            'delete_vertex': 'Delete Vertex (Ctrl+6) - click polyline vertex to remove',
+            'point': 'Point (Ctrl+3) - place point mark',
+            'line': 'Line (Ctrl+4) - draw segmented polyline',
+        }
+        for name, a in self._tool_actions.items():
             a.setCheckable(True)
+            a.setToolTip(tool_tips.get(name, name))
+            a.setStatusTip(tool_tips.get(name, name))
         self.tool_select_action.setChecked(True)
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.tool_select_action.triggered.connect(lambda checked: self._set_active_tool('select'))
         self.tool_move_action.triggered.connect(lambda checked: self._set_active_tool('move' if checked else 'select'))
         self.tool_insert_vertex_action.triggered.connect(lambda checked: self._set_active_tool('insert_vertex' if checked else 'select'))
@@ -340,6 +362,8 @@ class MainWindow(QMainWindow):
         add_square_btn = QPushButton("Add 1 square")
         add_n_btn = QPushButton("Add N squares (row)")
         add_at_btn = QPushButton("Add square at row/col")
+        add_left_btn = QPushButton("Add square left of selected")
+        add_right_btn = QPushButton("Add square right of selected")
         relayout_btn = QPushButton("Re-layout squares (start position)")
         remove_btn = QPushButton("Remove square")
         clear_btn = QPushButton("Clear squares")
@@ -347,10 +371,12 @@ class MainWindow(QMainWindow):
         add_square_btn.clicked.connect(self._add_one_square)
         add_n_btn.clicked.connect(self._add_n_squares)
         add_at_btn.clicked.connect(self._add_square_at_position)
+        add_left_btn.clicked.connect(lambda: self._add_square_adjacent('left'))
+        add_right_btn.clicked.connect(lambda: self._add_square_adjacent('right'))
         relayout_btn.clicked.connect(self._relayout_squares)
         remove_btn.clicked.connect(self._remove_square)
         clear_btn.clicked.connect(self._clear_squares)
-        for b in (apply_btn, add_square_btn, add_n_btn, add_at_btn, relayout_btn, remove_btn, clear_btn):
+        for b in (apply_btn, add_square_btn, add_n_btn, add_at_btn, add_left_btn, add_right_btn, relayout_btn, remove_btn, clear_btn):
             squares_layout.addWidget(b)
 
         boundary_row = QHBoxLayout()
@@ -400,9 +426,17 @@ class MainWindow(QMainWindow):
         tools_layout.addWidget(edit_group)
 
         tools_layout.addStretch(1)
+        tools_wrap = QWidget(self)
+        tools_wrap_l = QVBoxLayout(tools_wrap)
+        tools_wrap_l.setContentsMargins(4,4,4,4); tools_wrap_l.setSpacing(4)
+        self.tools_search_input = QLineEdit()
+        self.tools_search_input.setPlaceholderText("Search tools/sections...")
+        self.tools_search_input.textChanged.connect(lambda t: self._filter_dock_sections(self.tools_dock, t))
+        tools_wrap_l.addWidget(self.tools_search_input)
+        tools_wrap_l.addWidget(make_scroll(tools_content, 300))
         self.tools_dock = QDockWidget("Tools", self)
         self.tools_dock.setObjectName("dock_tools")
-        self.tools_dock.setWidget(make_scroll(tools_content, 300))
+        self.tools_dock.setWidget(tools_wrap)
         self.tools_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
         self.tools_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable | QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.tools_dock)
@@ -473,6 +507,9 @@ class MainWindow(QMainWindow):
         self.show_measurements = True
         self.show_measurements_btn = QPushButton("Hide measurements")
         self.show_measurements_btn.clicked.connect(self._toggle_measurements)
+        self.show_killa_names = False
+        self.show_killa_names_cb = QCheckBox("Show killa names")
+        self.show_killa_names_cb.toggled.connect(self._toggle_killa_names)
         scale_form.addRow("Scale (karams/inch)", self.scale_input)
         scale_form.addRow("Karam (feet)", self.karam_feet_input)
         scale_form.addRow("Square line color", square_color_wrap)
@@ -481,6 +518,7 @@ class MainWindow(QMainWindow):
         scale_form.addRow("Squares per row (layout)", self.row_width_input)
         scale_form.addRow("Measurement unit", self.measure_unit_input)
         scale_form.addRow("", self.show_measurements_btn)
+        scale_form.addRow("", self.show_killa_names_cb)
         scale_group.setContentLayout(scale_form)
         props_layout.addWidget(scale_group)
 
@@ -617,6 +655,8 @@ class MainWindow(QMainWindow):
         self.split_name2_input.setPlaceholderText("Part 2 name (auto)")
         self.custom_killa_number_input = QLineEdit()
         self.custom_killa_number_input.setPlaceholderText("e.g. 7/1")
+        self.killa_name_input = QLineEdit()
+        self.killa_name_input.setPlaceholderText("Optional killa name (e.g. North piece)")
         self.killa_width_input = QLineEdit()
         self.killa_height_input = QLineEdit()
         split_form.addRow("Split parts", self.split_parts_input)
@@ -626,6 +666,7 @@ class MainWindow(QMainWindow):
         split_form.addRow("Part 1 name", self.split_name1_input)
         split_form.addRow("Part 2 name", self.split_name2_input)
         split_form.addRow("Custom killa no", self.custom_killa_number_input)
+        split_form.addRow("Killa name", self.killa_name_input)
         split_form.addRow("Killa width (karams)", self.killa_width_input)
         split_form.addRow("Killa height (karams)", self.killa_height_input)
         split_layout.addLayout(split_form)
@@ -633,23 +674,33 @@ class MainWindow(QMainWindow):
         split_line_btn = QPushButton("Split selected killa by drawn line")
         merge_btn = QPushButton("Merge selected killas")
         rename_btn = QPushButton("Rename selected killa")
+        set_name_btn = QPushButton("Set selected killa name")
         partial_btn = QPushButton("Apply killa size/partial")
         delete_killa_btn = QPushButton("Delete selected killa")
         split_btn.clicked.connect(self._split_selected_killa)
         split_line_btn.clicked.connect(self._split_selected_killa_by_line)
         merge_btn.clicked.connect(self._merge_selected_killas)
         rename_btn.clicked.connect(self._rename_selected_killa)
+        set_name_btn.clicked.connect(self._set_selected_killa_name)
         partial_btn.clicked.connect(self._apply_killa_size)
         delete_killa_btn.clicked.connect(self._delete_selected_killa)
-        for b in (split_btn, split_line_btn, merge_btn, rename_btn, partial_btn, delete_killa_btn):
+        for b in (split_btn, split_line_btn, merge_btn, rename_btn, set_name_btn, partial_btn, delete_killa_btn):
             split_layout.addWidget(b)
         split_group.setContentLayout(split_layout)
         props_layout.addWidget(split_group)
 
         props_layout.addStretch(1)
+        props_wrap = QWidget(self)
+        props_wrap_l = QVBoxLayout(props_wrap)
+        props_wrap_l.setContentsMargins(4,4,4,4); props_wrap_l.setSpacing(4)
+        self.props_search_input = QLineEdit()
+        self.props_search_input.setPlaceholderText("Search properties/sections...")
+        self.props_search_input.textChanged.connect(lambda t: self._filter_dock_sections(self.props_dock, t))
+        props_wrap_l.addWidget(self.props_search_input)
+        props_wrap_l.addWidget(make_scroll(props_content, 340))
         self.props_dock = QDockWidget("Properties / Palettes", self)
         self.props_dock.setObjectName("dock_props")
-        self.props_dock.setWidget(make_scroll(props_content, 340))
+        self.props_dock.setWidget(props_wrap)
         self.props_dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
         self.props_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable | QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.props_dock)
@@ -880,6 +931,45 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self.canvas.fit_project()
         self._set_status(f"Added {count} square(s)")
+
+    def _add_square_adjacent(self, side: str) -> None:
+        self._apply_settings()
+        sq = self._get_square(self.canvas.selected_square)
+        if sq is None:
+            QMessageBox.warning(self, "No selection", "Select a square first.")
+            return
+        side = (side or '').lower()
+        if side not in ('left', 'right'):
+            return
+        self._push_undo()
+        row = int(sq.grid_row)
+        col = int(sq.grid_col)
+        if side == 'left':
+            insert_col = col
+            # shift selected and squares to the right on same row
+            for s in self._project.squares:
+                if int(s.grid_row) == row and int(s.grid_col) >= col:
+                    s.grid_col = int(s.grid_col) + 1
+        else:
+            insert_col = col + 1
+            for s in self._project.squares:
+                if int(s.grid_row) == row and int(s.grid_col) >= insert_col:
+                    s.grid_col = int(s.grid_col) + 1
+        # normalize negative cols if any
+        min_col = min([int(s.grid_col) for s in self._project.squares] + [insert_col])
+        if min_col < 0:
+            shift = -min_col
+            for s in self._project.squares:
+                s.grid_col = int(s.grid_col) + shift
+            insert_col += shift
+        sq_no = self._next_square_number()
+        self._project.squares.append(generate_square(sq_no, grid_row=row, grid_col=insert_col, grid=self._project.grid))
+        self._refresh_canvas()
+        self.canvas.selected_square = sq_no
+        self.canvas.selected_killa = None
+        self.canvas.selected_cells = {(sq_no, None)}
+        self._on_canvas_select(sq_no, None)
+        self._set_status(f"Added square {sq_no} {side} of selected square")
 
     def _add_square_at_position(self) -> None:
         self._apply_settings()
@@ -1352,6 +1442,114 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'status_cursor'):
             self.status_cursor.setText(text)
 
+    def _filter_dock_sections(self, dock, text: str) -> None:
+        q = (text or '').strip().lower()
+        root = dock.widget() if dock is not None else None
+        if root is None:
+            return
+        # Find collapsible sections (QGroupBox subclasses)
+        sections = root.findChildren(QGroupBox)
+        for sec in sections:
+            title = (sec.title() or '').lower()
+            # also match some inner labels/button text
+            inner = ''
+            if not q:
+                sec.setVisible(True)
+                continue
+            if q in title:
+                sec.setVisible(True)
+                continue
+            for child in sec.findChildren((QPushButton, QLabel, QCheckBox, QLineEdit)):
+                try:
+                    txt = (child.text() if hasattr(child,'text') else '') or ''
+                    if q in txt.lower():
+                        inner = txt
+                        break
+                except Exception:
+                    pass
+            sec.setVisible(bool(inner))
+
+    def _show_canvas_context_menu(self, global_pos, ctx: dict) -> None:
+        menu = QMenu(self)
+        tool = (ctx or {}).get('tool', 'select')
+
+        # Tool submenu (related operations)
+        tool_menu = menu.addMenu("Tool")
+        tool_menu.addAction("Select", lambda: self._set_active_tool('select'))
+        tool_menu.addAction("Move", lambda: self._set_active_tool('move'))
+        tool_menu.addAction("Insert Vertex", lambda: self._set_active_tool('insert_vertex'))
+        tool_menu.addAction("Delete Vertex", lambda: self._set_active_tool('delete_vertex'))
+        tool_menu.addAction("Point", lambda: self._set_active_tool('point'))
+        tool_menu.addAction("Line", lambda: self._set_active_tool('line'))
+
+        if tool == 'line':
+            line_menu = menu.addMenu("Line")
+            line_menu.addAction("Finish line", self._finish_line_drawing)
+            line_menu.addAction("Cancel draft", lambda: (setattr(self.canvas,'draft_line_points',[]), self._refresh_canvas()))
+        elif tool in ('move', 'insert_vertex', 'delete_vertex'):
+            vmenu = menu.addMenu("Vertex/Symbol")
+            vmenu.addAction("Move selected symbol by dx/dy...", self._move_selected_symbol_by_offset)
+            vmenu.addAction("Duplicate selected symbol/line", self._duplicate_selected_symbol)
+            vmenu.addAction("Delete selected symbol/line", self._delete_selected_symbol)
+            vmenu.addAction("Delete selected vertex", self._delete_selected_vertex)
+        elif tool == 'point':
+            pmenu = menu.addMenu("Point")
+            pmenu.addAction("Add point at center (0,0 offset)", lambda: (self.symbol_x_input.setText('0'), self.symbol_y_input.setText('0')))
+        else:
+            smenu = menu.addMenu("Selection")
+            smenu.addAction("Fit view", self.canvas.fit_project)
+
+        sq_menu = menu.addMenu("Square")
+        sq_menu.addAction("Add square left of selected", lambda: self._add_square_adjacent('left'))
+        sq_menu.addAction("Add square right of selected", lambda: self._add_square_adjacent('right'))
+        sq_menu.addAction("Add 1 square", self._add_one_square)
+        sq_menu.addAction("Add N squares...", self._add_n_squares)
+
+        k_menu = menu.addMenu("Killa")
+        k_menu.addAction("Split selected killa", self._split_selected_killa)
+        k_menu.addAction("Split selected killa by drawn line", self._split_selected_killa_by_line)
+        k_menu.addAction("Merge selected killas", self._merge_selected_killas)
+        k_menu.addAction("Set selected killa name", self._set_selected_killa_name)
+
+        menu.exec(global_pos)
+
+    def _find_square_or_killa(self) -> None:
+        q = (self.find_input.text() if hasattr(self, 'find_input') else '').strip()
+        if not q:
+            return
+        ql = q.lower()
+        # square number exact
+        for sq in self._project.squares:
+            if str(sq.number) == q:
+                self.canvas.selected_square = int(sq.number)
+                self.canvas.selected_killa = None
+                self.canvas.selected_cells = {(int(sq.number), None)}
+                self._on_canvas_select(int(sq.number), None)
+                self._set_status(f"Selected square {sq.number}")
+                return
+        # killa number exact (first match)
+        for sq in self._project.squares:
+            for k in sq.killas:
+                if str(k.number) == q:
+                    self.canvas.selected_square = int(sq.number)
+                    self.canvas.selected_killa = str(k.number)
+                    self.canvas.selected_cells = {(int(sq.number), str(k.number))}
+                    self._on_canvas_select(int(sq.number), str(k.number))
+                    self._set_status(f"Selected killa {k.number} (square {sq.number})")
+                    return
+        # killa name match
+        for sq in self._project.squares:
+            for k in sq.killas:
+                name = str(getattr(k, 'name', '') or '')
+                if name and (name.lower() == ql or ql in name.lower()):
+                    self.canvas.selected_square = int(sq.number)
+                    self.canvas.selected_killa = str(k.number)
+                    self.canvas.selected_cells = {(int(sq.number), str(k.number))}
+                    self._on_canvas_select(int(sq.number), str(k.number))
+                    self._set_status(f"Selected killa {k.number} '{name}' (square {sq.number})")
+                    return
+        QMessageBox.information(self, "Not found", f"No square/killa matched '{q}'.")
+
     def _on_canvas_select(self, square_number, killa_number) -> None:
         self._update_selection_label(square_number, killa_number)
         sq = self._get_square(square_number)
@@ -1373,6 +1571,8 @@ class MainWindow(QMainWindow):
         k = self._get_killa(square_number, killa_number)
         if k is not None:
             self.custom_killa_number_input.setText(str(k.number))
+            if hasattr(self, 'killa_name_input'):
+                self.killa_name_input.setText(str(getattr(k, 'name', '') or ''))
             self.killa_width_input.setText(str(k.width_karams))
             self.killa_height_input.setText(str(k.height_karams))
             # suggest next split
@@ -1752,6 +1952,19 @@ class MainWindow(QMainWindow):
             result = list(reversed(result))
         return result
 
+    def _set_selected_killa_name(self) -> None:
+        sq_no = self.canvas.selected_square
+        k_no = self.canvas.selected_killa
+        k = self._get_killa(sq_no, k_no)
+        if k is None:
+            QMessageBox.warning(self, "No selection", "Select a killa first.")
+            return
+        name = self.killa_name_input.text().strip() if hasattr(self, 'killa_name_input') else ''
+        self._push_undo()
+        k.name = name
+        self._refresh_canvas()
+        self._set_status(f"Set killa name to '{name}'" if name else "Cleared killa name")
+
     def _rename_selected_killa(self) -> None:
         sq_no = self.canvas.selected_square
         k_no = self.canvas.selected_killa
@@ -1857,6 +2070,11 @@ class MainWindow(QMainWindow):
         self.show_measurements_btn.setText("Show measurements" if not self.show_measurements else "Hide measurements")
         self._refresh_canvas()
 
+    def _toggle_killa_names(self, checked: bool) -> None:
+        self.show_killa_names = bool(checked)
+        self.canvas.show_killa_names = self.show_killa_names
+        self._refresh_canvas()
+
     def _make_color_field(self, initial: str) -> tuple[QLineEdit, QWidget]:
         line = QLineEdit(initial)
         btn = QPushButton("Pick")
@@ -1913,6 +2131,10 @@ class MainWindow(QMainWindow):
             ("Add N squares", "squares row add", self._add_n_squares),
             ("Add 1 square", "square add", self._add_one_square),
             ("Add square at row/col", "square position add", self._add_square_at_position),
+            ("Add square left of selected", "square left insert", lambda: self._add_square_adjacent('left')),
+            ("Add square right of selected", "square right insert", lambda: self._add_square_adjacent('right')),
+            ("Set selected killa name", "killa name set", self._set_selected_killa_name),
+            ("Find square/killa", "search find square killa name number", lambda: (self.find_input.setFocus(), self.find_input.selectAll()) if hasattr(self,'find_input') else None),
             ("Re-layout squares", "squares layout rearrange", self._relayout_squares),
             ("Apply settings", "settings apply square killa dimensions", self._apply_settings),
             ("Split selected killa", "split killa", self._split_selected_killa),
@@ -2327,6 +2549,7 @@ class MainWindow(QMainWindow):
     def _refresh_canvas(self) -> None:
         unit = self._measurement_unit()
         show = bool(getattr(self, "show_measurements", True))
+        self.canvas.show_killa_names = bool(getattr(self, 'show_killa_names', False))
         self.canvas.render_project(self._project, measurement_unit=unit, show_measurements=show)
         p = self._project
         self.info_label.setText(
