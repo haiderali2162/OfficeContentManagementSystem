@@ -1195,7 +1195,7 @@ class MainWindow(QMainWindow):
     def _toggle_point_placement_from_shortcut(self) -> None:
         self.point_placement_btn.setChecked(not self.point_placement_btn.isChecked())
 
-    def _on_snap_changed(self, _text: str) -> None:
+    def _on_snap_changed(self, *_args) -> None:
         snap = self._snap_step()
         self.canvas.snap_karams = snap
         if self.canvas.point_placement_enabled:
