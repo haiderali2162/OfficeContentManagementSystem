@@ -49,6 +49,13 @@ class ShajraCanvasView(QGraphicsView):
         self.draft_line_points: list[dict] = []
         self.selected_symbol_index: int | None = None
         self.symbol_callback = None  # callable(int|None)
+        self.symbol_move_enabled = False
+        self._drag_symbol_index: int | None = None
+        self._drag_last_scene = None
+        self.symbol_drag_start_callback = None  # callable(int)
+        self.symbol_drag_end_callback = None  # callable(int)
+        self.selected_vertex_index: int | None = None
+        self._drag_vertex_index: int | None = None
         self.selected_square: int | None = None
         self.selected_killa: str | None = None
         self.selected_cells: set[tuple[int, str]] = set()  # multi-select (sq, killa)
@@ -70,10 +77,11 @@ class ShajraCanvasView(QGraphicsView):
         self.snap_karams = snap_karams
         if self.point_placement_enabled:
             self.line_drawing_enabled = False
+            self.symbol_move_enabled = False
             self.draft_line_points = []
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
-        elif not self.line_drawing_enabled:
+        elif not self.line_drawing_enabled and not self.symbol_move_enabled:
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             self.unsetCursor()
 
@@ -83,12 +91,32 @@ class ShajraCanvasView(QGraphicsView):
         self.snap_karams = snap_karams
         if self.line_drawing_enabled:
             self.point_placement_enabled = False
+            self.symbol_move_enabled = False
             self.draft_line_points = []
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.draft_line_points = []
-            if not self.point_placement_enabled:
+            if not self.point_placement_enabled and not self.symbol_move_enabled:
+                self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+                self.unsetCursor()
+
+    def set_symbol_move(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
+        """Enable drag-to-move for selected point/polyline symbol."""
+        self.symbol_move_enabled = bool(enabled)
+        if snap_karams is not None:
+            self.snap_karams = snap_karams
+        self._drag_symbol_index = None
+        self._drag_last_scene = None
+        self._drag_vertex_index = None
+        if self.symbol_move_enabled:
+            self.point_placement_enabled = False
+            self.line_drawing_enabled = False
+            self.draft_line_points = []
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+        else:
+            if not self.point_placement_enabled and not self.line_drawing_enabled:
                 self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
                 self.unsetCursor()
 
@@ -311,10 +339,12 @@ class ShajraCanvasView(QGraphicsView):
                 # killa-placed symbol: approximate by killa center
                 if sym.square_number is None or sym.killa_number is None:
                     continue
-                sq = project.get_square(int(sym.square_number))
-                if sq is None: continue
-                k = sq.get_killa(str(sym.killa_number))
-                if k is None: continue
+                sq = next((s for s in project.squares if int(s.number) == int(sym.square_number)), None)
+                if sq is None:
+                    continue
+                k = next((kk for kk in sq.killas if str(kk.number) == str(sym.killa_number)), None)
+                if k is None:
+                    continue
                 x0 = float(Decimal(sq.grid_col) * project.grid.square_width_karams)
                 y0 = float(Decimal(sq.grid_row) * project.grid.square_height_karams)
                 ox, oy = killa_origin_karams(k, project.grid)
@@ -345,9 +375,12 @@ class ShajraCanvasView(QGraphicsView):
                 line = QGraphicsLineItem(x1,y1,x2,y2)
                 line.setPen(pen)
                 self._scene.addItem(line)
-            for x,y in xy:
-                d = QGraphicsEllipseItem(x-1.5,y-1.5,3,3)
-                d.setPen(pen); d.setBrush(QBrush(QColor('#2563EB')))
+            for vi,(x,y) in enumerate(xy):
+                is_sel = (self.selected_vertex_index == vi)
+                size = 3.5 if is_sel else 2.5
+                color = QColor('#F59E0B') if is_sel else QColor('#2563EB')
+                d = QGraphicsEllipseItem(x-size/2, y-size/2, size, size)
+                d.setPen(QPen(color)); d.setBrush(QBrush(color))
                 self._scene.addItem(d)
             return
         if pts:
@@ -363,10 +396,12 @@ class ShajraCanvasView(QGraphicsView):
             return
         # killa-placed symbol
         if sym.square_number is not None and sym.killa_number is not None:
-            sq = project.get_square(int(sym.square_number))
-            if sq is None: return
-            k = sq.get_killa(str(sym.killa_number))
-            if k is None: return
+            sq = next((s for s in project.squares if int(s.number) == int(sym.square_number)), None)
+            if sq is None:
+                return
+            k = next((kk for kk in sq.killas if str(kk.number) == str(sym.killa_number)), None)
+            if k is None:
+                return
             x0 = float(Decimal(sq.grid_col) * project.grid.square_width_karams)
             y0 = float(Decimal(sq.grid_row) * project.grid.square_height_karams)
             ox, oy = killa_origin_karams(k, project.grid)
@@ -502,6 +537,66 @@ class ShajraCanvasView(QGraphicsView):
         return inverted.map(event.position())
 
     def mouseMoveEvent(self, event):  # type: ignore[override]
+        # Drag-move selected symbol/line or a single polyline vertex
+        if self.symbol_move_enabled and self._drag_symbol_index is not None and self._drag_last_scene is not None:
+            project = getattr(self, "_project", None)
+            if project is not None and 0 <= self._drag_symbol_index < len(project.symbols):
+                pos = self._event_scene_position(event)
+                raw_dx = Decimal(str(float(pos.x()) - self._drag_last_scene[0]))
+                raw_dy = Decimal(str(float(pos.y()) - self._drag_last_scene[1]))
+                if abs(raw_dx) > Decimal('0.0001') or abs(raw_dy) > Decimal('0.0001'):
+                    sym = project.symbols[self._drag_symbol_index]
+                    pts = getattr(sym, 'points', None) or []
+                    # Determine snapped delta. For vertex drag snap the vertex position; for whole-symbol drag snap the anchor.
+                    dx = raw_dx
+                    dy = raw_dy
+                    if self._drag_vertex_index is not None and 0 <= self._drag_vertex_index < len(pts):
+                        p = pts[self._drag_vertex_index]
+                        if isinstance(p, dict):
+                            try:
+                                old_x = Decimal(str(p.get('x_karam', 0)))
+                                old_y = Decimal(str(p.get('y_karam', 0)))
+                                new_x = snap_karam(old_x + raw_dx, self.snap_karams)
+                                new_y = snap_karam(old_y + raw_dy, self.snap_karams)
+                                dx = new_x - old_x
+                                dy = new_y - old_y
+                            except Exception:
+                                pass
+                    else:
+                        # whole symbol: snap by anchor (first point) to keep shape stable
+                        anchor = next((p for p in pts if isinstance(p, dict)), None)
+                        if isinstance(anchor, dict):
+                            try:
+                                ax = Decimal(str(anchor.get('x_karam', 0)))
+                                ay = Decimal(str(anchor.get('y_karam', 0)))
+                                nax = snap_karam(ax + raw_dx, self.snap_karams)
+                                nay = snap_karam(ay + raw_dy, self.snap_karams)
+                                dx = nax - ax
+                                dy = nay - ay
+                            except Exception:
+                                pass
+                    if abs(dx) > Decimal('0.0000001') or abs(dy) > Decimal('0.0000001'):
+                        new_pts = []
+                        for pi, p in enumerate(pts):
+                            if not isinstance(p, dict):
+                                new_pts.append(p); continue
+                            np = dict(p)
+                            # If dragging one vertex, move only that vertex.
+                            if self._drag_vertex_index is not None and pi != self._drag_vertex_index:
+                                new_pts.append(np); continue
+                            try:
+                                np['x_karam'] = str(Decimal(str(p.get('x_karam', 0))) + dx)
+                                np['y_karam'] = str(Decimal(str(p.get('y_karam', 0))) + dy)
+                            except Exception:
+                                pass
+                            new_pts.append(np)
+                        sym.points = new_pts
+                        self._drag_last_scene = (self._drag_last_scene[0] + float(dx), self._drag_last_scene[1] + float(dy))
+                        self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                    else:
+                        # still advance last scene for raw movement so small moves accumulate
+                        self._drag_last_scene = (float(pos.x()), float(pos.y()))
+            return
         super().mouseMoveEvent(event)
         project = getattr(self, "_project", None)
         if project is None or self.mouse_move_callback is None:
@@ -515,8 +610,7 @@ class ShajraCanvasView(QGraphicsView):
             h = float(project.grid.square_height_karams)
             if x0 <= pos.x() <= x0 + w and y0 <= pos.y() <= y0 + h:
                 info["square"] = square.number
-                info["sq_x"] = float(pos.x() - x0)
-                info["sq_y"] = float(pos.y() - y0)
+                # which killa
                 for k in square.killas:
                     poly = killa_polygon_points(k, project.grid)
                     local = (Decimal(str(pos.x() - x0)), Decimal(str(pos.y() - y0)))
@@ -542,6 +636,18 @@ class ShajraCanvasView(QGraphicsView):
             self.mouse_move_callback(info)
         except Exception:
             pass
+
+    def mouseReleaseEvent(self, event):  # type: ignore[override]
+        if self._drag_symbol_index is not None:
+            idx = self._drag_symbol_index
+            self._drag_symbol_index = None
+            self._drag_last_scene = None
+            self._drag_vertex_index = None
+            if self.symbol_drag_end_callback:
+                self.symbol_drag_end_callback(idx)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):  # type: ignore[override]
         super().mouseDoubleClickEvent(event)
@@ -632,6 +738,76 @@ class ShajraCanvasView(QGraphicsView):
                 self.selected_symbol_index = sym_idx
                 if self.symbol_callback:
                     self.symbol_callback(sym_idx)
+            # Drag-move selected point/polyline symbol (or selected polyline vertex)
+            if self.symbol_move_enabled and event.button() == Qt.MouseButton.LeftButton:
+                # Vertex drag / insert for selected polyline
+                if self.selected_symbol_index is not None and 0 <= self.selected_symbol_index < len(project.symbols):
+                    sym = project.symbols[self.selected_symbol_index]
+                    pts = getattr(sym, 'points', None) or []
+                    if (sym.shape or '').lower() == 'polyline' and len(pts) >= 2:
+                        best_vi = None; best_d = 6.0
+                        for vi, p in enumerate(pts):
+                            try:
+                                vx = float(Decimal(str(p.get('x_karam', 0))))
+                                vy = float(Decimal(str(p.get('y_karam', 0))))
+                            except Exception:
+                                continue
+                            d = ((float(pos.x())-vx)**2 + (float(pos.y())-vy)**2) ** 0.5
+                            if d <= best_d:
+                                best_d = d; best_vi = vi
+                        if best_vi is not None:
+                            self.selected_vertex_index = best_vi
+                            self._drag_symbol_index = self.selected_symbol_index
+                            self._drag_vertex_index = best_vi
+                            self._drag_last_scene = (float(pos.x()), float(pos.y()))
+                            if self.symbol_drag_start_callback:
+                                self.symbol_drag_start_callback(self.selected_symbol_index)
+                            event.accept()
+                            return
+                        # Insert new vertex on nearest segment when clicking close to line.
+                        best_seg = None; best_sd = 5.0; best_pt = None
+                        xy = []
+                        for p in pts:
+                            try:
+                                xy.append((float(Decimal(str(p.get('x_karam',0)))), float(Decimal(str(p.get('y_karam',0))))))
+                            except Exception:
+                                xy.append(None)
+                        for si in range(len(xy)-1):
+                            a = xy[si]; b = xy[si+1]
+                            if a is None or b is None: continue
+                            x1,y1=a; x2,y2=b
+                            vx,vy = x2-x1, y2-y1
+                            denom = vx*vx+vy*vy
+                            t = 0.0 if denom == 0 else max(0.0, min(1.0, ((float(pos.x())-x1)*vx + (float(pos.y())-y1)*vy)/denom))
+                            cx,cy = x1+t*vx, y1+t*vy
+                            d = ((float(pos.x())-cx)**2 + (float(pos.y())-cy)**2) ** 0.5
+                            if d <= best_sd:
+                                best_sd = d; best_seg = si+1; best_pt = (cx,cy)
+                        if best_seg is not None and best_pt is not None:
+                            nx = snap_karam(Decimal(str(best_pt[0])), self.snap_karams)
+                            ny = snap_karam(Decimal(str(best_pt[1])), self.snap_karams)
+                            new_pt = {"x_karam": str(nx), "y_karam": str(ny), "snap_karams": "" if self.snap_karams is None else str(self.snap_karams)}
+                            if self.symbol_drag_start_callback:
+                                self.symbol_drag_start_callback(self.selected_symbol_index)
+                            sym.points.insert(best_seg, new_pt)
+                            self.selected_vertex_index = best_seg
+                            self._drag_symbol_index = self.selected_symbol_index
+                            self._drag_vertex_index = best_seg
+                            self._drag_last_scene = (float(pos.x()), float(pos.y()))
+                            self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                            event.accept()
+                            return
+                if sym_idx is not None:
+                    sym = project.symbols[sym_idx]
+                    if getattr(sym, 'points', None):
+                        self.selected_vertex_index = None
+                        self._drag_vertex_index = None
+                        self._drag_symbol_index = sym_idx
+                        self._drag_last_scene = (float(pos.x()), float(pos.y()))
+                        if self.symbol_drag_start_callback:
+                            self.symbol_drag_start_callback(sym_idx)
+                        event.accept()
+                        return
         for square in project.squares:
             x0 = float(square.grid_col) * float(project.grid.square_width_karams)
             y0 = float(square.grid_row) * float(project.grid.square_height_karams)

@@ -111,6 +111,10 @@ DEFAULT_SHORTCUTS = {
     "toggle_measurements": "Ctrl+Shift+M",
     "move_square": "Ctrl+Shift+G",
     "command_palette": "Ctrl+Shift+P",
+    "tool_select": "Ctrl+1",
+    "tool_move": "Ctrl+2",
+    "tool_point": "Ctrl+3",
+    "tool_line": "Ctrl+4",
 }
 
 
@@ -208,6 +212,8 @@ class MainWindow(QMainWindow):
         self.canvas.point_callback = self._on_canvas_point
         self.canvas.line_callback = self._on_canvas_line
         self.canvas.symbol_callback = self._on_canvas_symbol
+        self.canvas.symbol_drag_start_callback = self._on_symbol_drag_start
+        self.canvas.symbol_drag_end_callback = self._on_symbol_drag_end
         self._shortcuts = _load_shortcuts()
         self._shortcut_bindings: list[QShortcut] = []
         self._last_shift_press = QElapsedTimer()
@@ -240,6 +246,19 @@ class MainWindow(QMainWindow):
         self.action_save_as.triggered.connect(self._save_project_as)
         self.action_fit.triggered.connect(self.canvas.fit_project)
         self.action_palette.triggered.connect(self._open_command_palette)
+
+        toolbar.addSeparator()
+        self.tool_select_action = toolbar.addAction("Select")
+        self.tool_move_action = toolbar.addAction("Move Symbol")
+        self.tool_point_action = toolbar.addAction("Point")
+        self.tool_line_action = toolbar.addAction("Line")
+        for a in (self.tool_select_action, self.tool_move_action, self.tool_point_action, self.tool_line_action):
+            a.setCheckable(True)
+        self.tool_select_action.setChecked(True)
+        self.tool_select_action.triggered.connect(lambda checked: self._set_active_tool('select'))
+        self.tool_move_action.triggered.connect(lambda checked: self._set_active_tool('move' if checked else 'select'))
+        self.tool_point_action.triggered.connect(lambda checked: self._set_active_tool('point' if checked else 'select'))
+        self.tool_line_action.triggered.connect(lambda checked: self._set_active_tool('line' if checked else 'select'))
 
         export_menu = self.menuBar().addMenu("Export")
         export_svg = export_menu.addAction("Export SVG...")
@@ -540,6 +559,31 @@ class MainWindow(QMainWindow):
         sym_btn_row.addWidget(clear_sym_btn)
         sym_btn_wrap = QWidget(); sym_btn_wrap.setLayout(sym_btn_row)
         symbols_layout.addWidget(sym_btn_wrap)
+
+        move_sym_row = QHBoxLayout()
+        self.move_symbol_dx_input = QLineEdit("0")
+        self.move_symbol_dy_input = QLineEdit("0")
+        move_sym_btn = QPushButton("Move selected symbol/line")
+        dup_sym_btn = QPushButton("Duplicate selected symbol")
+        move_sym_btn.clicked.connect(self._move_selected_symbol)
+        dup_sym_btn.clicked.connect(self._duplicate_selected_symbol)
+        move_sym_row.addWidget(QLabel("dx"))
+        move_sym_row.addWidget(self.move_symbol_dx_input)
+        move_sym_row.addWidget(QLabel("dy"))
+        move_sym_row.addWidget(self.move_symbol_dy_input)
+        move_sym_row.addWidget(move_sym_btn)
+        move_sym_row.addWidget(dup_sym_btn)
+        move_sym_wrap = QWidget(); move_sym_wrap.setLayout(move_sym_row)
+        symbols_layout.addWidget(move_sym_wrap)
+        self.move_symbol_mode_btn = QPushButton("Move symbol mode: OFF")
+        self.move_symbol_mode_btn.setCheckable(True)
+        self.move_symbol_mode_btn.setToolTip("When ON, drag a selected point/line symbol (or a polyline vertex) on the canvas to move it.")
+        self.move_symbol_mode_btn.toggled.connect(self._toggle_symbol_move_mode)
+        symbols_layout.addWidget(self.move_symbol_mode_btn)
+
+        del_vertex_btn = QPushButton("Delete selected polyline vertex")
+        del_vertex_btn.clicked.connect(self._delete_selected_vertex)
+        symbols_layout.addWidget(del_vertex_btn)
         symbols_group.setContentLayout(symbols_layout)
         props_layout.addWidget(symbols_group)
 
@@ -880,13 +924,16 @@ class MainWindow(QMainWindow):
     def _on_symbol_selected(self, index: int) -> None:
         if not self._project.symbols:
             self.canvas.selected_symbol_index = None
+            self.canvas.selected_vertex_index = None
             return
         if 0 <= index < len(self._project.symbols):
             self.canvas.selected_symbol_index = index
+            self.canvas.selected_vertex_index = None
             self._refresh_canvas()
 
     def _on_canvas_symbol(self, index):
         self.canvas.selected_symbol_index = index
+        self.canvas.selected_vertex_index = None
         if hasattr(self, 'symbols_list') and index is not None and 0 <= index < len(self._project.symbols):
             self.symbols_list.blockSignals(True)
             self.symbols_list.setCurrentIndex(index)
@@ -924,6 +971,105 @@ class MainWindow(QMainWindow):
         self._refresh_symbols_list()
         self._refresh_canvas()
         self._set_status(f"Cleared {count} symbol(s)")
+
+    def _selected_symbol_index(self) -> int | None:
+        idx = self.canvas.selected_symbol_index
+        combo_idx = self.symbols_list.currentIndex() if hasattr(self, 'symbols_list') else -1
+        if idx is None or not (0 <= idx < len(self._project.symbols)):
+            idx = combo_idx
+        if 0 <= idx < len(self._project.symbols):
+            return idx
+        return None
+
+    def _move_selected_symbol(self) -> None:
+        idx = self._selected_symbol_index()
+        if idx is None:
+            QMessageBox.warning(self, "No symbol", "Select a symbol/line first.")
+            return
+        try:
+            dx = Decimal(str(self.move_symbol_dx_input.text()).strip() or '0')
+            dy = Decimal(str(self.move_symbol_dy_input.text()).strip() or '0')
+        except Exception:
+            QMessageBox.warning(self, "Invalid delta", "Enter numeric dx/dy in karams.")
+            return
+        sym = self._project.symbols[idx]
+        pts = getattr(sym, 'points', None) or []
+        if not pts:
+            QMessageBox.information(self, "Cannot move", "This symbol is attached to a square/killa (no exact points). Re-add as a point/line or change its square/killa.")
+            return
+        self._push_undo()
+        new_pts = []
+        for p in pts:
+            if not isinstance(p, dict):
+                new_pts.append(p); continue
+            np = dict(p)
+            try:
+                np['x_karam'] = str(Decimal(str(p.get('x_karam', 0))) + dx)
+                np['y_karam'] = str(Decimal(str(p.get('y_karam', 0))) + dy)
+            except Exception:
+                pass
+            new_pts.append(np)
+        sym.points = new_pts
+        self.canvas.selected_symbol_index = idx
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        self._set_status(f"Moved symbol #{idx+1} by dx={dx}, dy={dy} karams")
+
+    def _delete_selected_vertex(self) -> None:
+        idx = self._selected_symbol_index()
+        if idx is None:
+            QMessageBox.warning(self, "No symbol", "Select a polyline symbol first.")
+            return
+        sym = self._project.symbols[idx]
+        pts = getattr(sym, 'points', None) or []
+        if (sym.shape or '').lower() != 'polyline' or len(pts) < 2:
+            QMessageBox.warning(self, "Not a polyline", "Select a polyline symbol with vertices.")
+            return
+        vi = self.canvas.selected_vertex_index
+        if vi is None or not (0 <= vi < len(pts)):
+            QMessageBox.information(self, "Select vertex", "In Move symbol mode, click a polyline vertex (orange/blue dot) to select it, then delete.")
+            return
+        if len(pts) <= 2:
+            QMessageBox.warning(self, "Cannot delete", "A line needs at least 2 points. Delete the whole symbol instead.")
+            return
+        self._push_undo()
+        del sym.points[vi]
+        self.canvas.selected_vertex_index = None
+        self._refresh_canvas()
+        self._set_status(f"Deleted vertex {vi+1} from symbol #{idx+1}")
+
+    def _duplicate_selected_symbol(self) -> None:
+        idx = self._selected_symbol_index()
+        if idx is None:
+            QMessageBox.warning(self, "No symbol", "Select a symbol/line first.")
+            return
+        try:
+            dx = Decimal(str(self.move_symbol_dx_input.text()).strip() or '0')
+            dy = Decimal(str(self.move_symbol_dy_input.text()).strip() or '0')
+        except Exception:
+            dx, dy = Decimal('0'), Decimal('0')
+        src = self._project.symbols[idx]
+        self._push_undo()
+        import copy
+        dup = copy.deepcopy(src)
+        pts = getattr(dup, 'points', None) or []
+        if pts and (dx != 0 or dy != 0):
+            new_pts = []
+            for p in pts:
+                if not isinstance(p, dict): new_pts.append(p); continue
+                np = dict(p)
+                try:
+                    np['x_karam'] = str(Decimal(str(p.get('x_karam', 0))) + dx)
+                    np['y_karam'] = str(Decimal(str(p.get('y_karam', 0))) + dy)
+                except Exception:
+                    pass
+                new_pts.append(np)
+            dup.points = new_pts
+        self._project.symbols.append(dup)
+        self.canvas.selected_symbol_index = len(self._project.symbols) - 1
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        self._set_status(f"Duplicated symbol #{idx+1}")
 
     def _apply_square_boundary(self) -> None:
         sq = self._get_square(self.canvas.selected_square)
@@ -1030,35 +1176,23 @@ class MainWindow(QMainWindow):
         return step
 
     def _toggle_point_placement(self, checked: bool) -> None:
-        checked = bool(checked)
-        if checked and hasattr(self, 'line_draw_btn') and self.line_draw_btn.isChecked():
-            self.line_draw_btn.setChecked(False)
-        self.canvas.set_point_placement(checked, self._snap_step())
-        self.point_placement_btn.setText(
-            "Point placement: ON (click map)" if checked else "Point placement: OFF"
-        )
-        self._set_status(
-            "Point placement ON - click the map to add an exact karam mark"
-            if checked else "Point placement OFF"
-        )
+        self._set_active_tool('point' if checked else 'select')
 
     def _toggle_point_placement_from_shortcut(self) -> None:
         self.point_placement_btn.setChecked(not self.point_placement_btn.isChecked())
 
     def _on_snap_changed(self, _text: str) -> None:
-        if self.canvas.point_placement_enabled or self.canvas.line_drawing_enabled:
-            self.canvas.snap_karams = self._snap_step()
+        snap = self._snap_step()
+        self.canvas.snap_karams = snap
+        if self.canvas.point_placement_enabled:
+            self.canvas.set_point_placement(True, snap)
+        if self.canvas.line_drawing_enabled:
+            self.canvas.set_line_drawing(True, snap)
+        if getattr(self.canvas, 'symbol_move_enabled', False):
+            self.canvas.set_symbol_move(True, snap)
 
     def _toggle_line_drawing(self, checked: bool) -> None:
-        checked = bool(checked)
-        if checked and self.point_placement_btn.isChecked():
-            self.point_placement_btn.setChecked(False)
-        self.canvas.set_line_drawing(checked, self._snap_step())
-        self.line_draw_btn.setText("Line drawing: ON (click points)" if checked else "Line drawing: OFF")
-        self._set_status(
-            "Line drawing ON - left click adds points, right-click/double-click/Finish saves"
-            if checked else "Line drawing OFF"
-        )
+        self._set_active_tool('line' if checked else 'select')
 
     def _finish_line_drawing(self) -> None:
         pts = list(getattr(self.canvas, 'draft_line_points', []) or [])
@@ -1772,8 +1906,16 @@ class MainWindow(QMainWindow):
             ("Delete selected killa", "delete killa", self._delete_selected_killa),
             ("Delete selected symbol/line", "delete symbol line mark", self._delete_selected_symbol),
             ("Clear all symbols", "clear symbols marks lines", self._clear_all_symbols),
+            ("Move selected symbol/line", "move symbol line dx dy", self._move_selected_symbol),
+            ("Duplicate selected symbol/line", "duplicate copy symbol line", self._duplicate_selected_symbol),
             ("Point placement ON/OFF", "point placement exact mark", self._toggle_point_placement_from_shortcut),
             ("Line drawing ON/OFF", "line drawing polyline", self._toggle_line_drawing_from_shortcut),
+            ("Move symbol mode ON/OFF", "move drag symbol line", self._toggle_symbol_move_from_shortcut),
+            ("Select tool", "select tool cursor", lambda: self._set_active_tool('select')),
+            ("Move symbol/vertex tool", "move tool cursor drag", lambda: self._set_active_tool('move')),
+            ("Point tool", "point tool cursor mark", lambda: self._set_active_tool('point')),
+            ("Line tool", "line tool cursor draw", lambda: self._set_active_tool('line')),
+            ("Delete selected polyline vertex", "delete vertex line point", self._delete_selected_vertex),
             ("Finish line", "finish line drawing", self._finish_line_drawing),
             ("Cancel line", "cancel line drawing", self._cancel_line_drawing),
             ("Add symbol/mark", "symbol mark add", self._add_symbol),
@@ -1826,6 +1968,52 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'line_draw_btn'):
             self.line_draw_btn.setChecked(not self.line_draw_btn.isChecked())
 
+    def _toggle_symbol_move_mode(self, checked: bool) -> None:
+        self._set_active_tool('move' if checked else 'select')
+
+    def _toggle_symbol_move_from_shortcut(self) -> None:
+        if hasattr(self, 'move_symbol_mode_btn'):
+            self.move_symbol_mode_btn.setChecked(not self.move_symbol_mode_btn.isChecked())
+
+    def _set_active_tool(self, tool: str) -> None:
+        tool = (tool or 'select').lower()
+        # sync toolbar buttons
+        mapping = {'select': self.tool_select_action, 'move': self.tool_move_action, 'point': self.tool_point_action, 'line': self.tool_line_action}
+        for name, act in mapping.items():
+            act.blockSignals(True); act.setChecked(name == tool); act.blockSignals(False)
+        # sync mode buttons
+        if hasattr(self, 'point_placement_btn'):
+            self.point_placement_btn.blockSignals(True); self.point_placement_btn.setChecked(tool == 'point'); self.point_placement_btn.blockSignals(False)
+            self.point_placement_btn.setText("Point placement: ON (click map)" if tool == 'point' else "Point placement: OFF")
+        if hasattr(self, 'line_draw_btn'):
+            self.line_draw_btn.blockSignals(True); self.line_draw_btn.setChecked(tool == 'line'); self.line_draw_btn.blockSignals(False)
+            self.line_draw_btn.setText("Line drawing: ON (click points)" if tool == 'line' else "Line drawing: OFF")
+        if hasattr(self, 'move_symbol_mode_btn'):
+            self.move_symbol_mode_btn.blockSignals(True); self.move_symbol_mode_btn.setChecked(tool == 'move'); self.move_symbol_mode_btn.blockSignals(False)
+            self.move_symbol_mode_btn.setText("Move symbol mode: ON (drag symbol)" if tool == 'move' else "Move symbol mode: OFF")
+        # apply to canvas
+        snap = self._snap_step()
+        self.canvas.set_point_placement(tool == 'point', snap)
+        self.canvas.set_line_drawing(tool == 'line', snap)
+        self.canvas.set_symbol_move(tool == 'move', snap)
+        labels = {'select': 'Select tool', 'move': 'Move symbol/vertex tool', 'point': 'Point placement tool', 'line': 'Line drawing tool'}
+        cursors = {'select': 'arrow/pan', 'move': 'move', 'point': 'crosshair', 'line': 'crosshair'}
+        self._set_status(f"{labels.get(tool,'Select tool')} active ({cursors.get(tool,'')})")
+
+    def _on_symbol_drag_start(self, index: int) -> None:
+        # push undo once at drag start
+        self._push_undo()
+        self.canvas.selected_symbol_index = index
+        if hasattr(self, 'symbols_list') and 0 <= index < len(self._project.symbols):
+            self.symbols_list.blockSignals(True)
+            self.symbols_list.setCurrentIndex(index)
+            self.symbols_list.blockSignals(False)
+
+    def _on_symbol_drag_end(self, index: int) -> None:
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        self._set_status(f"Moved symbol #{index+1} by drag")
+
     def _install_shortcuts(self) -> None:
         # Clear existing
         for sc in getattr(self, '_shortcut_bindings', []):
@@ -1855,6 +2043,10 @@ class MainWindow(QMainWindow):
             'toggle_measurements': self._toggle_measurements,
             'move_square': self._move_selected_square,
             'command_palette': self._open_command_palette,
+            'tool_select': lambda: self._set_active_tool('select'),
+            'tool_move': lambda: self._set_active_tool('move'),
+            'tool_point': lambda: self._set_active_tool('point'),
+            'tool_line': lambda: self._set_active_tool('line'),
         }
         for key, fn in mapping.items():
             seq = (self._shortcuts.get(key) or '').strip()
