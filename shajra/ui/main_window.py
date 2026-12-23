@@ -91,35 +91,133 @@ from shajra.services.undo_service import UndoRedoStack
 from shajra.ui.canvas_view import ShajraCanvasView
 
 
-DEFAULT_SHORTCUTS = {
-    "new_project": "Ctrl+N",
-    "open_project": "Ctrl+O",
-    "save_project": "Ctrl+S",
-    "save_project_as": "Ctrl+Shift+S",
-    "fit_view": "Ctrl+0",
-    "undo": "Ctrl+Z",
-    "redo": "Ctrl+Y, Ctrl+Shift+Z",
-    "add_symbol": "Ctrl+M",
-    "toggle_point_placement": "Ctrl+P",
-    "delete_killa": "Delete",
-    "split_killa": "Ctrl+K",
-    "add_square": "Ctrl+Shift+A",
-    "apply_settings": "Ctrl+Enter",
-    "rename_killa": "F2",
-    "remove_square": "Ctrl+Shift+D",
-    "clear_squares": "",
-    "toggle_measurements": "Ctrl+Shift+M",
-    "move_square": "Ctrl+Shift+G",
-    "command_palette": "Ctrl+Shift+P",
-    "tool_select": "Ctrl+1",
-    "tool_move": "Ctrl+2",
-    "tool_insert_vertex": "Ctrl+5",
-    "tool_delete_vertex": "Ctrl+6",
-    "tool_point": "Ctrl+3",
-    "tool_line": "Ctrl+4",
-    "tool_text": "Ctrl+7",
-}
+# Central registry of every user-facing Shajra action.
+# (key, display label, search keywords, default Qt shortcut)
+# Every entry is listed in the Command Palette and editable in Keyboard Shortcuts.
+ACTION_SPECS: list[tuple[str, str, str, str]] = [
+    # File / project / history
+    ("new_project", "New project", "new create blank", "Ctrl+N"),
+    ("open_project", "Open project", "open load json", "Ctrl+O"),
+    ("save_project", "Save project", "save json", "Ctrl+S"),
+    ("save_project_as", "Save project as...", "save as copy", "Ctrl+Shift+S"),
+    ("command_palette", "Command palette", "search commands tools palette double shift", "Ctrl+Shift+P"),
+    ("keyboard_shortcuts", "Keyboard shortcuts...", "settings shortcuts configure key bindings", ""),
+    ("fit_view", "Fit view", "zoom fit canvas", "Ctrl+0"),
+    ("undo", "Undo", "undo revert", "Ctrl+Z"),
+    ("redo", "Redo", "redo", "Ctrl+Y, Ctrl+Shift+Z"),
+    ("find_square_or_killa", "Find square/killa (number or name)", "search find square killa name number", "Ctrl+F"),
+    ("focus_tools_search", "Focus: Tools panel search", "search tools sections panel", ""),
+    ("focus_properties_search", "Focus: Properties panel search", "search properties palettes sections", ""),
 
+    # View: panels, sections, workspace layout
+    ("view_tools_panel", "Toggle Tools panel", "view show hide tools panel", ""),
+    ("view_properties_panel", "Toggle Properties / Palettes panel", "view show hide properties palettes panel", ""),
+    ("view_info_panel", "Toggle Info panel", "view show hide info panel", ""),
+    ("section_project_metadata", "Toggle section: Project / Metadata", "view section project metadata", ""),
+    ("section_title_footer", "Toggle section: Title / Footer", "view section title footer", ""),
+    ("section_area_totals", "Toggle section: Area Totals", "view section area totals", ""),
+    ("section_scale_display", "Toggle section: Scale / Display", "view section scale display rulers guides", ""),
+    ("section_symbols", "Toggle section: Symbols / Village Marks", "view section symbols village marks", ""),
+    ("section_squares", "Toggle section: Squares / Placement", "view section squares placement", ""),
+    ("section_selection_edit", "Toggle section: Selection / Edit", "view section selection edit", ""),
+    ("section_split_killa", "Toggle section: Split / Killa", "view section split killa", ""),
+    ("section_history_info", "Toggle section: History / Info", "view section history info", ""),
+    ("save_workspace_layout", "Save workspace layout", "workspace save layout dock", ""),
+    ("load_workspace_layout", "Load workspace layout", "workspace load layout dock", ""),
+    ("reset_workspace_layout", "Reset workspace layout", "workspace reset layout dock", ""),
+
+    # Tools (top toolbar)
+    ("tool_select", "Select tool", "select tool cursor pan", "Ctrl+1"),
+    ("tool_move", "Move tool (drag symbol/vertex)", "move tool cursor drag", "Ctrl+2"),
+    ("tool_point", "Point tool", "point tool cursor mark", "Ctrl+3"),
+    ("tool_line", "Line tool", "line tool cursor draw", "Ctrl+4"),
+    ("tool_insert_vertex", "Insert Vertex tool", "insert vertex polyline segment", "Ctrl+5"),
+    ("tool_delete_vertex", "Delete Vertex tool", "delete vertex polyline point", "Ctrl+6"),
+    ("tool_text", "Text tool", "text label place write font", "Ctrl+7"),
+
+    # Squares / layout
+    ("apply_settings", "Apply settings", "settings apply square killa dimensions", "Ctrl+Enter"),
+    ("add_square", "Add N squares (row)", "squares row add count", "Ctrl+Shift+A"),
+    ("add_one_square", "Add 1 square", "square add single", ""),
+    ("add_square_at_position", "Add square at row/col", "square position add", ""),
+    ("add_square_left", "Add square left of selected", "square left insert", ""),
+    ("add_square_right", "Add square right of selected", "square right insert", ""),
+    ("relayout_squares", "Re-layout squares", "squares layout rearrange start position", ""),
+    ("remove_square", "Remove square", "square delete remove", "Ctrl+Shift+D"),
+    ("clear_squares", "Clear all squares", "squares clear all", ""),
+    ("move_square", "Move selected square", "square move row col", "Ctrl+Shift+G"),
+    ("apply_square_boundary", "Apply boundary/partial/cut to selected square", "square boundary partial cut north south east west", ""),
+    ("clear_square_cut", "Clear square cut", "square cut clear", ""),
+
+    # Display / rulers / guides
+    ("toggle_measurements", "Toggle measurements", "show hide measurements dimensions", "Ctrl+Shift+M"),
+    ("toggle_killa_names", "Show/hide killa names", "killa name display toggle", ""),
+    ("toggle_rulers", "Rulers / crosshair ON/OFF", "ruler on off show hide crosshair", "Ctrl+R"),
+    ("toggle_guides", "Guide lines ON/OFF", "guide lines on off show hide", "Ctrl+G"),
+    ("toggle_snap_guides", "Snap to guides ON/OFF", "snap guides toggle", ""),
+    ("add_guide", "Add guide (from form)", "guide add orientation position", ""),
+    ("add_vertical_guide", "Add vertical guide", "guide vertical ruler add", ""),
+    ("add_horizontal_guide", "Add horizontal guide", "guide horizontal ruler add", ""),
+    ("remove_selected_guide", "Remove selected guide", "guide delete remove", ""),
+    ("clear_guides", "Clear all guides", "guides clear remove all", ""),
+    ("focus_ruler_unit", "Focus: Ruler unit (karam/feet/meter)", "ruler unit change scale display", ""),
+    ("focus_guide_orientation", "Focus: Guide orientation", "guide orientation vertical horizontal", ""),
+    ("focus_guide_position", "Focus: Guide position (karam)", "guide position karam", ""),
+    ("focus_guides_list", "Focus: Guides list", "guides list select", ""),
+
+    # Symbols / lines / snap
+    ("add_symbol", "Add symbol/mark", "symbol mark add", "Ctrl+M"),
+    ("toggle_point_placement", "Point placement ON/OFF", "point placement exact mark", "Ctrl+P"),
+    ("toggle_line_drawing", "Line drawing ON/OFF", "line drawing polyline", "Ctrl+Shift+L"),
+    ("finish_line", "Finish line", "finish line drawing save polyline", ""),
+    ("cancel_line", "Cancel line", "cancel draft line", ""),
+    ("toggle_symbol_move_mode", "Move symbol mode ON/OFF", "move drag symbol line", ""),
+    ("remove_selected_symbol", "Remove selected symbol", "symbol remove selected", ""),
+    ("delete_selected_symbol", "Delete selected symbol/line", "delete symbol line mark", ""),
+    ("clear_all_symbols", "Clear all symbols", "clear symbols marks lines", ""),
+    ("move_selected_symbol", "Move selected symbol/line by dx/dy", "move symbol line dx dy offset", ""),
+    ("duplicate_selected_symbol", "Duplicate selected symbol/line", "duplicate copy symbol line", ""),
+    ("delete_selected_vertex", "Delete selected polyline vertex", "delete vertex line point", ""),
+    ("focus_snap_enable", "Focus: Enable snap", "snap setting on off", ""),
+    ("focus_snap_step", "Focus: Snap step", "snap setting step karam feet meter", ""),
+    ("focus_snap_unit", "Focus: Snap unit", "snap setting unit karam feet meter", ""),
+    ("focus_feet_per_karam", "Focus: Feet per karam", "snap setting conversion feet karam", ""),
+    ("focus_symbol_size", "Focus: Point symbol size", "symbol setting size karam", ""),
+    ("focus_add_count", "Focus: Squares to add", "squares setting row count", ""),
+    ("focus_killa_width", "Focus: Killa width", "killa setting width karam", ""),
+    ("focus_killa_height", "Focus: Killa height", "killa setting height karam", ""),
+
+    # Text / labels
+    ("add_label_at_default", "Add text at left", "text label add place", ""),
+    ("apply_selected_label_style", "Apply style to selected text", "text font size color rotation apply", ""),
+    ("delete_selected_label", "Delete selected text", "delete text label", ""),
+    ("focus_label_text", "Focus: Text content", "text label content", ""),
+    ("focus_label_font", "Focus: Text font", "text font family", ""),
+    ("focus_label_size", "Focus: Text size", "text font size", ""),
+    ("focus_label_color", "Focus: Text color", "text color", ""),
+    ("focus_label_rotation", "Focus: Text rotation", "text rotation angle", ""),
+    ("focus_labels_list", "Focus: Text labels list", "text labels select", ""),
+
+    # Split / killa
+    ("split_killa", "Split selected killa", "split killa parts", "Ctrl+K"),
+    ("split_killa_by_line", "Split selected killa by drawn line", "split line killa polyline", ""),
+    ("merge_killas", "Merge selected killas", "merge killa parts", ""),
+    ("rename_killa", "Rename selected killa", "rename killa number", "F2"),
+    ("set_killa_name", "Set selected killa name", "killa name set label", ""),
+    ("apply_killa_size", "Apply killa size/partial", "killa width height partial", ""),
+    ("delete_killa", "Delete selected killa", "delete killa", "Delete"),
+
+    # Export
+    ("export_svg", "Export SVG...", "export svg", ""),
+    ("export_png", "Export PNG...", "export png", ""),
+    ("export_jpg", "Export JPG...", "export jpg", ""),
+    ("export_pdf", "Export PDF...", "export pdf", ""),
+    ("export_selected_killa_png", "Export selected killa (PNG)...", "export selected killa crop png", ""),
+]
+
+DEFAULT_SHORTCUTS: dict[str, str] = {key: default for key, _label, _kw, default in ACTION_SPECS}
+ACTION_LABELS: dict[str, str] = {key: label for key, label, _kw, _default in ACTION_SPECS}
+ACTION_KEYWORDS: dict[str, str] = {key: f"{label} {kw} {key} {default}" for key, label, kw, default in ACTION_SPECS}
 
 def _shortcuts_config_path() -> Path:
     return Path.home() / ".land_office" / "shajra_shortcuts.json"
@@ -133,7 +231,7 @@ def _load_shortcuts() -> dict[str, str]:
             raw = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 for k, v in raw.items():
-                    if k in data and isinstance(v, str) and v.strip():
+                    if k in data and isinstance(v, str):
                         data[k] = v.strip()
     except Exception:
         pass
@@ -1633,7 +1731,7 @@ class MainWindow(QMainWindow):
             line_menu.addAction("Cancel draft", lambda: (setattr(self.canvas,'draft_line_points',[]), self._refresh_canvas()))
         elif tool in ('move', 'insert_vertex', 'delete_vertex'):
             vmenu = menu.addMenu("Vertex/Symbol")
-            vmenu.addAction("Move selected symbol by dx/dy...", self._move_selected_symbol_by_offset)
+            vmenu.addAction("Move selected symbol by dx/dy...", self._move_selected_symbol)
             vmenu.addAction("Duplicate selected symbol/line", self._duplicate_selected_symbol)
             vmenu.addAction("Delete selected symbol/line", self._delete_selected_symbol)
             vmenu.addAction("Delete selected vertex", self._delete_selected_vertex)
@@ -2352,102 +2450,142 @@ class MainWindow(QMainWindow):
                 self._last_shift_press.restart()
         return super().eventFilter(obj, event)
 
+    def _action_handlers(self) -> dict[str, object]:
+        """Single source of callables for every ACTION_SPECS key."""
+        def focus(attr: str):
+            return lambda: (getattr(self, attr).setFocus(), getattr(self, attr).activateWindow()) if hasattr(self, attr) else None
+
+        def toggle_checkbox(attr: str):
+            return lambda: getattr(self, attr).click() if hasattr(self, attr) else None
+
+        def trigger_section(name: str):
+            return lambda: self._section_actions[name][0].trigger() if hasattr(self, '_section_actions') and name in self._section_actions else None
+
+        return {
+            "new_project": self._new_project,
+            "open_project": self._open_project,
+            "save_project": self._save_project,
+            "save_project_as": self._save_project_as,
+            "command_palette": self._open_command_palette,
+            "keyboard_shortcuts": self._open_shortcuts_dialog,
+            "fit_view": self.canvas.fit_project,
+            "undo": self._undo_action,
+            "redo": self._redo_action,
+            "find_square_or_killa": lambda: (self.find_input.setFocus(), self.find_input.selectAll()),
+            "focus_tools_search": focus("tools_search_input"),
+            "focus_properties_search": focus("props_search_input"),
+            "view_tools_panel": self.tools_dock.toggleViewAction().trigger,
+            "view_properties_panel": self.props_dock.toggleViewAction().trigger,
+            "view_info_panel": self.info_dock.toggleViewAction().trigger,
+            "section_project_metadata": trigger_section("Project / Metadata"),
+            "section_title_footer": trigger_section("Title / Footer"),
+            "section_area_totals": trigger_section("Area Totals"),
+            "section_scale_display": trigger_section("Scale / Display"),
+            "section_symbols": trigger_section("Symbols / Village Marks"),
+            "section_squares": trigger_section("Squares / Placement"),
+            "section_selection_edit": trigger_section("Selection / Edit"),
+            "section_split_killa": trigger_section("Split / Killa"),
+            "section_history_info": trigger_section("History / Info"),
+            "save_workspace_layout": self._save_workspace_layout,
+            "load_workspace_layout": self._load_workspace_layout,
+            "reset_workspace_layout": self._reset_workspace_layout,
+            "tool_select": lambda: self._set_active_tool('select'),
+            "tool_move": lambda: self._set_active_tool('move'),
+            "tool_point": lambda: self._set_active_tool('point'),
+            "tool_line": lambda: self._set_active_tool('line'),
+            "tool_insert_vertex": lambda: self._set_active_tool('insert_vertex'),
+            "tool_delete_vertex": lambda: self._set_active_tool('delete_vertex'),
+            "tool_text": lambda: self._set_active_tool('text'),
+            "apply_settings": self._apply_settings,
+            "add_square": self._add_n_squares,
+            "add_one_square": self._add_one_square,
+            "add_square_at_position": self._add_square_at_position,
+            "add_square_left": lambda: self._add_square_adjacent('left'),
+            "add_square_right": lambda: self._add_square_adjacent('right'),
+            "relayout_squares": self._relayout_squares,
+            "remove_square": self._remove_square,
+            "clear_squares": self._clear_squares,
+            "move_square": self._move_selected_square,
+            "apply_square_boundary": self._apply_square_boundary,
+            "clear_square_cut": self._clear_square_cut,
+            "toggle_measurements": self._toggle_measurements,
+            "toggle_killa_names": toggle_checkbox("show_killa_names_cb"),
+            "toggle_rulers": toggle_checkbox("show_rulers_cb"),
+            "toggle_guides": toggle_checkbox("show_guides_cb"),
+            "toggle_snap_guides": toggle_checkbox("snap_guides_cb"),
+            "add_guide": self._add_guide_from_form,
+            "add_vertical_guide": lambda: (self.guide_orientation_input.setCurrentIndex(0), self._add_guide_from_form()),
+            "add_horizontal_guide": lambda: (self.guide_orientation_input.setCurrentIndex(1), self._add_guide_from_form()),
+            "remove_selected_guide": self._remove_selected_guide,
+            "clear_guides": self._clear_guides,
+            "focus_ruler_unit": focus("ruler_unit_input"),
+            "focus_guide_orientation": focus("guide_orientation_input"),
+            "focus_guide_position": focus("guide_position_input"),
+            "focus_guides_list": focus("guides_list"),
+            "add_symbol": self._add_symbol,
+            "toggle_point_placement": self._toggle_point_placement_from_shortcut,
+            "toggle_line_drawing": self._toggle_line_drawing_from_shortcut,
+            "finish_line": self._finish_line_drawing,
+            "cancel_line": self._cancel_line_drawing,
+            "toggle_symbol_move_mode": self._toggle_symbol_move_from_shortcut,
+            "remove_selected_symbol": self._remove_selected_symbol,
+            "delete_selected_symbol": self._delete_selected_symbol,
+            "clear_all_symbols": self._clear_all_symbols,
+            "move_selected_symbol": self._move_selected_symbol,
+            "duplicate_selected_symbol": self._duplicate_selected_symbol,
+            "delete_selected_vertex": self._delete_selected_vertex,
+            "focus_snap_enable": focus("snap_enabled_input"),
+            "focus_snap_step": focus("snap_step_input"),
+            "focus_snap_unit": focus("snap_unit_input"),
+            "focus_feet_per_karam": focus("feet_per_karam_input"),
+            "focus_symbol_size": focus("symbol_size_input"),
+            "focus_add_count": focus("add_count_input"),
+            "focus_killa_width": focus("killa_width_input"),
+            "focus_killa_height": focus("killa_height_input"),
+            "add_label_at_default": self._add_label_at_default,
+            "apply_selected_label_style": self._apply_selected_label_style,
+            "delete_selected_label": self._delete_selected_label,
+            "focus_label_text": focus("label_text_input"),
+            "focus_label_font": focus("label_font_input"),
+            "focus_label_size": focus("label_size_input"),
+            "focus_label_color": focus("label_color_input"),
+            "focus_label_rotation": focus("label_rotation_input"),
+            "focus_labels_list": focus("labels_list"),
+            "split_killa": self._split_selected_killa,
+            "split_killa_by_line": self._split_selected_killa_by_line,
+            "merge_killas": self._merge_selected_killas,
+            "rename_killa": self._rename_selected_killa,
+            "set_killa_name": self._set_selected_killa_name,
+            "apply_killa_size": self._apply_killa_size,
+            "delete_killa": self._delete_selected_killa,
+            "export_svg": self._export_svg,
+            "export_png": self._export_png,
+            "export_jpg": self._export_jpg,
+            "export_pdf": self._export_pdf,
+            "export_selected_killa_png": self._export_selected_killa_png,
+        }
+
     def _command_list(self) -> list[tuple[str, str, object]]:
         cmds: list[tuple[str, str, object]] = []
-        # Menu/toolbar actions are the most complete source of app commands.
-        seen = set()
+        handlers = self._action_handlers()
+        for key, label, _kw, _default in ACTION_SPECS:
+            fn = handlers.get(key)
+            if callable(fn):
+                cmds.append((label, ACTION_KEYWORDS[key], fn))
+        # Also collect menu actions so anything added to menus automatically appears.
+        seen = {c[0].lower() for c in cmds}
         def collect(menu):
             for act in menu.actions():
                 text = act.text().replace("&", "").strip()
-                if text and text not in seen and act.isEnabled():
-                    seen.add(text)
+                if text and text.lower() not in seen and act.isEnabled():
+                    seen.add(text.lower())
                     cmds.append((text, text, act.trigger))
                 sub = act.menu()
                 if sub:
                     collect(sub)
         for menu in self.menuBar().findChildren(QMenu):
             collect(menu)
-        # Add explicit controls/settings and actions from docks.
-        explicit = [
-            ("New project", "new open project", self._new_project),
-            ("Open project", "open load project", self._open_project),
-            ("Save project", "save project", self._save_project),
-            ("Save project as", "save as project", self._save_project_as),
-            ("Fit view", "zoom fit canvas", self.canvas.fit_project),
-            ("Undo", "undo", self._undo_action),
-            ("Redo", "redo", self._redo_action),
-            ("Add N squares", "squares row add", self._add_n_squares),
-            ("Add 1 square", "square add", self._add_one_square),
-            ("Add square at row/col", "square position add", self._add_square_at_position),
-            ("Add square left of selected", "square left insert", lambda: self._add_square_adjacent('left')),
-            ("Add square right of selected", "square right insert", lambda: self._add_square_adjacent('right')),
-            ("Set selected killa name", "killa name set", self._set_selected_killa_name),
-            ("Find square/killa", "search find square killa name number", lambda: (self.find_input.setFocus(), self.find_input.selectAll()) if hasattr(self,'find_input') else None),
-            ("Re-layout squares", "squares layout rearrange", self._relayout_squares),
-            ("Apply settings", "settings apply square killa dimensions", self._apply_settings),
-            ("Split selected killa", "split killa", self._split_selected_killa),
-            ("Split killa by drawn line", "split line killa polyline", self._split_selected_killa_by_line),
-            ("Merge selected killas", "merge killa parts", self._merge_selected_killas),
-            ("Rename selected killa", "rename killa", self._rename_selected_killa),
-            ("Delete selected killa", "delete killa", self._delete_selected_killa),
-            ("Delete selected symbol/line", "delete symbol line mark", self._delete_selected_symbol),
-            ("Clear all symbols", "clear symbols marks lines", self._clear_all_symbols),
-            ("Move selected symbol/line", "move symbol line dx dy", self._move_selected_symbol),
-            ("Duplicate selected symbol/line", "duplicate copy symbol line", self._duplicate_selected_symbol),
-            ("Point placement ON/OFF", "point placement exact mark", self._toggle_point_placement_from_shortcut),
-            ("Line drawing ON/OFF", "line drawing polyline", self._toggle_line_drawing_from_shortcut),
-            ("Move symbol mode ON/OFF", "move drag symbol line", self._toggle_symbol_move_from_shortcut),
-            ("Select tool", "select tool cursor", lambda: self._set_active_tool('select')),
-            ("Move tool (drag symbol/vertex)", "move tool cursor drag", lambda: self._set_active_tool('move')),
-            ("Insert Vertex tool", "insert vertex polyline segment", lambda: self._set_active_tool('insert_vertex')),
-            ("Delete Vertex tool", "delete vertex polyline point", lambda: self._set_active_tool('delete_vertex')),
-            ("Point tool", "point tool cursor mark", lambda: self._set_active_tool('point')),
-            ("Line tool", "line tool cursor draw", lambda: self._set_active_tool('line')),
-            ("Text tool", "text label place write font", lambda: self._set_active_tool('text')),
-            ("Delete selected text", "delete text label", self._delete_selected_label),
-            ("Add vertical guide", "guide vertical ruler add", lambda: (self.guide_orientation_input.setCurrentIndex(0), self._add_guide_from_form())),
-            ("Add horizontal guide", "guide horizontal ruler add", lambda: (self.guide_orientation_input.setCurrentIndex(1), self._add_guide_from_form())),
-            ("Clear guides", "remove all ruler guides", self._clear_guides),
-            ("Delete selected polyline vertex", "delete vertex line point", self._delete_selected_vertex),
-            ("Finish line", "finish line drawing", self._finish_line_drawing),
-            ("Cancel line", "cancel line drawing", self._cancel_line_drawing),
-            ("Add symbol/mark", "symbol mark add", self._add_symbol),
-            ("Toggle measurements", "show measurements dimensions", self._toggle_measurements),
-            ("Export SVG", "export svg", self._export_svg),
-            ("Export PNG", "export png", self._export_png),
-            ("Export selected killa (PNG)", "export selected killa crop png", self._export_selected_killa_png),
-            ("Export JPG", "export jpg", self._export_jpg),
-            ("Export PDF", "export pdf", self._export_pdf),
-            ("Save workspace layout", "workspace save layout dock", self._save_workspace_layout),
-            ("Load workspace layout", "workspace load layout dock", self._load_workspace_layout),
-            ("Reset workspace layout", "workspace reset layout dock", self._reset_workspace_layout),
-            ("Keyboard shortcuts", "settings shortcuts keyboard", self._open_shortcuts_dialog),
-        ]
-        for title, kw, fn in explicit:
-            if callable(fn):
-                cmds.append((title, kw, fn))
-        # Make common settings fields searchable/selectable.
-        focus_cmds = [
-            ("Snap enable", "snap setting on off karam feet meter", getattr(self, 'snap_enabled_input', None)),
-            ("Snap step", "snap setting step karam feet meter", getattr(self, 'snap_step_input', None)),
-            ("Snap unit", "snap setting unit karam feet meter", getattr(self, 'snap_unit_input', None)),
-            ("Feet per karam", "snap setting conversion feet karam", getattr(self, 'feet_per_karam_input', None)),
-            ("Point symbol size", "symbol setting size karam", getattr(self, 'symbol_size_input', None)),
-            ("Squares to add", "squares setting row count", getattr(self, 'add_count_input', None)),
-            ("Killa width", "killa setting width karam", getattr(self, 'killa_width_input', None)),
-            ("Killa height", "killa setting height karam", getattr(self, 'killa_height_input', None)),
-        ]
-        for title, kw, widget in focus_cmds:
-            if widget is not None:
-                cmds.append((f"Focus: {title}", kw, (lambda w=widget: (w.setFocus(), w.activateWindow()))))
-        # de-dupe by title
-        out = []
-        seen_titles = set()
-        for c in cmds:
-            if c[0] in seen_titles:
-                continue
-            seen_titles.add(c[0]); out.append(c)
-        return out
+        return cmds
 
     def _open_command_palette(self) -> None:
         # Avoid nested palettes if Shift is pressed rapidly while one is open.
@@ -2642,36 +2780,12 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         self._shortcut_bindings = []
-        mapping = {
-            'new_project': self._new_project,
-            'open_project': self._open_project,
-            'save_project': self._save_project,
-            'save_project_as': self._save_project_as,
-            'fit_view': self.canvas.fit_project,
-            'undo': self._undo_action,
-            'redo': self._redo_action,
-            'add_symbol': self._add_symbol,
-            'toggle_point_placement': self._toggle_point_placement_from_shortcut,
-            'delete_killa': self._delete_selected_killa,
-            'split_killa': self._split_selected_killa,
-            'add_square': self._add_n_squares,
-            'apply_settings': self._apply_settings,
-            'rename_killa': self._rename_selected_killa,
-            'remove_square': self._remove_square,
-            'clear_squares': self._clear_squares,
-            'toggle_measurements': self._toggle_measurements,
-            'move_square': self._move_selected_square,
-            'command_palette': self._open_command_palette,
-            'tool_select': lambda: self._set_active_tool('select'),
-            'tool_move': lambda: self._set_active_tool('move'),
-            'tool_insert_vertex': lambda: self._set_active_tool('insert_vertex'),
-            'tool_delete_vertex': lambda: self._set_active_tool('delete_vertex'),
-            'tool_point': lambda: self._set_active_tool('point'),
-            'tool_line': lambda: self._set_active_tool('line'),
-            'tool_text': lambda: self._set_active_tool('text'),
-        }
-        for key, fn in mapping.items():
-            seq = (self._shortcuts.get(key) or '').strip()
+        handlers = self._action_handlers()
+        for key, _label, _kw, _default in ACTION_SPECS:
+            fn = handlers.get(key)
+            if not callable(fn):
+                continue
+            seq = (self._shortcuts.get(key, DEFAULT_SHORTCUTS.get(key, '')) or '').strip()
             if not seq:
                 continue
             # allow comma-separated alternatives, e.g. "Ctrl+Y, Ctrl+Shift+Z"
@@ -2686,23 +2800,37 @@ class MainWindow(QMainWindow):
     def _open_shortcuts_dialog(self) -> None:
         dlg = QDialog(self)
         dlg.setWindowTitle('Keyboard Shortcuts')
-        dlg.resize(520, 420)
+        dlg.resize(680, 520)
         layout = QVBoxLayout(dlg)
-        info = QLabel('Edit shortcuts (Qt key sequence format, e.g. Ctrl+Z, Ctrl+Shift+S, Delete). Leave blank to disable.')
+        info = QLabel('Search or edit any Shajra command shortcut (Qt format, e.g. Ctrl+R, Ctrl+Shift+G, F2). Leave blank to disable.')
         info.setWordWrap(True)
         layout.addWidget(info)
-        table = QTableWidget(len(DEFAULT_SHORTCUTS), 2, dlg)
-        table.setHorizontalHeaderLabels(['Action', 'Shortcut'])
+        search = QLineEdit(dlg)
+        search.setPlaceholderText('Search actions (e.g. ruler, guide, snap, split, text)...')
+        layout.addWidget(search)
+        keys = [key for key, _label, _kw, _default in ACTION_SPECS]
+        table = QTableWidget(len(keys), 3, dlg)
+        table.setHorizontalHeaderLabels(['Action', 'Key', 'Shortcut'])
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         table.verticalHeader().setVisible(False)
-        keys = list(DEFAULT_SHORTCUTS.keys())
         for row, key in enumerate(keys):
-            name_item = QTableWidgetItem(key)
+            name_item = QTableWidgetItem(ACTION_LABELS[key])
             name_item.setFlags(name_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            key_item = QTableWidgetItem(key)
+            key_item.setFlags(key_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             val_item = QTableWidgetItem(self._shortcuts.get(key, DEFAULT_SHORTCUTS.get(key, '')))
             table.setItem(row, 0, name_item)
-            table.setItem(row, 1, val_item)
+            table.setItem(row, 1, key_item)
+            table.setItem(row, 2, val_item)
+
+        def filter_rows(text: str) -> None:
+            q = (text or '').strip().lower()
+            for row, key in enumerate(keys):
+                hay = ACTION_KEYWORDS[key].lower()
+                table.setRowHidden(row, bool(q and q not in hay))
+        search.textChanged.connect(filter_rows)
         layout.addWidget(table)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.RestoreDefaults)
@@ -2710,11 +2838,11 @@ class MainWindow(QMainWindow):
 
         def restore():
             for row, key in enumerate(keys):
-                table.item(row, 1).setText(DEFAULT_SHORTCUTS.get(key, ''))
+                table.item(row, 2).setText(DEFAULT_SHORTCUTS.get(key, ''))
         def save():
             new_map = dict(self._shortcuts)
             for row, key in enumerate(keys):
-                item = table.item(row, 1)
+                item = table.item(row, 2)
                 new_map[key] = (item.text().strip() if item else '')
             self._shortcuts = new_map
             try:
@@ -2727,7 +2855,6 @@ class MainWindow(QMainWindow):
             self._set_status('Shortcuts updated')
         btns.accepted.connect(save)
         btns.rejected.connect(dlg.reject)
-        # RestoreDefaults button
         for b in btns.buttons():
             if btns.buttonRole(b) == QDialogButtonBox.ButtonRole.ResetRole:
                 b.clicked.connect(restore)

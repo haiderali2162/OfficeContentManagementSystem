@@ -46,9 +46,13 @@ python -m shajra
 - **Symbols**: add symbol to selected killa(s), or use point placement for exact snapped karam coordinates.
 - **Line drawing**: enable line drawing, left-click to add points, then Finish line (or right-click/double-click) to save segmented line.
 - **Boundary/cut**: mark boundary sides and apply straight cut distance from a side.
+- **Rulers & guides**: Right dock `Properties / Palettes` -> `Scale / Display` (`Show rulers / crosshair`, `Show guide lines`, `Snap to guides`, `Ruler unit`, guide add/remove/clear). Right-click the top/left ruler to add a guide; drag a guide on canvas to reposition.
+- **Text / labels**: Top toolbar `Text` (Ctrl+7) and Right dock `Properties / Palettes` -> `Text / Labels`.
+- **Killa names & Find**: Right dock `Properties / Palettes` -> `Split / Killa` (`Killa name`, `Set selected killa name`), `Scale / Display` (`Show killa names`), and Top toolbar `Find:` (Ctrl+F).
 - **Workspace**: Tools/Properties/Info docks are movable/detachable; save/load/reset workspace layout.
-- **Shortcuts**: configurable in Settings -> Keyboard Shortcuts (defaults include Ctrl+Z/Ctrl+Y/Ctrl+P).
-- **Export**: SVG/PNG/JPG/PDF.
+- **Command palette**: press double `Shift` or `Ctrl+Shift+P` (Top toolbar `Command Palette`) — every Shajra feature/command is listed and searchable here.
+- **Shortcuts**: `Settings -> Keyboard Shortcuts...` — every command is listed with a searchable action name and an editable shortcut (blank disables it). Defaults include Ctrl+R (rulers/crosshair on/off), Ctrl+G (guide lines on/off), Ctrl+Z/Ctrl+Y (undo/redo), Ctrl+F (find), Ctrl+P (point placement).
+- **Export**: `Export` menu supports SVG/PNG/JPG/PDF and `Export selected killa (PNG)...`.
 
 ## Data Safety
 
