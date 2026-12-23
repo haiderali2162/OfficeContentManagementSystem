@@ -132,6 +132,21 @@ class VillageSymbol:
 
 
 @dataclass(slots=True)
+class MapLabel:
+    """Free-standing text label placed anywhere on the shajra map."""
+
+    text: str = ""
+    x_karam: Decimal = Decimal("0")
+    y_karam: Decimal = Decimal("0")
+    font_family: str = "Arial"
+    font_size: float = 10.0  # points (screen/print)
+    bold: bool = False
+    italic: bool = False
+    color: str = "#111827"
+    rotation: float = 0.0  # degrees counter-clockwise
+
+
+@dataclass(slots=True)
 class ShajraProject:
     schema_version: int = SCHEMA_VERSION
     metadata: VillageMetadata = field(default_factory=VillageMetadata)
@@ -139,3 +154,4 @@ class ShajraProject:
     grid: GridSettings = field(default_factory=GridSettings)
     squares: list[Square] = field(default_factory=list)
     symbols: list[VillageSymbol] = field(default_factory=list)
+    labels: list[MapLabel] = field(default_factory=list)

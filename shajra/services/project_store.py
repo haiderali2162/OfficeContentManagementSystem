@@ -14,6 +14,7 @@ from typing import Any
 from shajra.models.project import (
     GridSettings,
     Killa,
+    MapLabel,
     SCHEMA_VERSION,
     ScaleSettings,
     ShajraProject,
@@ -167,6 +168,24 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             )
         )
 
+    labels: list[MapLabel] = []
+    for lbl in data.get("labels") or []:
+        if not isinstance(lbl, dict):
+            raise ProjectStoreError("Each label must be an object.")
+        labels.append(
+            MapLabel(
+                text=str(lbl.get("text", "") or ""),
+                x_karam=_dec(lbl.get("x_karam"), Decimal("0")),
+                y_karam=_dec(lbl.get("y_karam"), Decimal("0")),
+                font_family=str(lbl.get("font_family", "Arial") or "Arial"),
+                font_size=float(_dec(lbl.get("font_size"), Decimal("10"))),
+                bold=bool(lbl.get("bold", False)),
+                italic=bool(lbl.get("italic", False)),
+                color=str(lbl.get("color", "#111827") or "#111827"),
+                rotation=float(_dec(lbl.get("rotation"), Decimal("0"))),
+            )
+        )
+
     return ShajraProject(
         schema_version=version,
         metadata=metadata,
@@ -174,6 +193,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
         grid=grid,
         squares=squares,
         symbols=symbols,
+        labels=labels,
     )
 
 

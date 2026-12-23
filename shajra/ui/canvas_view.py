@@ -46,6 +46,15 @@ class ShajraCanvasView(QGraphicsView):
         self.snap_karams: Decimal | None = Decimal("1")
         self.line_callback = None  # callable(dict) for segmented line drawing
         self.context_menu_callback = None  # callable(global_pos, context_dict)
+        self.text_callback = None  # callable(dict) for free text placement
+        self.label_callback = None  # callable(int|None) for label selection
+        self.text_placement_enabled = False
+        self.selected_label_index: int | None = None
+        self._drag_label_index: int | None = None
+        self._drag_label_last_scene = None
+        self.show_rulers = False
+        self.ruler_unit = 'karam'  # karam|feet|meter
+        self.cursor_scene_pos = None  # (x,y) in karams/scene units
         self.line_drawing_enabled = False
         self.draft_line_points: list[dict] = []
         self.selected_symbol_index: int | None = None
@@ -168,6 +177,7 @@ class ShajraCanvasView(QGraphicsView):
         for square in project.squares:
             self._draw_square(square, grid, project, measurement_unit, show_measurements)
         self._draw_symbols(project)
+        self._draw_labels(project)
         self._draw_symbol_selection(project)
         self._draw_draft_line()
         self._draw_selection(project)
@@ -273,6 +283,77 @@ class ShajraCanvasView(QGraphicsView):
                 y = (rect.y() if not rect.isNull() else 0)
                 w, h = 20, 20
             self._draw_one_symbol(sym, x, y, w, h)
+
+    def _draw_labels(self, project: ShajraProject) -> None:
+        for idx, lbl in enumerate(getattr(project, 'labels', None) or []):
+            text = str(getattr(lbl, 'text', '') or '')
+            if not text:
+                continue
+            from PySide6.QtGui import QFont
+            f = QFont(str(getattr(lbl, 'font_family', 'Arial') or 'Arial'))
+            try:
+                f.setPointSizeF(float(getattr(lbl, 'font_size', 10) or 10))
+            except Exception:
+                f.setPointSizeF(10.0)
+            f.setBold(bool(getattr(lbl, 'bold', False)))
+            f.setItalic(bool(getattr(lbl, 'italic', False)))
+            color = QColor(str(getattr(lbl, 'color', '#111827') or '#111827'))
+            if not color.isValid():
+                color = QColor('#111827')
+            item = QGraphicsSimpleTextItem(text)
+            item.setFont(f)
+            item.setBrush(color)
+            item.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            item.setPos(float(lbl.x_karam), float(lbl.y_karam))
+            try:
+                item.setRotation(float(getattr(lbl, 'rotation', 0) or 0))
+            except Exception:
+                pass
+            self._scene.addItem(item)
+            if self.selected_label_index == idx:
+                br = item.boundingRect()
+                br = br.adjusted(-3, -3, 3, 3)
+                sel = QGraphicsRectItem(br)
+                sel.setPen(QPen(QColor('#2563EB'), 1.5))
+                sel.setBrush(QBrush(QColor(37, 99, 235, 30)))
+                sel.setPos(item.pos())
+                try:
+                    sel.setRotation(item.rotation())
+                except Exception:
+                    pass
+                self._scene.addItem(sel)
+
+    def _hit_test_label(self, project: ShajraProject, scene_x: float, scene_y: float) -> int | None:
+        def _font_width(lbl):
+            size = float(getattr(lbl, 'font_size', 10) or 10)
+            return max(2.0, len(str(getattr(lbl, 'text', '') or '')) * size * 0.09)
+        best = None
+        best_d = 6.0
+        for idx, lbl in enumerate(getattr(project, 'labels', None) or []):
+            if not str(getattr(lbl, 'text', '') or '').strip():
+                continue
+            x = float(lbl.x_karam); y = float(lbl.y_karam)
+            w = _font_width(lbl); h = max(2.0, float(getattr(lbl, 'font_size', 10) or 10) * 0.16)
+            cx = x + w / 2; cy = y + h / 2
+            d = max(abs(scene_x - cx) - w / 2, 0.0) ** 2 + max(abs(scene_y - cy) - h / 2, 0.0) ** 2
+            d = d ** 0.5
+            if d <= best_d:
+                best_d = d; best = idx
+        return best
+
+    def set_text_placement(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
+        self.text_placement_enabled = bool(enabled)
+        if snap_karams is not None:
+            self.snap_karams = snap_karams
+        if self.text_placement_enabled:
+            self.point_placement_enabled = False
+            self.line_drawing_enabled = False
+            self.symbol_move_enabled = False
+            self.vertex_insert_enabled = False
+            self.vertex_delete_enabled = False
+            self.draft_line_points = []
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.setCursor(Qt.CursorShape.IBeamCursor)
 
     def _killa_is_cut(self, square, killa, grid) -> bool:
         cut_side = (getattr(square, 'cut_side', '') or '').lower()
@@ -576,6 +657,30 @@ class ShajraCanvasView(QGraphicsView):
         return inverted.map(event.position())
 
     def mouseMoveEvent(self, event):  # type: ignore[override]
+        try:
+            pos = self._event_scene_position(event)
+            self.cursor_scene_pos = (float(pos.x()), float(pos.y()))
+            if getattr(self, 'show_rulers', False):
+                self.viewport().update()
+        except Exception:
+            pass
+        # Drag-move a free text label
+        if self.symbol_move_enabled and self._drag_label_index is not None and self._drag_label_last_scene is not None:
+            project = getattr(self, '_project', None)
+            if project is not None and 0 <= self._drag_label_index < len(getattr(project, 'labels', None) or []):
+                lbl = project.labels[self._drag_label_index]
+                pos_s = self._event_scene_position(event)
+                raw_dx = Decimal(str(float(pos_s.x()) - self._drag_label_last_scene[0]))
+                raw_dy = Decimal(str(float(pos_s.y()) - self._drag_label_last_scene[1]))
+                if abs(raw_dx) > Decimal('0.0001') or abs(raw_dy) > Decimal('0.0001'):
+                    new_x = snap_karam(Decimal(str(lbl.x_karam)) + raw_dx, self.snap_karams)
+                    new_y = snap_karam(Decimal(str(lbl.y_karam)) + raw_dy, self.snap_karams)
+                    lbl.x_karam = new_x
+                    lbl.y_karam = new_y
+                    self._drag_label_last_scene = (float(pos_s.x()), float(pos_s.y()))
+                    self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+            return
+
         # Drag-move selected symbol/line or a single polyline vertex
         if self.symbol_move_enabled and self._drag_symbol_index is not None and self._drag_last_scene is not None:
             project = getattr(self, "_project", None)
@@ -677,6 +782,12 @@ class ShajraCanvasView(QGraphicsView):
             pass
 
     def mouseReleaseEvent(self, event):  # type: ignore[override]
+        if self._drag_label_index is not None:
+            idx = self._drag_label_index
+            self._drag_label_index = None
+            self._drag_label_last_scene = None
+            if self.symbol_drag_end_callback:
+                self.symbol_drag_end_callback(idx)
         if self._drag_symbol_index is not None:
             idx = self._drag_symbol_index
             self._drag_symbol_index = None
@@ -710,6 +821,7 @@ class ShajraCanvasView(QGraphicsView):
             'square': self.selected_square, 'killa': self.selected_killa,
             'tool': (
                 'line' if self.line_drawing_enabled else
+                'text' if self.text_placement_enabled else
                 'point' if self.point_placement_enabled else
                 'move' if self.symbol_move_enabled else
                 'insert_vertex' if getattr(self, 'vertex_insert_enabled', False) else
@@ -744,6 +856,16 @@ class ShajraCanvasView(QGraphicsView):
         if project is None:
             return
         pos = self._event_scene_position(event)
+
+        if self.text_placement_enabled and self.text_callback:
+            x_karam = snap_karam(Decimal(str(pos.x())), self.snap_karams)
+            y_karam = snap_karam(Decimal(str(pos.y())), self.snap_karams)
+            square_number, killa_number = locate_point(project, x_karam, y_karam)
+            self.text_callback({
+                "x_karam": x_karam, "y_karam": y_karam,
+                "square": square_number, "killa": killa_number,
+            })
+            return
 
         if self.point_placement_enabled and self.point_callback:
             x_karam = snap_karam(Decimal(str(pos.x())), self.snap_karams)
@@ -791,6 +913,17 @@ class ShajraCanvasView(QGraphicsView):
         found_killa = None
         # Symbol/line selection (does not block killa selection)
         if not self.point_placement_enabled and not self.line_drawing_enabled:
+            label_idx = self._hit_test_label(project, float(pos.x()), float(pos.y()))
+            if label_idx != self.selected_label_index:
+                self.selected_label_index = label_idx
+                if self.label_callback:
+                    self.label_callback(label_idx)
+            if label_idx is not None and self.symbol_move_enabled:
+                self._drag_label_index = label_idx
+                self._drag_label_last_scene = (float(pos.x()), float(pos.y()))
+                if self.symbol_drag_start_callback:
+                    self.symbol_drag_start_callback(label_idx)
+                return
             sym_idx = self._hit_test_symbol(project, float(pos.x()), float(pos.y()))
             if sym_idx != self.selected_symbol_index:
                 self.selected_symbol_index = sym_idx
@@ -1147,6 +1280,82 @@ class ShajraCanvasView(QGraphicsView):
         text.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         text.setPos(lx - 4, ly - 4)
         self._scene.addItem(text)
+
+    def paintEvent(self, event):  # type: ignore[override]
+        super().paintEvent(event)
+        if not getattr(self, 'show_rulers', False):
+            return
+        from PySide6.QtGui import QPainter, QPen, QColor, QFont
+        from PySide6.QtCore import QPointF, QRectF, Qt
+        vp = self.viewport()
+        painter = QPainter(vp)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        margin = 28
+        w = vp.width(); h = vp.height()
+        # ruler backgrounds
+        painter.fillRect(0, 0, w, margin, QColor('#f3f4f6'))
+        painter.fillRect(0, 0, margin, h, QColor('#f3f4f6'))
+        painter.setPen(QPen(QColor('#9ca3af')))
+        painter.drawLine(0, margin, w, margin)
+        painter.drawLine(margin, 0, margin, h)
+        # unit scale
+        unit = getattr(self, 'ruler_unit', 'karam') or 'karam'
+        project = getattr(self, '_project', None)
+        feet_per_karam = 5.5
+        if project is not None:
+            try: feet_per_karam = float(project.grid.feet_per_karam)
+            except Exception: feet_per_karam = 5.5
+        def scene_to_unit(v):
+            if unit == 'feet': return float(v) * feet_per_karam
+            if unit == 'meter': return float(v) * feet_per_karam * 0.3048
+            return float(v)
+        # tick spacing in scene units
+        step_scene = 1.0  # 1 karam
+        if unit == 'feet': step_scene = 5.0 / max(feet_per_karam, 0.001)
+        if unit == 'meter': step_scene = 2.0 / max(feet_per_karam*0.3048, 0.001)
+        # visible scene bounds
+        top_left = self.mapToScene(0, 0)
+        bottom_right = self.mapToScene(w, h)
+        x0 = min(top_left.x(), bottom_right.x()); x1 = max(top_left.x(), bottom_right.x())
+        y0 = min(top_left.y(), bottom_right.y()); y1 = max(top_left.y(), bottom_right.y())
+        font = QFont(); font.setPointSize(7); painter.setFont(font)
+        painter.setPen(QPen(QColor('#374151')))
+        # X ticks
+        import math
+        start = math.floor(x0 / step_scene) * step_scene
+        x = start
+        while x <= x1 + step_scene:
+            p = self.mapFromScene(QPointF(x, 0))
+            px = p.x()
+            if margin <= px <= w:
+                painter.drawLine(px, margin-6, px, margin)
+                lbl = str(int(round(scene_to_unit(x)))) if abs(scene_to_unit(x)-round(scene_to_unit(x))) < 0.01 else f"{scene_to_unit(x):.1f}"
+                painter.drawText(px+2, 10, lbl)
+            x += step_scene
+        # Y ticks
+        starty = math.floor(y0 / step_scene) * step_scene
+        y = starty
+        while y <= y1 + step_scene:
+            p = self.mapFromScene(QPointF(0, y))
+            py = p.y()
+            if margin <= py <= h:
+                painter.drawLine(margin-6, py, margin, py)
+                lbl = str(int(round(scene_to_unit(y)))) if abs(scene_to_unit(y)-round(scene_to_unit(y))) < 0.01 else f"{scene_to_unit(y):.1f}"
+                painter.save(); painter.translate(10, py-2); painter.rotate(-90); painter.drawText(0, 0, lbl); painter.restore()
+            y += step_scene
+        # crosshair / cursor guide
+        cur = getattr(self, 'cursor_scene_pos', None)
+        if cur is not None:
+            cp = self.mapFromScene(QPointF(float(cur[0]), float(cur[1])))
+            cx, cy = cp.x(), cp.y()
+            pen = QPen(QColor('#2563eb')); pen.setStyle(Qt.PenStyle.DashLine); painter.setPen(pen)
+            painter.drawLine(cx, margin, cx, h)
+            painter.drawLine(margin, cy, w, cy)
+            # readout
+            painter.setPen(QPen(QColor('#111827')))
+            painter.fillRect(margin+4, margin+4, 170, 18, QColor(255,255,255,220))
+            painter.drawText(margin+8, margin+17, f"X={scene_to_unit(cur[0]):.2f} {unit}  Y={scene_to_unit(cur[1]):.2f} {unit}")
+        painter.end()
 
     def killa_scene_rect(self, project: ShajraProject, square_number: int, killa_number: str):
         from PySide6.QtCore import QRectF

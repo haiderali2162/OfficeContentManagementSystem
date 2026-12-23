@@ -117,6 +117,7 @@ DEFAULT_SHORTCUTS = {
     "tool_delete_vertex": "Ctrl+6",
     "tool_point": "Ctrl+3",
     "tool_line": "Ctrl+4",
+    "tool_text": "Ctrl+7",
 }
 
 
@@ -211,6 +212,8 @@ class MainWindow(QMainWindow):
         self.canvas = ShajraCanvasView(self)
         self.canvas.selection_callback = self._on_canvas_select
         self.canvas.context_menu_callback = self._show_canvas_context_menu
+        self.canvas.text_callback = self._on_canvas_text
+        self.canvas.label_callback = self._on_canvas_label_selected
         self.canvas.mouse_move_callback = self._on_canvas_mouse_move
         self.canvas.point_callback = self._on_canvas_point
         self.canvas.line_callback = self._on_canvas_line
@@ -262,7 +265,7 @@ class MainWindow(QMainWindow):
 
         toolbar.addSeparator()
         def _icon(kind: str):
-            from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor, QPolygonF
+            from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor, QPolygonF, QFont
             from PySide6.QtCore import QPointF, Qt as _Qt
             pm = QPixmap(24, 24)
             pm.fill(_Qt.GlobalColor.transparent)
@@ -296,6 +299,9 @@ class MainWindow(QMainWindow):
                 p.drawLine(4,18,10,10); p.drawLine(10,10,20,6)
                 p.setBrush(QColor('#1f2937'))
                 for x,y in [(4,18),(10,10),(20,6)]: p.drawEllipse(QPointF(x,y),1.8,1.8)
+            elif kind == 'text':
+                p.setFont(QFont('Arial', 12, QFont.Bold))
+                p.drawText(QPointF(3, 17), 'T')
             else:
                 p.drawRect(4,4,16,16)
             p.end()
@@ -307,6 +313,7 @@ class MainWindow(QMainWindow):
         self.tool_delete_vertex_action = toolbar.addAction(_icon('delete_vertex'), "Delete Vertex")
         self.tool_point_action = toolbar.addAction(_icon('point'), "Point")
         self.tool_line_action = toolbar.addAction(_icon('line'), "Line")
+        self.tool_text_action = toolbar.addAction(_icon('text'), "Text")
         self._tool_actions = {
             'select': self.tool_select_action,
             'move': self.tool_move_action,
@@ -314,6 +321,7 @@ class MainWindow(QMainWindow):
             'delete_vertex': self.tool_delete_vertex_action,
             'point': self.tool_point_action,
             'line': self.tool_line_action,
+            'text': self.tool_text_action,
         }
         tool_tips = {
             'select': 'Select (V) - pan/select objects',
@@ -322,6 +330,7 @@ class MainWindow(QMainWindow):
             'delete_vertex': 'Delete Vertex (Ctrl+6) - click polyline vertex to remove',
             'point': 'Point (Ctrl+3) - place point mark',
             'line': 'Line (Ctrl+4) - draw segmented polyline',
+            'text': 'Text (Ctrl+7) - click map to place a customizable text label',
         }
         for name, a in self._tool_actions.items():
             a.setCheckable(True)
@@ -336,6 +345,7 @@ class MainWindow(QMainWindow):
         self.tool_delete_vertex_action.triggered.connect(lambda checked: self._set_active_tool('delete_vertex' if checked else 'select'))
         self.tool_point_action.triggered.connect(lambda checked: self._set_active_tool('point' if checked else 'select'))
         self.tool_line_action.triggered.connect(lambda checked: self._set_active_tool('line' if checked else 'select'))
+        self.tool_text_action.triggered.connect(lambda checked: self._set_active_tool('text' if checked else 'select'))
 
         export_menu = self.menuBar().addMenu("Export")
         export_svg = export_menu.addAction("Export SVG...")
@@ -554,6 +564,11 @@ class MainWindow(QMainWindow):
         self.show_killa_names = False
         self.show_killa_names_cb = QCheckBox("Show killa names")
         self.show_killa_names_cb.toggled.connect(self._toggle_killa_names)
+        self.show_rulers_cb = QCheckBox("Show rulers/guides")
+        self.show_rulers_cb.toggled.connect(self._toggle_rulers)
+        self.ruler_unit_input = QComboBox()
+        self.ruler_unit_input.addItems(["karam", "feet", "meter"])
+        self.ruler_unit_input.currentTextChanged.connect(self._on_ruler_unit_changed)
         scale_form.addRow("Scale (karams/inch)", self.scale_input)
         scale_form.addRow("Karam (feet)", self.karam_feet_input)
         scale_form.addRow("Square line color", square_color_wrap)
@@ -563,6 +578,8 @@ class MainWindow(QMainWindow):
         scale_form.addRow("Measurement unit", self.measure_unit_input)
         scale_form.addRow("", self.show_measurements_btn)
         scale_form.addRow("", self.show_killa_names_cb)
+        scale_form.addRow("", self.show_rulers_cb)
+        scale_form.addRow("Ruler unit", self.ruler_unit_input)
         scale_group.setContentLayout(scale_form)
         props_layout.addWidget(scale_group)
 
@@ -682,6 +699,47 @@ class MainWindow(QMainWindow):
         symbols_layout.addWidget(del_vertex_btn)
         symbols_group.setContentLayout(symbols_layout)
         props_layout.addWidget(symbols_group)
+
+        # ---------- Text / Labels section (free text anywhere) ----------
+        text_group = CollapsibleSection("Text / Labels")
+        text_form = QFormLayout()
+        self.label_text_input = QLineEdit()
+        self.label_text_input.setPlaceholderText("Text to place on map")
+        self.label_font_input = QComboBox()
+        self.label_font_input.addItems(["Arial", "Calibri", "Times New Roman", "Courier New", "Segoe UI", "DejaVu Sans"])
+        self.label_size_input = QLineEdit("10")
+        self.label_bold_cb = QCheckBox("Bold")
+        self.label_italic_cb = QCheckBox("Italic")
+        self.label_color_input = QLineEdit("#111827")
+        self.label_rotation_input = QLineEdit("0")
+        text_form.addRow("Text", self.label_text_input)
+        text_form.addRow("Font", self.label_font_input)
+        text_form.addRow("Size (pt)", self.label_size_input)
+        text_form.addRow("", self.label_bold_cb)
+        text_form.addRow("", self.label_italic_cb)
+        text_form.addRow("Color (#RRGGBB)", self.label_color_input)
+        text_form.addRow("Rotation (deg)", self.label_rotation_input)
+        text_layout = QVBoxLayout()
+        text_layout.addLayout(text_form)
+        text_buttons = QHBoxLayout()
+        place_btn = QPushButton("Place text (click map)")
+        add_center_btn = QPushButton("Add text at left")
+        apply_text_btn = QPushButton("Apply style to selected text")
+        del_text_btn = QPushButton("Delete selected text")
+        place_btn.clicked.connect(lambda: self._set_active_tool('text'))
+        add_center_btn.clicked.connect(self._add_label_at_default)
+        apply_text_btn.clicked.connect(self._apply_selected_label_style)
+        del_text_btn.clicked.connect(self._delete_selected_label)
+        for b in (place_btn, add_center_btn, apply_text_btn, del_text_btn):
+            text_buttons.addWidget(b)
+        btn_wrap = QWidget(); btn_wrap.setLayout(text_buttons)
+        text_layout.addWidget(btn_wrap)
+        self.labels_list = QComboBox()
+        self.labels_list.setPlaceholderText("No text labels yet")
+        self.labels_list.currentIndexChanged.connect(self._on_label_selected)
+        text_layout.addWidget(self.labels_list)
+        text_group.setContentLayout(text_layout)
+        props_layout.addWidget(text_group)
 
         split_group = CollapsibleSection("Split / Killa")
         split_layout = QVBoxLayout()
@@ -1532,6 +1590,7 @@ class MainWindow(QMainWindow):
         tool_menu.addAction("Delete Vertex", lambda: self._set_active_tool('delete_vertex'))
         tool_menu.addAction("Point", lambda: self._set_active_tool('point'))
         tool_menu.addAction("Line", lambda: self._set_active_tool('line'))
+        tool_menu.addAction("Text", lambda: self._set_active_tool('text'))
 
         if tool == 'line':
             line_menu = menu.addMenu("Line")
@@ -1562,6 +1621,12 @@ class MainWindow(QMainWindow):
         k_menu.addAction("Merge selected killas", self._merge_selected_killas)
         k_menu.addAction("Set selected killa name", self._set_selected_killa_name)
         k_menu.addAction("Export selected killa (PNG)", self._export_selected_killa_png)
+
+        t_menu = menu.addMenu("Text")
+        t_menu.addAction("Place text (click map)", lambda: self._set_active_tool('text'))
+        t_menu.addAction("Add text at (0,0)", self._add_label_at_default)
+        t_menu.addAction("Apply style to selected text", self._apply_selected_label_style)
+        t_menu.addAction("Delete selected text", self._delete_selected_label)
 
         menu.exec(global_pos)
 
@@ -1674,6 +1739,7 @@ class MainWindow(QMainWindow):
         self.canvas.selected_killa = None
         self.canvas.selected_cells = set()
         self._refresh_symbols_list()
+        self._refresh_labels_list()
         self._refresh_canvas()
         self._update_selection_label()
         self._set_status("Undo")
@@ -1688,6 +1754,7 @@ class MainWindow(QMainWindow):
         self.canvas.selected_killa = None
         self.canvas.selected_cells = set()
         self._refresh_symbols_list()
+        self._refresh_labels_list()
         self._refresh_canvas()
         self._update_selection_label()
         self._set_status("Redo")
@@ -2127,6 +2194,16 @@ class MainWindow(QMainWindow):
         self.canvas.show_killa_names = self.show_killa_names
         self._refresh_canvas()
 
+    def _toggle_rulers(self, checked: bool) -> None:
+        self.canvas.show_rulers = bool(checked)
+        self.canvas.ruler_unit = (self.ruler_unit_input.currentText() if hasattr(self, 'ruler_unit_input') else 'karam')
+        self.canvas.viewport().update()
+
+    def _on_ruler_unit_changed(self, text: str) -> None:
+        if hasattr(self, 'canvas'):
+            self.canvas.ruler_unit = (text or 'karam').strip().lower()
+            self.canvas.viewport().update()
+
     def _make_color_field(self, initial: str) -> tuple[QLineEdit, QWidget]:
         line = QLineEdit(initial)
         btn = QPushButton("Pick")
@@ -2207,6 +2284,8 @@ class MainWindow(QMainWindow):
             ("Delete Vertex tool", "delete vertex polyline point", lambda: self._set_active_tool('delete_vertex')),
             ("Point tool", "point tool cursor mark", lambda: self._set_active_tool('point')),
             ("Line tool", "line tool cursor draw", lambda: self._set_active_tool('line')),
+            ("Text tool", "text label place write font", lambda: self._set_active_tool('text')),
+            ("Delete selected text", "delete text label", self._delete_selected_label),
             ("Delete selected polyline vertex", "delete vertex line point", self._delete_selected_vertex),
             ("Finish line", "finish line drawing", self._finish_line_drawing),
             ("Cancel line", "cancel line drawing", self._cancel_line_drawing),
@@ -2268,6 +2347,118 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'move_symbol_mode_btn'):
             self.move_symbol_mode_btn.setChecked(not self.move_symbol_mode_btn.isChecked())
 
+    def _label_style_from_form(self) -> dict:
+        def _f(key, default):
+            try:
+                return float(self.label_size_input.text().strip()) if key == 'font_size' else float(self.label_rotation_input.text().strip())
+            except Exception:
+                return default
+        from PySide6.QtGui import QColor
+        color = self.label_color_input.text().strip() or '#111827'
+        if not QColor(color).isValid():
+            color = '#111827'
+        return {
+            'text': self.label_text_input.text(),
+            'font_family': self.label_font_input.currentText() or 'Arial',
+            'font_size': _f('font_size', 10.0),
+            'bold': bool(self.label_bold_cb.isChecked()),
+            'italic': bool(self.label_italic_cb.isChecked()),
+            'color': color,
+            'rotation': _f('rotation', 0.0),
+        }
+
+    def _refresh_labels_list(self) -> None:
+        if not hasattr(self, 'labels_list'):
+            return
+        self.labels_list.blockSignals(True)
+        self.labels_list.clear()
+        for idx, lbl in enumerate(getattr(self._project, 'labels', None) or []):
+            self.labels_list.addItem(f"{idx+1}: {lbl.text[:40]}", idx)
+        sel = getattr(self.canvas, 'selected_label_index', None)
+        if sel is not None and 0 <= sel < self.labels_list.count():
+            self.labels_list.setCurrentIndex(sel)
+        self.labels_list.blockSignals(False)
+
+    def _on_canvas_label_selected(self, index) -> None:
+        self._refresh_labels_list()
+        if index is not None and 0 <= index < len(getattr(self._project, 'labels', None) or []):
+            lbl = self._project.labels[index]
+            self.label_text_input.setText(str(lbl.text or ''))
+            self.label_color_input.setText(str(lbl.color or '#111827'))
+            self.label_rotation_input.setText(str(lbl.rotation))
+            self.label_size_input.setText(str(lbl.font_size))
+            self.label_bold_cb.setChecked(bool(lbl.bold))
+            self.label_italic_cb.setChecked(bool(lbl.italic))
+            fi = self.label_font_input.findText(str(lbl.font_family or 'Arial'))
+            if fi >= 0:
+                self.label_font_input.setCurrentIndex(fi)
+            self._set_status(f"Selected text label {index+1}")
+
+    def _on_label_selected(self, index: int) -> None:
+        idx = self.labels_list.itemData(index)
+        if idx is None:
+            return
+        self.canvas.selected_label_index = int(idx)
+        self.canvas.selected_symbol_index = None
+        self._on_canvas_label_selected(int(idx))
+        self._refresh_canvas()
+
+    def _create_label_at(self, x_karam, y_karam) -> None:
+        from decimal import Decimal
+        from shajra.models.project import MapLabel
+        style = self._label_style_from_form()
+        if not style['text'].strip():
+            QMessageBox.warning(self, "Empty text", "Enter text in 'Text / Labels' -> Text first.")
+            return
+        self._push_undo()
+        lbl = MapLabel(
+            text=style['text'], x_karam=Decimal(str(x_karam)), y_karam=Decimal(str(y_karam)),
+            font_family=style['font_family'], font_size=style['font_size'],
+            bold=style['bold'], italic=style['italic'], color=style['color'], rotation=style['rotation'],
+        )
+        self._project.labels.append(lbl)
+        self.canvas.selected_label_index = len(self._project.labels) - 1
+        self._refresh_labels_list()
+        self._refresh_canvas()
+        self._set_status(f"Placed text label: {lbl.text[:40]}")
+
+    def _on_canvas_text(self, info: dict) -> None:
+        self._create_label_at(info.get('x_karam', 0), info.get('y_karam', 0))
+
+    def _add_label_at_default(self) -> None:
+        self._create_label_at(0, 0)
+
+    def _apply_selected_label_style(self) -> None:
+        idx = getattr(self.canvas, 'selected_label_index', None)
+        if idx is None or not (0 <= idx < len(getattr(self._project, 'labels', None) or [])):
+            QMessageBox.warning(self, "No text selected", "Select a text label on canvas or in 'Text / Labels'.")
+            return
+        self._push_undo()
+        lbl = self._project.labels[idx]
+        style = self._label_style_from_form()
+        lbl.text = style['text']
+        lbl.font_family = style['font_family']
+        lbl.font_size = style['font_size']
+        lbl.bold = style['bold']
+        lbl.italic = style['italic']
+        lbl.color = style['color']
+        lbl.rotation = style['rotation']
+        self._refresh_labels_list()
+        self._refresh_canvas()
+        self._set_status(f"Updated text label {idx+1}")
+
+    def _delete_selected_label(self) -> None:
+        idx = getattr(self.canvas, 'selected_label_index', None)
+        if idx is None or not (0 <= idx < len(getattr(self._project, 'labels', None) or [])):
+            QMessageBox.warning(self, "No text selected", "Select a text label first.")
+            return
+        self._push_undo()
+        self._project.labels.pop(idx)
+        self.canvas.selected_label_index = None
+        self._refresh_labels_list()
+        self._refresh_canvas()
+        self._set_status("Deleted text label")
+
     def _set_active_tool(self, tool: str) -> None:
         tool = (tool or 'select').lower()
         # sync toolbar buttons
@@ -2294,13 +2485,15 @@ class MainWindow(QMainWindow):
         self.canvas.set_symbol_move(tool == 'move', snap)
         self.canvas.set_vertex_insert(tool == 'insert_vertex', snap)
         self.canvas.set_vertex_delete(tool == 'delete_vertex')
+        self.canvas.set_text_placement(tool == 'text', snap)
         labels = {
             'select': 'Select tool',
-            'move': 'Move tool (drag symbol/vertex)',
+            'move': 'Move tool (drag symbol/vertex/text)',
             'insert_vertex': 'Insert Vertex tool (click polyline segment)',
             'delete_vertex': 'Delete Vertex tool (click polyline vertex)',
             'point': 'Point placement tool',
             'line': 'Line drawing tool',
+            'text': 'Text tool (click map to place text)',
         }
         self._set_status(f"{labels.get(tool,'Select tool')} active")
 
@@ -2353,6 +2546,7 @@ class MainWindow(QMainWindow):
             'tool_delete_vertex': lambda: self._set_active_tool('delete_vertex'),
             'tool_point': lambda: self._set_active_tool('point'),
             'tool_line': lambda: self._set_active_tool('line'),
+            'tool_text': lambda: self._set_active_tool('text'),
         }
         for key, fn in mapping.items():
             seq = (self._shortcuts.get(key) or '').strip()
