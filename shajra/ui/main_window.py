@@ -261,12 +261,52 @@ class MainWindow(QMainWindow):
         find_btn.triggered.connect(self._find_square_or_killa)
 
         toolbar.addSeparator()
-        self.tool_select_action = toolbar.addAction("?")
-        self.tool_move_action = toolbar.addAction("?")
-        self.tool_insert_vertex_action = toolbar.addAction("??")
-        self.tool_delete_vertex_action = toolbar.addAction("??")
-        self.tool_point_action = toolbar.addAction("?")
-        self.tool_line_action = toolbar.addAction("?")
+        def _icon(kind: str):
+            from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor, QPolygonF
+            from PySide6.QtCore import QPointF, Qt as _Qt
+            pm = QPixmap(24, 24)
+            pm.fill(_Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            pen = QPen(QColor('#1f2937')); pen.setWidthF(1.8); p.setPen(pen)
+            if kind == 'select':
+                # arrow cursor
+                poly = QPolygonF([QPointF(5,3), QPointF(5,19), QPointF(9.5,14.5), QPointF(13,20), QPointF(15,19), QPointF(11.5,13.5), QPointF(17,13.5)])
+                p.setBrush(QColor('#e5e7eb')); p.drawPolygon(poly)
+            elif kind == 'move':
+                p.drawLine(12,4,12,20); p.drawLine(4,12,20,12)
+                for pts in [ [(12,3),(9,6),(15,6)], [(12,21),(9,18),(15,18)], [(3,12),(6,9),(6,15)], [(21,12),(18,9),(18,15)] ]:
+                    poly = QPolygonF([QPointF(float(x), float(y)) for (x,y) in pts])
+                    p.setBrush(QColor('#1f2937')); p.drawPolygon(poly)
+            elif kind == 'insert_vertex':
+                p.drawLine(4,16,12,8); p.drawLine(12,8,20,16)
+                p.setBrush(QColor('#1f2937'))
+                for x,y in [(4,16),(12,8),(20,16)]: p.drawEllipse(QPointF(x,y),1.8,1.8)
+                pen2 = QPen(QColor('#16a34a')); pen2.setWidthF(1.8); p.setPen(pen2)
+                p.drawLine(18,4,18,10); p.drawLine(15,7,21,7)
+            elif kind == 'delete_vertex':
+                p.drawLine(4,16,12,8); p.drawLine(12,8,20,16)
+                p.setBrush(QColor('#1f2937'))
+                for x,y in [(4,16),(12,8),(20,16)]: p.drawEllipse(QPointF(x,y),1.8,1.8)
+                pen2 = QPen(QColor('#dc2626')); pen2.setWidthF(1.8); p.setPen(pen2)
+                p.drawLine(15,7,21,7)
+            elif kind == 'point':
+                p.setBrush(QColor('#2563eb')); p.setPen(QPen(QColor('#1d4ed8'),1.2)); p.drawEllipse(QPointF(12,12),4.5,4.5)
+            elif kind == 'line':
+                p.drawLine(4,18,10,10); p.drawLine(10,10,20,6)
+                p.setBrush(QColor('#1f2937'))
+                for x,y in [(4,18),(10,10),(20,6)]: p.drawEllipse(QPointF(x,y),1.8,1.8)
+            else:
+                p.drawRect(4,4,16,16)
+            p.end()
+            return QIcon(pm)
+
+        self.tool_select_action = toolbar.addAction(_icon('select'), "Select")
+        self.tool_move_action = toolbar.addAction(_icon('move'), "Move")
+        self.tool_insert_vertex_action = toolbar.addAction(_icon('insert_vertex'), "Insert Vertex")
+        self.tool_delete_vertex_action = toolbar.addAction(_icon('delete_vertex'), "Delete Vertex")
+        self.tool_point_action = toolbar.addAction(_icon('point'), "Point")
+        self.tool_line_action = toolbar.addAction(_icon('line'), "Line")
         self._tool_actions = {
             'select': self.tool_select_action,
             'move': self.tool_move_action,
@@ -288,7 +328,8 @@ class MainWindow(QMainWindow):
             a.setToolTip(tool_tips.get(name, name))
             a.setStatusTip(tool_tips.get(name, name))
         self.tool_select_action.setChecked(True)
-        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+
         self.tool_select_action.triggered.connect(lambda checked: self._set_active_tool('select'))
         self.tool_move_action.triggered.connect(lambda checked: self._set_active_tool('move' if checked else 'select'))
         self.tool_insert_vertex_action.triggered.connect(lambda checked: self._set_active_tool('insert_vertex' if checked else 'select'))
@@ -301,10 +342,13 @@ class MainWindow(QMainWindow):
         export_png = export_menu.addAction("Export PNG...")
         export_jpg = export_menu.addAction("Export JPG...")
         export_pdf = export_menu.addAction("Export PDF...")
+        export_menu.addSeparator()
+        export_sel_png = export_menu.addAction("Export selected killa (PNG)...")
         export_svg.triggered.connect(self._export_svg)
         export_png.triggered.connect(self._export_png)
         export_jpg.triggered.connect(self._export_jpg)
         export_pdf.triggered.connect(self._export_pdf)
+        export_sel_png.triggered.connect(self._export_selected_killa_png)
 
         # ---------- helper ----------
         def make_scroll(widget: QWidget, min_width: int = 280) -> QScrollArea:
@@ -1510,6 +1554,7 @@ class MainWindow(QMainWindow):
         k_menu.addAction("Split selected killa by drawn line", self._split_selected_killa_by_line)
         k_menu.addAction("Merge selected killas", self._merge_selected_killas)
         k_menu.addAction("Set selected killa name", self._set_selected_killa_name)
+        k_menu.addAction("Export selected killa (PNG)", self._export_selected_killa_png)
 
         menu.exec(global_pos)
 
@@ -2162,6 +2207,7 @@ class MainWindow(QMainWindow):
             ("Toggle measurements", "show measurements dimensions", self._toggle_measurements),
             ("Export SVG", "export svg", self._export_svg),
             ("Export PNG", "export png", self._export_png),
+            ("Export selected killa (PNG)", "export selected killa crop png", self._export_selected_killa_png),
             ("Export JPG", "export jpg", self._export_jpg),
             ("Export PDF", "export pdf", self._export_pdf),
             ("Save workspace layout", "workspace save layout dock", self._save_workspace_layout),
@@ -2403,6 +2449,51 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export failed", f"Could not save: {path}")
             return
         self._set_status(f"Exported {fmt.upper()}: {path}")
+
+    def _export_selected_killa_png(self) -> None:
+        """Export only the selected killa (tight crop, PNG)."""
+        sq_no = self.canvas.selected_square
+        k_no = self.canvas.selected_killa
+        if sq_no is None or not k_no:
+            QMessageBox.warning(self, "No killa selected", "Select a killa first, then use Export selected killa (PNG).")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export selected killa (PNG)", str(Path.home() / f"killa_{sq_no}_{str(k_no).replace('/','-')}.png"), "PNG (*.png)")
+        if not path:
+            return
+        # Render without selection highlight, then crop to killa bounds
+        sel_sq, sel_k, sel_cells = self.canvas.selected_square, self.canvas.selected_killa, set(getattr(self.canvas, 'selected_cells', set()))
+        self.canvas.selected_square = None
+        self.canvas.selected_killa = None
+        self.canvas.selected_cells = set()
+        self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+
+        rect = self.canvas.killa_scene_rect(self._project, sq_no, k_no)
+        if rect is None or rect.isNull():
+            self.canvas.selected_square, self.canvas.selected_killa, self.canvas.selected_cells = sel_sq, sel_k, sel_cells
+            self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+            QMessageBox.warning(self, "Export failed", "Could not determine selected killa bounds.")
+            return
+        rect = rect.adjusted(-20, -20, 20, 20)
+
+        from PySide6.QtCore import QSize
+        from PySide6.QtGui import QImage, QPainter, QColor
+        scale = 4
+        image = QImage(QSize(max(1, int(rect.width() * scale)), max(1, int(rect.height() * scale))), QImage.Format.Format_ARGB32)
+        image.fill(QColor("white"))
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        self.canvas._scene.render(painter, target=rect.translated(-rect.x(), -rect.y()), source=rect)
+        painter.end()
+        ok = image.save(path, "PNG")
+
+        # restore selection
+        self.canvas.selected_square, self.canvas.selected_killa, self.canvas.selected_cells = sel_sq, sel_k, sel_cells
+        self.canvas.render_project(self._project, self._measurement_unit(), self.show_measurements)
+        if not ok:
+            QMessageBox.warning(self, "Export failed", "Could not save PNG file.")
+            return
+        self._set_status(f"Exported selected killa to {path}")
 
     def _export_png(self) -> None:
         self._export_image("png")

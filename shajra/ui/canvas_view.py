@@ -1148,6 +1148,30 @@ class ShajraCanvasView(QGraphicsView):
         text.setPos(lx - 4, ly - 4)
         self._scene.addItem(text)
 
+    def killa_scene_rect(self, project: ShajraProject, square_number: int, killa_number: str):
+        from PySide6.QtCore import QRectF
+        sq = next((s for s in project.squares if int(s.number) == int(square_number)), None)
+        if sq is None:
+            return None
+        k = next((kk for kk in sq.killas if str(kk.number) == str(killa_number)), None)
+        if k is None:
+            return None
+        grid = project.grid
+        x0 = float(sq.grid_col) * float(grid.square_width_karams)
+        y0 = float(sq.grid_row) * float(grid.square_height_karams)
+        pts = getattr(k, 'polygon_points', None) or []
+        if pts:
+            xs = [x0 + float(p.get('x', 0)) for p in pts]
+            ys = [y0 + float(p.get('y', 0)) for p in pts]
+            if xs and ys:
+                return QRectF(min(xs), min(ys), max(xs)-min(xs), max(ys)-min(ys))
+        # rect fallback
+        kx = x0 + float(k.col) * float(grid.killa_size_karams) + float(getattr(k, 'x_offset_karams', 0) or 0)
+        ky = y0 + float(k.row) * float(grid.killa_size_karams) + float(getattr(k, 'y_offset_karams', 0) or 0)
+        kw = float(getattr(k, 'width_karams', grid.killa_size_karams) or grid.killa_size_karams)
+        kh = float(getattr(k, 'height_karams', grid.killa_size_karams) or grid.killa_size_karams)
+        return QRectF(kx, ky, kw, kh)
+
     def _format_measurement(self, karams_value, project: ShajraProject, measurement_unit: str) -> str:
         if measurement_unit == "feet":
             value = karams_value * project.scale.karam_feet
