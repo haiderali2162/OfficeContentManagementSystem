@@ -163,6 +163,8 @@ class MapLabel:
     background_color: str = ""
     background_opacity: int = 100  # 0-100
     padding: float = 2.0  # pt around text box
+    box_width_karam: Decimal = Decimal("0")  # 0 = auto width text frame
+    box_height_karam: Decimal = Decimal("0")  # 0 = auto height text frame
     locked: bool = False
     visible: bool = True
     layer_name: str = ""

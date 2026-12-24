@@ -1,4 +1,4 @@
-"""Help / User Manual page with search (Flet 1.0.4 compatible)."""
+﻿"""Help / User Manual page with search (Flet 1.0.4 compatible)."""
 
 from __future__ import annotations
 
@@ -68,7 +68,9 @@ SECTIONS: list[dict[str, str]] = [
             "? Merge: Ctrl+click select split parts in the same square, then use 'Merge selected killas'.\n"
             "? Boundary/cut: select square, set boundary sides and optional straight cut distance, then Apply.\n"
             "? Rulers & guides: Right dock Properties / Palettes -> Scale / Display: Show rulers / crosshair, Show guide lines, Snap to guides, Ruler unit, Add/Remove/Clear guide. Right-click top/left ruler to add a guide; drag a guide line on canvas (Select/Move tool) to reposition.\n"
-            "? Text / labels (text layers): Top toolbar Text (Ctrl+7) and Right dock Properties / Palettes -> Text / Labels. Tabs: Text (multi-line text, layer name, X/Y karam + Set position, Place text (click map), Add text at left, Apply style to selected text, Duplicate text, Delete selected text, Layers list); Character (editable font, size, color + Pick, bold/italic/underline/strikethrough, caps, superscript/subscript, tracking, horizontal scale, opacity); Paragraph (alignment, line spacing/leading, rotation, padding); Effects / Layer (visible, lock, background color/opacity, outline color/width, shadow color/dx/dy/blur, Bring text layer forward, Send text layer backward). Locked layers cannot be moved or edited; hidden layers are not drawn or selected.\n"
+            "? Border units: Right dock Properties / Palettes -> Scale / Display -> Show border units (square/killa) (default OFF). Shortcut Ctrl+Shift+M (Command Palette / Keyboard Shortcuts).\n"
+            "? Squares per row: Right dock Properties / Palettes -> Scale / Display -> Squares per row (layout) (spinbox 1-200). Add N squares / quick add uses this row width with serpentine wrapping to next rows.\n"
+            "? Text / labels (text layers): Top toolbar Text (Ctrl+7) and Right dock Properties / Palettes -> Text / Labels. Tabs: Text (multi-line text, layer name, X/Y karam + Set position, Frame W/H karam 0=auto + Auto size frame, Place/Add/Apply/Duplicate/Delete, Layers list); Character (editable font, size, color + Pick, bold/italic/underline/strikethrough, caps, superscript/subscript, tracking, horizontal scale, opacity); Paragraph (alignment, line spacing/leading, rotation, padding); Effects / Layer (visible, lock, background color/opacity, outline color/width, shadow color/dx/dy/blur, Bring forward/Send backward). On canvas: drag selected text to move, drag corner handle to resize frame, drag top handle to rotate. Locked layers cannot be moved/edited; hidden layers are not drawn/selected.\n"
             "? Killa names & Find: Right dock Properties / Palettes -> Split / Killa -> Killa name / Set selected killa name; Scale / Display -> Show killa names; Top toolbar Find: (Ctrl+F) searches square/killa number or name.\n"
             "? Workspace: drag docks (Tools/Properties/Info), use View menu to show/hide panels, and Workspace menu to Save/Load/Reset layout.\n"
             "? Command palette: double-press Shift or Ctrl+Shift+P (Top toolbar Command Palette). Every Shajra feature is listed and searchable here.\n"

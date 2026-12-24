@@ -154,7 +154,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("clear_square_cut", "Clear square cut", "square cut clear", ""),
 
     # Display / rulers / guides
-    ("toggle_measurements", "Toggle measurements", "show hide measurements dimensions", "Ctrl+Shift+M"),
+    ("toggle_measurements", "Toggle border units (square/killa)", "show hide measurements dimensions border units ruler", "Ctrl+Shift+M"),
     ("toggle_killa_names", "Show/hide killa names", "killa name display toggle", ""),
     ("toggle_rulers", "Rulers / crosshair ON/OFF", "ruler on off show hide crosshair", "Ctrl+R"),
     ("toggle_guides", "Guide lines ON/OFF", "guide lines on off show hide", "Ctrl+G"),
@@ -201,6 +201,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("raise_selected_label", "Bring text layer forward", "text layer order raise front", ""),
     ("lower_selected_label", "Send text layer backward", "text layer order lower back", ""),
     ("set_label_position", "Set selected text layer position (X/Y)", "text label position karam", ""),
+    ("auto_size_label_frame", "Auto-size selected text frame", "text frame box width height auto", ""),
     ("focus_label_layer_name", "Focus: Text layer name", "text layer name", ""),
     ("focus_label_style", "Focus: Text style (font/character)", "character font style bold italic underline", ""),
     ("focus_label_paragraph", "Focus: Text paragraph (align/leading)", "paragraph alignment justification leading", ""),
@@ -669,13 +670,18 @@ class MainWindow(QMainWindow):
         self.square_color_input, square_color_wrap = self._make_color_field("#D32F2F")
         self.killa_color_input, killa_color_wrap = self._make_color_field("#222222")
         self.boundary_color_input, boundary_color_wrap = self._make_color_field("#1565C0")
-        self.row_width_input = QLineEdit("5")
+        self.row_width_input = QSpinBox()
+        self.row_width_input.setMinimum(1)
+        self.row_width_input.setMaximum(200)
+        self.row_width_input.setValue(5)
+        self.row_width_input.setToolTip("How many squares per row when adding/re-layout (serpentine).")
         self.measure_unit_input = QComboBox()
         self.measure_unit_input.addItems(["Karams", "Feet"])
         self.measure_unit_input.currentTextChanged.connect(lambda _: self._refresh_canvas())
-        self.show_measurements = True
-        self.show_measurements_btn = QPushButton("Hide measurements")
-        self.show_measurements_btn.clicked.connect(self._toggle_measurements)
+        self.show_measurements = False
+        self.show_measurements_cb = QCheckBox("Show border units (square/killa)")
+        self.show_measurements_cb.setChecked(False)
+        self.show_measurements_cb.toggled.connect(self._toggle_measurements)
         self.show_killa_names = False
         self.show_killa_names_cb = QCheckBox("Show killa names")
         self.show_killa_names_cb.toggled.connect(self._toggle_killa_names)
@@ -697,7 +703,7 @@ class MainWindow(QMainWindow):
         scale_form.addRow("Boundary line color", boundary_color_wrap)
         scale_form.addRow("Squares per row (layout)", self.row_width_input)
         scale_form.addRow("Measurement unit", self.measure_unit_input)
-        scale_form.addRow("", self.show_measurements_btn)
+        scale_form.addRow("", self.show_measurements_cb)
         scale_form.addRow("", self.show_killa_names_cb)
         scale_form.addRow("", self.show_rulers_cb)
         scale_form.addRow("", self.show_guides_cb)
@@ -876,6 +882,18 @@ class MainWindow(QMainWindow):
         label_pos_row.addWidget(self.label_set_pos_btn)
         label_pos_wrap = QWidget(); label_pos_wrap.setLayout(label_pos_row)
         t_content_layout.addWidget(label_pos_wrap)
+        label_box_row = QHBoxLayout()
+        self.label_box_w_input = QLineEdit("0")
+        self.label_box_h_input = QLineEdit("0")
+        self.label_box_auto_btn = QPushButton("Auto size frame")
+        self.label_box_auto_btn.clicked.connect(self._auto_size_selected_label_frame)
+        label_box_row.addWidget(QLabel("Frame W (karam, 0=auto)"))
+        label_box_row.addWidget(self.label_box_w_input)
+        label_box_row.addWidget(QLabel("H"))
+        label_box_row.addWidget(self.label_box_h_input)
+        label_box_row.addWidget(self.label_box_auto_btn)
+        label_box_wrap = QWidget(); label_box_wrap.setLayout(label_box_row)
+        t_content_layout.addWidget(label_box_wrap)
         text_buttons = QHBoxLayout()
         place_btn = QPushButton("Place text (click map)")
         add_center_btn = QPushButton("Add text at left")
@@ -1179,6 +1197,7 @@ class MainWindow(QMainWindow):
         self._load_project_to_form()
         self._refresh_canvas()
         self._update_selection_label()
+        self._apply_hover_styles()
         self._set_status("New project")
 
     def _load_project_to_form(self) -> None:
@@ -1256,7 +1275,10 @@ class MainWindow(QMainWindow):
 
     def _row_width(self) -> int:
         try:
-            value = int(self.row_width_input.text().strip() or "5")
+            if hasattr(self.row_width_input, "value"):
+                value = int(self.row_width_input.value())
+            else:
+                value = int(self.row_width_input.text().strip() or "5")
         except Exception:
             value = 5
         return max(1, value)
@@ -2481,9 +2503,16 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self._set_status("Squares cleared")
 
-    def _toggle_measurements(self) -> None:
-        self.show_measurements = not self.show_measurements
-        self.show_measurements_btn.setText("Show measurements" if not self.show_measurements else "Hide measurements")
+    def _toggle_measurements(self, checked=None) -> None:
+        if isinstance(checked, bool):
+            self.show_measurements = checked
+        else:
+            self.show_measurements = not self.show_measurements
+            cb = getattr(self, "show_measurements_cb", None)
+            if cb is not None:
+                cb.blockSignals(True)
+                cb.setChecked(self.show_measurements)
+                cb.blockSignals(False)
         self._refresh_canvas()
 
     def _toggle_killa_names(self, checked: bool) -> None:
@@ -2709,6 +2738,7 @@ class MainWindow(QMainWindow):
             "raise_selected_label": self._raise_selected_label,
             "lower_selected_label": self._lower_selected_label,
             "set_label_position": self._set_selected_label_position,
+            "auto_size_label_frame": self._auto_size_selected_label_frame,
             "focus_label_layer_name": focus("label_layer_name_input"),
             "focus_label_style": lambda: self._focus_text_tab("Character", "label_font_input"),
             "focus_label_paragraph": lambda: self._focus_text_tab("Paragraph", "label_align_input"),
@@ -2776,6 +2806,7 @@ class MainWindow(QMainWindow):
             self.move_symbol_mode_btn.setChecked(not self.move_symbol_mode_btn.isChecked())
 
     def _label_style_from_form(self) -> dict:
+        from decimal import Decimal
         from shajra.services.label_style import normalize_label_style
 
         def _f(field, default):
@@ -2820,6 +2851,13 @@ class MainWindow(QMainWindow):
         style = normalize_label_style(values)
         style["text"] = values["text"]
         style["layer_name"] = values["layer_name"]
+        def _d(field, default='0'):
+            try:
+                return Decimal((field.text() or '').strip() or default)
+            except Exception:
+                return Decimal(default)
+        style["box_width_karam"] = max(Decimal('0'), _d(self.label_box_w_input, '0'))
+        style["box_height_karam"] = max(Decimal('0'), _d(self.label_box_h_input, '0'))
         return style
 
     def _load_label_to_form(self, lbl) -> None:
@@ -2835,6 +2873,8 @@ class MainWindow(QMainWindow):
         self.label_strike_cb.setChecked(bool(getattr(lbl, 'strike_out', False)))
         self.label_x_input.setText(str(lbl.x_karam))
         self.label_y_input.setText(str(lbl.y_karam))
+        self.label_box_w_input.setText(str(getattr(lbl, 'box_width_karam', 0) or 0))
+        self.label_box_h_input.setText(str(getattr(lbl, 'box_height_karam', 0) or 0))
         caps_map = {"upper": "UPPERCASE", "small": "Small caps"}
         self.label_caps_input.setCurrentText(caps_map.get(str(getattr(lbl, 'caps', 'normal')), "Normal"))
         vert_map = {"super": "Superscript", "sub": "Subscript"}
@@ -2960,6 +3000,24 @@ class MainWindow(QMainWindow):
         self._refresh_labels_list()
         self._refresh_canvas()
         self._set_status(f"Updated text layer {idx+1}")
+
+    def _auto_size_selected_label_frame(self) -> None:
+        idx = self._selected_label_index()
+        if idx is None:
+            QMessageBox.warning(self, "No text selected", "Select a text label first.")
+            return
+        lbl = self._project.labels[idx]
+        if bool(getattr(lbl, 'locked', False)):
+            QMessageBox.warning(self, "Locked layer", "Unlock this text layer before editing it.")
+            return
+        self._push_undo()
+        from decimal import Decimal
+        lbl.box_width_karam = Decimal('0')
+        lbl.box_height_karam = Decimal('0')
+        self.label_box_w_input.setText('0')
+        self.label_box_h_input.setText('0')
+        self._refresh_canvas()
+        self._set_status('Text frame set to auto size')
 
     def _duplicate_selected_label(self) -> None:
         from dataclasses import replace
@@ -3216,6 +3274,22 @@ class MainWindow(QMainWindow):
             if btns.buttonRole(b) == QDialogButtonBox.ButtonRole.ResetRole:
                 b.clicked.connect(restore)
         dlg.exec()
+
+    def _apply_hover_styles(self) -> None:
+        self.setStyleSheet(
+            """
+            QPushButton:hover { background-color: #e8f0fe; border: 1px solid #7da2d6; }
+            QPushButton:pressed { background-color: #dbeafe; }
+            QPushButton:checked { background-color: #dbeafe; border: 1px solid #5b8fd6; }
+            QToolButton:hover { background-color: #e8f0fe; border: 1px solid #7da2d6; }
+            QLineEdit:hover, QPlainTextEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {
+                border: 1px solid #7da2d6;
+                background-color: #fbfdff;
+            }
+            QCheckBox:hover { color: #1d4ed8; }
+            QHeaderView::section { padding: 4px; }
+            """
+        )
 
     def _export_image(self, fmt: str) -> None:
         """Export current canvas to PNG/JPG."""

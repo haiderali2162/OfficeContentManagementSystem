@@ -52,6 +52,8 @@ class ShajraCanvasView(QGraphicsView):
         self.selected_label_index: int | None = None
         self._drag_label_index: int | None = None
         self._drag_label_last_scene = None
+        self._label_handle_scene: dict[int, dict[str, QPointF]] = {}
+        self._drag_label_handle = None  # ('resize'|'rotate', index)
         self.show_rulers = False
         self.show_guides = True
         self.snap_to_guides = True
@@ -181,6 +183,7 @@ class ShajraCanvasView(QGraphicsView):
         self._measurement_unit = measurement_unit
         self._show_measurements = show_measurements
         self._scene.clear()
+        self._label_handle_scene = {}
         grid = project.grid
         for square in project.squares:
             self._draw_square(square, grid, project, measurement_unit, show_measurements)
@@ -318,6 +321,45 @@ class ShajraCanvasView(QGraphicsView):
                 except Exception:
                     pass
                 self._scene.addItem(sel)
+                # Resize + rotate handles (scene-space, drawn after transform via item group)
+                try:
+                    from PySide6.QtGui import QTransform
+                    tr = QTransform()
+                    tr.translate(float(lbl.x_karam), float(lbl.y_karam))
+                    tr.rotate(float(getattr(lbl, 'rotation', 0.0) or 0.0))
+                    corners = {
+                        'resize': tr.map(br.bottomRight()),
+                        'rotate': tr.map(QPointF(br.center().x(), br.top() - 10)),
+                    }
+                    self._label_handle_scene = getattr(self, '_label_handle_scene', {})
+                    self._label_handle_scene[idx] = corners
+                    # rotate stem
+                    stem = self._scene.addLine(tr.map(QPointF(br.center().x(), br.top())).x(),
+                                               tr.map(QPointF(br.center().x(), br.top())).y(),
+                                               corners['rotate'].x(), corners['rotate'].y(),
+                                               QPen(QColor('#2563EB'), 1.0))
+                    # rotate handle
+                    rh = QGraphicsRectItem(corners['rotate'].x()-3, corners['rotate'].y()-3, 6, 6)
+                    rh.setPen(QPen(QColor('#2563EB'), 1.0)); rh.setBrush(QBrush(QColor('#FFFFFF')))
+                    self._scene.addItem(rh)
+                    # resize handle
+                    rs = QGraphicsRectItem(corners['resize'].x()-3, corners['resize'].y()-3, 6, 6)
+                    rs.setPen(QPen(QColor('#2563EB'), 1.0)); rs.setBrush(QBrush(QColor('#DBEAFE')))
+                    self._scene.addItem(rs)
+                except Exception:
+                    pass
+
+    def _hit_test_label_handle(self, scene_x: float, scene_y: float):
+        # Returns ('resize'|'rotate', index) or None
+        best = None
+        best_d = 2.5
+        for idx, handles in (getattr(self, '_label_handle_scene', None) or {}).items():
+            for kind, pt in handles.items():
+                d = ((float(pt.x()) - scene_x) ** 2 + (float(pt.y()) - scene_y) ** 2) ** 0.5
+                if d <= best_d:
+                    best_d = d
+                    best = (kind, idx)
+        return best
 
     def _hit_test_label(self, project: ShajraProject, scene_x: float, scene_y: float) -> int | None:
         from shajra.ui.label_render import label_scene_bounding_rect
@@ -645,13 +687,18 @@ class ShajraCanvasView(QGraphicsView):
             t.setPos(ix, iy - 2)
             self._scene.addItem(t)
 
+    def _event_viewport_position(self, event) -> QPointF:
+        if hasattr(event, "position"):
+            return event.position()
+        return QPointF(event.pos())
+
     def _event_scene_position(self, event) -> QPointF:
         # PySide6's mapToScene only accepts integer QPoint; use the viewport
         # transform directly so sub-karam click precision is preserved.
         inverted, ok = self.viewportTransform().inverted()
         if not ok:
             return QPointF(0, 0)
-        return inverted.map(event.position())
+        return inverted.map(self._event_viewport_position(event))
 
     def mouseMoveEvent(self, event):  # type: ignore[override]
         try:
@@ -670,6 +717,35 @@ class ShajraCanvasView(QGraphicsView):
                 raw_val = Decimal(str(pos_s.x() if str(getattr(guide, 'orientation', '')).lower() == 'vertical' else pos_s.y()))
                 guide.position_karam = snap_karam(raw_val, getattr(self, 'snap_karams', None))
                 self.viewport().update()
+            return
+
+        # Drag resize/rotate text label handle
+        if self.symbol_move_enabled and self._drag_label_handle is not None and self._drag_label_last_scene is not None:
+            project = getattr(self, '_project', None)
+            kind, idx = self._drag_label_handle
+            if project is not None and 0 <= idx < len(getattr(project, 'labels', None) or []):
+                lbl = project.labels[idx]
+                if not bool(getattr(lbl, 'locked', False)):
+                    pos_s = self._event_scene_position(event)
+                    if kind == 'rotate':
+                        import math
+                        cx = float(lbl.x_karam)
+                        cy = float(lbl.y_karam)
+                        ang = math.degrees(math.atan2(float(pos_s.y()) - cy, float(pos_s.x()) - cx))
+                        # handle is above top-center, so add 90 degrees
+                        lbl.rotation = round(ang + 90.0, 2)
+                    elif kind == 'resize':
+                        from PySide6.QtGui import QTransform
+                        from decimal import Decimal
+                        inv, ok = QTransform().rotate(float(getattr(lbl, 'rotation', 0.0) or 0.0)).inverted()
+                        if ok:
+                            local = inv.map(QPointF(float(pos_s.x()) - float(lbl.x_karam), float(pos_s.y()) - float(lbl.y_karam)))
+                            new_w = max(Decimal('1'), snap_karam(Decimal(str(local.x())), getattr(self, 'snap_karams', None)))
+                            new_h = max(Decimal('1'), snap_karam(Decimal(str(local.y())), getattr(self, 'snap_karams', None)))
+                            lbl.box_width_karam = new_w
+                            lbl.box_height_karam = new_h
+                    self._drag_label_last_scene = (float(pos_s.x()), float(pos_s.y()))
+                    self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
             return
 
         # Drag-move a free text label
@@ -800,6 +876,14 @@ class ShajraCanvasView(QGraphicsView):
             self.viewport().update()
             event.accept()
             return
+        if self._drag_label_handle is not None:
+            kind, idx = self._drag_label_handle
+            self._drag_label_handle = None
+            self._drag_label_last_scene = None
+            if self.symbol_drag_end_callback:
+                self.symbol_drag_end_callback(idx)
+            event.accept()
+            return
         if self._drag_label_index is not None:
             idx = self._drag_label_index
             self._drag_label_index = None
@@ -834,7 +918,7 @@ class ShajraCanvasView(QGraphicsView):
 
     def contextMenuEvent(self, event):  # type: ignore[override]
         if getattr(self, 'show_rulers', False) and getattr(self, 'show_guides', True):
-            vp_pt = event.position()
+            vp_pt = self._event_viewport_position(event)
             vx, vy = float(vp_pt.x()), float(vp_pt.y())
             if vx <= 28 or vy <= 28:
                 if vy <= 28 and vx > 28:
@@ -899,7 +983,7 @@ class ShajraCanvasView(QGraphicsView):
             getattr(self, 'vertex_insert_enabled', False),
             getattr(self, 'vertex_delete_enabled', False),
         )):
-            vp_pt = event.position()
+            vp_pt = self._event_viewport_position(event)
             gi = self._hit_test_guide_viewport(float(vp_pt.x()), float(vp_pt.y()))
             if gi is not None:
                 self.selected_guide_index = gi
@@ -966,6 +1050,19 @@ class ShajraCanvasView(QGraphicsView):
         found_killa = None
         # Symbol/line selection (does not block killa selection)
         if not self.point_placement_enabled and not self.line_drawing_enabled:
+            handle = self._hit_test_label_handle(float(pos.x()), float(pos.y()))
+            if handle is not None and self.symbol_move_enabled:
+                kind, idx = handle
+                lbls = getattr(project, 'labels', None) or []
+                if 0 <= idx < len(lbls) and not bool(getattr(lbls[idx], 'locked', False)):
+                    self.selected_label_index = idx
+                    self._drag_label_handle = handle
+                    self._drag_label_last_scene = (float(pos.x()), float(pos.y()))
+                    if self.symbol_drag_start_callback:
+                        self.symbol_drag_start_callback(idx)
+                    if self.label_callback:
+                        self.label_callback(idx)
+                    return
             label_idx = self._hit_test_label(project, float(pos.x()), float(pos.y()))
             if label_idx != self.selected_label_index:
                 self.selected_label_index = label_idx

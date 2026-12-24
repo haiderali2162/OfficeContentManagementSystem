@@ -138,9 +138,17 @@ def label_from_dict(data: dict[str, Any]) -> MapLabel:
     if not isinstance(data, dict):
         raise ValueError("Each label must be an object.")
     style = normalize_label_style(data)
+    box_w = _decimal(data.get("box_width_karam"), Decimal("0"))
+    box_h = _decimal(data.get("box_height_karam"), Decimal("0"))
+    if box_w < 0:
+        box_w = Decimal("0")
+    if box_h < 0:
+        box_h = Decimal("0")
     return MapLabel(
         text=str(data.get("text", "") or ""),
         x_karam=_decimal(data.get("x_karam")),
         y_karam=_decimal(data.get("y_karam")),
+        box_width_karam=box_w,
+        box_height_karam=box_h,
         **style,
     )
