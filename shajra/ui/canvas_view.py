@@ -64,6 +64,8 @@ class ShajraCanvasView(QGraphicsView):
         self.guide_drag_end_callback = None  # callable(int)
         self.guide_added_callback = None  # callable(orientation, position_karam)
         self.ruler_unit = 'karam'  # karam|feet|meter
+        self.border_unit_scope = 'off'  # off|selected_killa|selected_square|all
+        self.border_unit_step_karams = Decimal('5')
         self.cursor_scene_pos = None  # (x,y) in karams/scene units
         self.line_drawing_enabled = False
         self.draft_line_points: list[dict] = []
@@ -188,6 +190,7 @@ class ShajraCanvasView(QGraphicsView):
         for square in project.squares:
             self._draw_square(square, grid, project, measurement_unit, show_measurements)
         self._draw_symbols(project)
+        self._draw_border_units(project)
         self._draw_labels(project)
         self._draw_symbol_selection(project)
         self._draw_draft_line()
@@ -294,6 +297,94 @@ class ShajraCanvasView(QGraphicsView):
                 y = (rect.y() if not rect.isNull() else 0)
                 w, h = 20, 20
             self._draw_one_symbol(sym, x, y, w, h)
+
+    def _draw_edge_ruler(
+        self,
+        start_x: float,
+        start_y: float,
+        length: float,
+        horizontal: bool,
+        origin_karam: Decimal,
+        step_karam: Decimal,
+        color: QColor,
+    ) -> None:
+        """Draw document-style karam graduations along one edge."""
+        if length <= 0 or step_karam <= 0:
+            return
+        pen = QPen(color, 0.8)
+        font = QFont()
+        font.setPointSizeF(5)
+        tick = 2.0
+        n = int(float(step_karam))
+        if n <= 0:
+            return
+        for k in range(0, int(length // n) + 1):
+            offset = k * n
+            if offset > length:
+                break
+            val = origin_karam + Decimal(offset)
+            label = format(val.normalize(), 'f') if hasattr(val, 'normalize') else str(val)
+            if horizontal:
+                x = start_x + offset
+                self._scene.addLine(x, start_y, x, start_y - tick, pen)
+                t = QGraphicsSimpleTextItem(label)
+                t.setFont(font)
+                t.setBrush(color)
+                t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+                t.setPos(x - 4, start_y - tick - 8)
+                self._scene.addItem(t)
+            else:
+                y = start_y + offset
+                self._scene.addLine(start_x, y, start_x - tick, y, pen)
+                t = QGraphicsSimpleTextItem(label)
+                t.setFont(font)
+                t.setBrush(color)
+                t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+                t.setPos(start_x - tick - (len(label) * 3.5 + 2), y - 4)
+                self._scene.addItem(t)
+
+    def _draw_border_units(self, project: ShajraProject) -> None:
+        scope = str(getattr(self, 'border_unit_scope', 'off') or 'off').lower()
+        if scope == 'off':
+            return
+        try:
+            step = Decimal(str(getattr(self, 'border_unit_step_karams', Decimal('5')) or 5))
+        except (TypeError, ValueError):
+            step = Decimal('5')
+        if step <= 0:
+            step = Decimal('5')
+        color = QColor('#0F766E')
+        squares = list(project.squares)
+        sel_sq = getattr(self, 'selected_square', None)
+        sel_killa = getattr(self, 'selected_killa', None)
+        if scope in ('selected_square', 'selected_killa'):
+            squares = [s for s in squares if str(s.number) == str(sel_sq)]
+        sw = float(project.grid.square_width_karams)
+        sh = float(project.grid.square_height_karams)
+        for square in squares:
+            x0 = float(square.grid_col) * sw
+            y0 = float(square.grid_row) * sh
+            self._draw_edge_ruler(x0, y0, sw, True, Decimal('0'), step, color)
+            self._draw_edge_ruler(x0, y0, sh, False, Decimal('0'), step, color)
+            for killa in square.killas:
+                if scope == 'selected_killa' and str(sel_killa) not in (str(killa.number), str(f"{square.number}/{killa.number}")):
+                    continue
+                ox, oy = killa_origin_karams(killa, project.grid)
+                kx, ky = x0 + float(ox), y0 + float(oy)
+                if getattr(killa, 'polygon_points', None) and len(killa.polygon_points) >= 3:
+                    xs = [float(p[0]) for p in killa.polygon_points]
+                    ys = [float(p[1]) for p in killa.polygon_points]
+                    kw = max(xs) - min(xs)
+                    kh = max(ys) - min(ys)
+                    kx += float(min(xs))
+                    ky += float(min(ys))
+                    ox = ox + Decimal(str(min(xs)))
+                    oy = oy + Decimal(str(min(ys)))
+                else:
+                    kw = float(killa.width_karams)
+                    kh = float(killa.height_karams)
+                self._draw_edge_ruler(kx, ky, kw, True, ox, step, color)
+                self._draw_edge_ruler(kx, ky, kh, False, oy, step, color)
 
     def _draw_labels(self, project: ShajraProject) -> None:
         from shajra.ui.label_render import TextLabelItem
@@ -736,7 +827,6 @@ class ShajraCanvasView(QGraphicsView):
                         lbl.rotation = round(ang + 90.0, 2)
                     elif kind == 'resize':
                         from PySide6.QtGui import QTransform
-                        from decimal import Decimal
                         inv, ok = QTransform().rotate(float(getattr(lbl, 'rotation', 0.0) or 0.0)).inverted()
                         if ok:
                             local = inv.map(QPointF(float(pos_s.x()) - float(lbl.x_karam), float(pos_s.y()) - float(lbl.y_karam)))

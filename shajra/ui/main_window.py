@@ -104,6 +104,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("save_project", "Save project", "save json", "Ctrl+S"),
     ("save_project_as", "Save project as...", "save as copy", "Ctrl+Shift+S"),
     ("command_palette", "Command palette", "search commands tools palette double shift", "Ctrl+Shift+P"),
+    ("settings_dialog", "Settings...", "settings preferences hover color", ""),
     ("keyboard_shortcuts", "Keyboard shortcuts...", "settings shortcuts configure key bindings", ""),
     ("fit_view", "Fit view", "zoom fit canvas", "Ctrl+0"),
     ("undo", "Undo", "undo revert", "Ctrl+Z"),
@@ -165,6 +166,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("remove_selected_guide", "Remove selected guide", "guide delete remove", ""),
     ("clear_guides", "Clear all guides", "guides clear remove all", ""),
     ("focus_ruler_unit", "Focus: Ruler unit (karam/feet/meter)", "ruler unit change scale display", ""),
+    ("focus_border_units_scope", "Focus: Border units view (Off/Killa/Square/Map)", "border units ruler karam scope", ""),
     ("focus_guide_orientation", "Focus: Guide orientation", "guide orientation vertical horizontal", ""),
     ("focus_guide_position", "Focus: Guide position (karam)", "guide position karam", ""),
     ("focus_guides_list", "Focus: Guides list", "guides list select", ""),
@@ -233,6 +235,32 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
 DEFAULT_SHORTCUTS: dict[str, str] = {key: default for key, _label, _kw, default in ACTION_SPECS}
 ACTION_LABELS: dict[str, str] = {key: label for key, label, _kw, _default in ACTION_SPECS}
 ACTION_KEYWORDS: dict[str, str] = {key: f"{label} {kw} {key} {default}" for key, label, kw, default in ACTION_SPECS}
+
+def _settings_config_path() -> Path:
+    return Path.home() / ".land_office" / "shajra_settings.json"
+
+
+def _load_ui_settings() -> dict[str, object]:
+    defaults: dict[str, object] = {"hover_enabled": True, "hover_color": "#E8F0FE"}
+    try:
+        path = _settings_config_path()
+        if path.exists():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if "hover_enabled" in raw:
+                    defaults["hover_enabled"] = bool(raw["hover_enabled"])
+                if "hover_color" in raw and QColor(str(raw["hover_color"])).isValid():
+                    defaults["hover_color"] = str(raw["hover_color"]).upper()
+    except Exception:
+        pass
+    return defaults
+
+
+def _save_ui_settings(data: dict[str, object]) -> None:
+    path = _settings_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
 
 def _shortcuts_config_path() -> Path:
     return Path.home() / ".land_office" / "shajra_shortcuts.json"
@@ -337,6 +365,7 @@ class MainWindow(QMainWindow):
         self.canvas.symbol_drag_start_callback = self._on_symbol_drag_start
         self.canvas.symbol_drag_end_callback = self._on_symbol_drag_end
         self._shortcuts = _load_shortcuts()
+        self._ui_settings = _load_ui_settings()
         self._shortcut_bindings: list[QShortcut] = []
         self._last_shift_press = QElapsedTimer()
         self._last_shift_press.invalidate()
@@ -679,9 +708,16 @@ class MainWindow(QMainWindow):
         self.measure_unit_input.addItems(["Karams", "Feet"])
         self.measure_unit_input.currentTextChanged.connect(lambda _: self._refresh_canvas())
         self.show_measurements = False
-        self.show_measurements_cb = QCheckBox("Show border units (square/killa)")
-        self.show_measurements_cb.setChecked(False)
-        self.show_measurements_cb.toggled.connect(self._toggle_measurements)
+        self.border_scope_input = QComboBox()
+        self.border_scope_input.addItems(["Off", "Selected killa", "Selected square", "Complete map"])
+        self.border_scope_input.setToolTip("Ruler-style karam graduations along square and killa borders.")
+        self.border_scope_input.currentTextChanged.connect(self._on_border_scope_changed)
+        self.border_step_input = QSpinBox()
+        self.border_step_input.setRange(1, 100)
+        self.border_step_input.setValue(5)
+        self.border_step_input.setSuffix(" karam")
+        self.border_step_input.valueChanged.connect(self._on_border_step_changed)
+        self._last_border_scope = "all"
         self.show_killa_names = False
         self.show_killa_names_cb = QCheckBox("Show killa names")
         self.show_killa_names_cb.toggled.connect(self._toggle_killa_names)
@@ -703,7 +739,8 @@ class MainWindow(QMainWindow):
         scale_form.addRow("Boundary line color", boundary_color_wrap)
         scale_form.addRow("Squares per row (layout)", self.row_width_input)
         scale_form.addRow("Measurement unit", self.measure_unit_input)
-        scale_form.addRow("", self.show_measurements_cb)
+        scale_form.addRow("Border units view", self.border_scope_input)
+        scale_form.addRow("Border unit step", self.border_step_input)
         scale_form.addRow("", self.show_killa_names_cb)
         scale_form.addRow("", self.show_rulers_cb)
         scale_form.addRow("", self.show_guides_cb)
@@ -1179,6 +1216,8 @@ class MainWindow(QMainWindow):
         reset_layout_act.triggered.connect(self._reset_workspace_layout)
 
         settings_menu = self.menuBar().addMenu("Settings")
+        settings_action = settings_menu.addAction("Settings...")
+        settings_action.triggered.connect(self._open_settings_dialog)
         shortcuts_action = settings_menu.addAction("Keyboard Shortcuts...")
         shortcuts_action.triggered.connect(self._open_shortcuts_dialog)
 
@@ -1945,6 +1984,14 @@ class MainWindow(QMainWindow):
         g_menu.addAction("Add horizontal guide at cursor Y", lambda: self._on_guide_added_from_ruler('horizontal', Decimal(str((ctx or {}).get('scene_y', 0)))))
         g_menu.addAction("Clear guides", self._clear_guides)
 
+        bu_menu = menu.addMenu("Border units")
+        for label, scope in self._BORDER_SCOPE_LABELS.items():
+            bu_menu.addAction(label, lambda sc=scope: self._set_border_scope(sc))
+
+        menu.addSeparator()
+        menu.addAction("Settings...", self._open_settings_dialog)
+        menu.addAction("Keyboard Shortcuts...", self._open_shortcuts_dialog)
+
         menu.exec(global_pos)
 
     def _find_square_or_killa(self) -> None:
@@ -2503,17 +2550,41 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self._set_status("Squares cleared")
 
-    def _toggle_measurements(self, checked=None) -> None:
-        if isinstance(checked, bool):
-            self.show_measurements = checked
-        else:
-            self.show_measurements = not self.show_measurements
-            cb = getattr(self, "show_measurements_cb", None)
-            if cb is not None:
-                cb.blockSignals(True)
-                cb.setChecked(self.show_measurements)
-                cb.blockSignals(False)
+    _BORDER_SCOPE_LABELS = {
+        "off": "Off",
+        "selected_killa": "Selected killa",
+        "selected_square": "Selected square",
+        "all": "Complete map",
+    }
+
+    def _set_border_scope(self, scope: str) -> None:
+        scope = scope if scope in self._BORDER_SCOPE_LABELS else "off"
+        self.canvas.border_unit_scope = scope
+        if scope != "off":
+            self._last_border_scope = scope
+        combo = getattr(self, "border_scope_input", None)
+        if combo is not None:
+            combo.blockSignals(True)
+            combo.setCurrentText(self._BORDER_SCOPE_LABELS[scope])
+            combo.blockSignals(False)
         self._refresh_canvas()
+
+    def _on_border_scope_changed(self, text: str) -> None:
+        lookup = {label: key for key, label in self._BORDER_SCOPE_LABELS.items()}
+        self._set_border_scope(lookup.get(text, "off"))
+
+    def _on_border_step_changed(self, value: int) -> None:
+        self.canvas.border_unit_step_karams = Decimal(str(max(1, int(value))))
+        self._refresh_canvas()
+
+    def _toggle_measurements(self, checked=None) -> None:
+        current = str(getattr(self.canvas, "border_unit_scope", "off") or "off")
+        if checked is True:
+            self._set_border_scope(self._last_border_scope)
+        elif checked is False or current != "off":
+            self._set_border_scope("off")
+        else:
+            self._set_border_scope(self._last_border_scope)
 
     def _toggle_killa_names(self, checked: bool) -> None:
         self.show_killa_names = bool(checked)
@@ -2625,15 +2696,22 @@ class MainWindow(QMainWindow):
         return line, wrap
 
     def eventFilter(self, obj, event):  # type: ignore[override]
-        # Double Shift works even when a child control (e.g. search field) has focus.
-        if event.type() == event.Type.KeyPress:
+        # Command palette opens only on two standalone Shift presses within
+        # 1500 ms with no other key pressed in between.
+        if event.type() in (event.Type.KeyPress, event.Type.KeyRelease):
             key = getattr(event, 'key', lambda: None)()
-            if key == Qt.Key.Key_Shift and not event.isAutoRepeat():
-                if self._last_shift_press.isValid() and self._last_shift_press.elapsed() < 450:
-                    self._last_shift_press.invalidate()
-                    self._open_command_palette()
-                    return True
-                self._last_shift_press.restart()
+            mods = getattr(event, 'modifiers', lambda: Qt.KeyboardModifier.NoModifier)()
+            other_mods = mods & ~(Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.KeypadModifier)
+            is_auto_repeat = bool(getattr(event, 'isAutoRepeat', lambda: False)())
+            if key == Qt.Key.Key_Shift and not is_auto_repeat and not other_mods:
+                if event.type() == event.Type.KeyPress:
+                    if self._last_shift_press.isValid() and self._last_shift_press.elapsed() <= 1500:
+                        self._last_shift_press.invalidate()
+                        self._open_command_palette()
+                        return True
+                    self._last_shift_press.restart()
+            else:
+                self._last_shift_press.invalidate()
         return super().eventFilter(obj, event)
 
     def _action_handlers(self) -> dict[str, object]:
@@ -2653,6 +2731,7 @@ class MainWindow(QMainWindow):
             "save_project": self._save_project,
             "save_project_as": self._save_project_as,
             "command_palette": self._open_command_palette,
+            "settings_dialog": self._open_settings_dialog,
             "keyboard_shortcuts": self._open_shortcuts_dialog,
             "fit_view": self.canvas.fit_project,
             "undo": self._undo_action,
@@ -2706,6 +2785,7 @@ class MainWindow(QMainWindow):
             "remove_selected_guide": self._remove_selected_guide,
             "clear_guides": self._clear_guides,
             "focus_ruler_unit": focus("ruler_unit_input"),
+            "focus_border_units_scope": focus("border_scope_input"),
             "focus_guide_orientation": focus("guide_orientation_input"),
             "focus_guide_position": focus("guide_position_input"),
             "focus_guides_list": focus("guides_list"),
@@ -3205,6 +3285,8 @@ class MainWindow(QMainWindow):
                 continue
             # allow comma-separated alternatives, e.g. "Ctrl+Y, Ctrl+Shift+Z"
             for part in [s.strip() for s in seq.split(',') if s.strip()]:
+                if part.lower() in {'shift', 'ctrl', 'control', 'alt', 'meta'}:
+                    continue  # bare modifiers are reserved for double-Shift palette
                 try:
                     sc = QShortcut(QKeySequence(part), self)
                     sc.activated.connect(fn)
@@ -3215,9 +3297,9 @@ class MainWindow(QMainWindow):
     def _open_shortcuts_dialog(self) -> None:
         dlg = QDialog(self)
         dlg.setWindowTitle('Keyboard Shortcuts')
-        dlg.resize(680, 520)
+        dlg.resize(960, 560)
         layout = QVBoxLayout(dlg)
-        info = QLabel('Search or edit any Shajra command shortcut (Qt format, e.g. Ctrl+R, Ctrl+Shift+G, F2). Leave blank to disable.')
+        info = QLabel('Search or edit any Shajra command shortcut (Qt format, e.g. Ctrl+R, Ctrl+Shift+G, F2). Leave blank to disable. Drag column borders to resize.')
         info.setWordWrap(True)
         layout.addWidget(info)
         search = QLineEdit(dlg)
@@ -3226,9 +3308,13 @@ class MainWindow(QMainWindow):
         keys = [key for key, _label, _kw, _default in ACTION_SPECS]
         table = QTableWidget(len(keys), 3, dlg)
         table.setHorizontalHeaderLabels(['Action', 'Key', 'Shortcut'])
-        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(80)
+        table.setColumnWidth(0, 380)
+        table.setColumnWidth(1, 200)
+        table.setColumnWidth(2, 300)
         table.verticalHeader().setVisible(False)
         for row, key in enumerate(keys):
             name_item = QTableWidgetItem(ACTION_LABELS[key])
@@ -3236,9 +3322,12 @@ class MainWindow(QMainWindow):
             key_item = QTableWidgetItem(key)
             key_item.setFlags(key_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             val_item = QTableWidgetItem(self._shortcuts.get(key, DEFAULT_SHORTCUTS.get(key, '')))
+            val_item.setToolTip(val_item.text() or '(disabled)')
+            val_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             table.setItem(row, 0, name_item)
             table.setItem(row, 1, key_item)
             table.setItem(row, 2, val_item)
+        table.resizeRowsToContents()
 
         def filter_rows(text: str) -> None:
             q = (text or '').strip().lower()
@@ -3276,20 +3365,71 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _apply_hover_styles(self) -> None:
+        settings = getattr(self, "_ui_settings", None) or _load_ui_settings()
+        if not bool(settings.get("hover_enabled", True)):
+            self.setStyleSheet("")
+            return
+        color = str(settings.get("hover_color", "#E8F0FE") or "#E8F0FE")
+        if not QColor(color).isValid():
+            color = "#E8F0FE"
+        border = QColor(color).darker(130).name().upper()
         self.setStyleSheet(
-            """
-            QPushButton:hover { background-color: #e8f0fe; border: 1px solid #7da2d6; }
-            QPushButton:pressed { background-color: #dbeafe; }
-            QPushButton:checked { background-color: #dbeafe; border: 1px solid #5b8fd6; }
-            QToolButton:hover { background-color: #e8f0fe; border: 1px solid #7da2d6; }
-            QLineEdit:hover, QPlainTextEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {
-                border: 1px solid #7da2d6;
-                background-color: #fbfdff;
-            }
-            QCheckBox:hover { color: #1d4ed8; }
-            QHeaderView::section { padding: 4px; }
+            f"""
+            QPushButton:hover {{ background-color: {color}; border: 1px solid {border}; }}
+            QPushButton:pressed {{ background-color: {color}; }}
+            QPushButton:checked {{ background-color: {color}; border: 1px solid {border}; }}
+            QToolButton:hover {{ background-color: {color}; border: 1px solid {border}; }}
+            QLineEdit:hover, QPlainTextEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {{
+                border: 1px solid {border};
+                background-color: {color};
+            }}
+            QCheckBox:hover {{ color: #1d4ed8; }}
+            QHeaderView::section {{ padding: 4px; }}
             """
         )
+
+    def _open_settings_dialog(self) -> None:
+        """Settings dialog for hover color and other UI preferences."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Settings")
+        dlg.resize(420, 220)
+        layout = QVBoxLayout(dlg)
+        form = QFormLayout()
+        self._settings_hover_cb = QCheckBox("Enable hover color")
+        self._settings_hover_cb.setChecked(bool(self._ui_settings.get("hover_enabled", True)))
+        color_line, color_wrap = self._make_color_field(str(self._ui_settings.get("hover_color", "#E8F0FE")))
+        self._settings_hover_color = color_line
+        if QColor(color_line.text()).isValid():
+            self._settings_hover_cb.toggled.connect(color_wrap.setEnabled)
+            color_wrap.setEnabled(self._settings_hover_cb.isChecked())
+        form.addRow("", self._settings_hover_cb)
+        form.addRow("Hover color", color_wrap)
+        layout.addLayout(form)
+        hint = QLabel("Changes apply to Shajra controls after saving.")
+        hint.setStyleSheet("color:#555;")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        layout.addWidget(btns)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        color_text = color_line.text().strip().upper()
+        if not QColor(color_text).isValid():
+            QMessageBox.warning(self, "Settings", "Enter a valid hover color (#RRGGBB).")
+            return
+        self._ui_settings = {
+            "hover_enabled": bool(self._settings_hover_cb.isChecked()),
+            "hover_color": color_text,
+        }
+        try:
+            _save_ui_settings(self._ui_settings)
+        except Exception as exc:
+            QMessageBox.warning(self, "Settings", f"Could not save settings: {exc}")
+            return
+        self._apply_hover_styles()
+        self._set_status("Settings updated")
 
     def _export_image(self, fmt: str) -> None:
         """Export current canvas to PNG/JPG."""
