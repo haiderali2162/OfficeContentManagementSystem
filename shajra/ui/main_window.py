@@ -403,6 +403,7 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
         self.action_fit = toolbar.addAction("Fit View")
         self.action_palette = toolbar.addAction("Command Palette")
+        self.action_tool_info = toolbar.addAction("Info")
 
         self.action_new.triggered.connect(self._new_project)
         self.action_open.triggered.connect(self._open_project)
@@ -410,6 +411,8 @@ class MainWindow(QMainWindow):
         self.action_save_as.triggered.connect(self._save_project_as)
         self.action_fit.triggered.connect(self.canvas.fit_project)
         self.action_palette.triggered.connect(self._open_command_palette)
+        self.action_tool_info.setToolTip("Show info for current tool/control usage")
+        self.action_tool_info.triggered.connect(self._show_tool_info)
 
         toolbar.addSeparator()
         toolbar.addWidget(QLabel("Find:"))
@@ -817,16 +820,16 @@ class MainWindow(QMainWindow):
         snap_row.addWidget(self.snap_unit_input)
         snap_wrap = QWidget(); snap_wrap.setLayout(snap_row)
         self.symbol_size_input = QLineEdit("20")
-        sym_form.addRow("Type", self.symbol_type_input)
-        sym_form.addRow("Shape", self.symbol_shape_input)
-        sym_form.addRow("Label", self.symbol_label_input)
-        sym_form.addRow("Khasra no", self.symbol_khasra_input)
-        sym_form.addRow("Square no (optional)", self.symbol_square_input)
-        sym_form.addRow("Killa no (optional)", self.symbol_killa_input)
-        sym_form.addRow("Color", symbol_color_wrap)
-        sym_form.addRow("Snap", snap_wrap)
-        sym_form.addRow("Feet per karam (for Foot/Meter snap)", self.feet_per_karam_input)
-        sym_form.addRow("Point symbol size (karams)", self.symbol_size_input)
+        sym_form.addRow(self._label_with_info("Type", "Symbol type", "Kind of village mark.\nExample: Road, River, Graveyard."), self.symbol_type_input)
+        sym_form.addRow(self._label_with_info("Shape", "Symbol shape", "Visual shape for symbol.\nExample: Rectangle for building, Polyline for road line."), self.symbol_shape_input)
+        sym_form.addRow(self._label_with_info("Label", "Symbol label", "Name shown on map.\nExample: 'Main Road'."), self.symbol_label_input)
+        sym_form.addRow(self._label_with_info("Khasra no", "Khasra number", "Optional khasra/reference number.\nExample: 12/3."), self.symbol_khasra_input)
+        sym_form.addRow(self._label_with_info("Square no (optional)", "Square number", "Fallback square for symbol placement.\nExample: 5."), self.symbol_square_input)
+        sym_form.addRow(self._label_with_info("Killa no (optional)", "Killa number", "Fallback killa for symbol placement.\nExample: 12."), self.symbol_killa_input)
+        sym_form.addRow(self._label_with_info("Color", "Symbol color", "Symbol display color.\nExample: blue for river."), symbol_color_wrap)
+        sym_form.addRow(self._label_with_info("Snap", "Snap", "Enable snap and set step/unit for precise placement.\nExample: 1 Karam snap."), snap_wrap)
+        sym_form.addRow(self._label_with_info("Feet per karam (for Foot/Meter snap)", "Feet per karam", "Conversion used for Foot/Meter snap.\nExample: 5.5 ft per karam."), self.feet_per_karam_input)
+        sym_form.addRow(self._label_with_info("Point symbol size (karams)", "Point symbol size", "Size of point symbols in karams.\nExample: 20."), self.symbol_size_input)
         symbols_layout.addLayout(sym_form)
         hint = QLabel(
             "Tip: select killa(s) on canvas (Ctrl+click for multiple). Add uses selected killa(s); "
@@ -839,7 +842,7 @@ class MainWindow(QMainWindow):
         self.point_placement_btn.setCheckable(True)
         self.point_placement_btn.setToolTip("When ON, click the canvas to add a mark at the exact snapped karam point.")
         self.point_placement_btn.toggled.connect(self._toggle_point_placement)
-        symbols_layout.addWidget(self.point_placement_btn)
+        symbols_layout.addWidget(self._wrap_with_info(self.point_placement_btn, "Point placement", "Toggle exact point placement. When ON, click map to place mark at snapped point.\nExample: place a well at exact location."))
 
         line_row = QHBoxLayout()
         self.line_draw_btn = QPushButton("Line drawing: OFF")
@@ -854,9 +857,11 @@ class MainWindow(QMainWindow):
         line_row.addWidget(self.finish_line_btn)
         line_row.addWidget(self.cancel_line_btn)
         line_wrap = QWidget(); line_wrap.setLayout(line_row)
-        symbols_layout.addWidget(line_wrap)
+        symbols_layout.addWidget(self._wrap_with_info(line_wrap, "Line drawing", "Draw segmented line symbol. Click points, then Finish.\nExample: draw a stream path."))
         add_sym_btn = QPushButton("Add symbol/mark")
         remove_sym_btn = QPushButton("Remove selected symbol")
+        add_sym_btn.setToolTip("Add symbol using current form/selection. Example: add Road mark to selected killa.")
+        remove_sym_btn.setToolTip("Remove selected symbol from list/map.")
         add_sym_btn.clicked.connect(self._add_symbol)
         remove_sym_btn.clicked.connect(self._remove_selected_symbol)
         symbols_layout.addWidget(add_sym_btn)
@@ -937,6 +942,11 @@ class MainWindow(QMainWindow):
         c_form.addRow(self._label_with_info("Next point width", "Next point width override", "Optional width for the next point only (karams). Blank uses default width.\nExample: 12 makes next point wider."), self.corridor_point_width_input)
         c_form.addRow(self._label_with_info("Color", "Corridor color", "Display color for corridor strip/line.\nExample: brown for road."), corridor_color_wrap)
         c_form.addRow(self._label_with_info("Label every (karam)", "Label interval", "Repeat name+number along corridor every N karams.\nExample: 100 places labels every 100 karams."), self.corridor_label_interval_input)
+        self.corridor_area_unit_input = QComboBox()
+        self.corridor_area_unit_input.addItems(["K-M-F", "Square Karams", "Kanal-Marla-Sarsai", "Acres"])
+        self.corridor_area_unit_input.setToolTip("Unit used for corridor area display on map and in impact text.")
+        self.corridor_area_unit_input.currentIndexChanged.connect(lambda _i: (self._refresh_canvas(), self._preview_corridor_impact() if (self.corridor_impact_text.toPlainText() or '').strip() else None))
+        c_form.addRow(self._label_with_info("Area unit", "Corridor area unit", "Choose how corridor total area is shown.\nExample: K-M-F shows Kanal-Marla-Foot style."), self.corridor_area_unit_input)
         c_layout.addLayout(c_form)
 
         cbtn_row = QHBoxLayout()
@@ -1309,16 +1319,16 @@ class MainWindow(QMainWindow):
         self.killa_name_input.setPlaceholderText("Optional killa name (e.g. North piece)")
         self.killa_width_input = QLineEdit()
         self.killa_height_input = QLineEdit()
-        split_form.addRow("Split parts", self.split_parts_input)
-        split_form.addRow("Split direction", self.split_direction_input)
-        split_form.addRow("Split from side", self.split_from_input)
-        split_form.addRow("Split distance", self.split_distance_input)
-        split_form.addRow("Part 1 name", self.split_name1_input)
-        split_form.addRow("Part 2 name", self.split_name2_input)
-        split_form.addRow("Custom killa no", self.custom_killa_number_input)
-        split_form.addRow("Killa name", self.killa_name_input)
-        split_form.addRow("Killa width (karams)", self.killa_width_input)
-        split_form.addRow("Killa height (karams)", self.killa_height_input)
+        split_form.addRow(self._label_with_info("Split parts", "Split parts", "Number of parts to split selected killa into.\nExample: 2 splits into two parts."), self.split_parts_input)
+        split_form.addRow(self._label_with_info("Split direction", "Split direction", "Direction of split line.\nExample: Vertical (N-S line) splits left/right."), self.split_direction_input)
+        split_form.addRow(self._label_with_info("Split from side", "Split from side", "Reference side for split distance.\nExample: West means measure from west side."), self.split_from_input)
+        split_form.addRow(self._label_with_info("Split distance", "Split distance", "Distance in karams from selected side.\nExample: 20 creates split at 20 karams."), self.split_distance_input)
+        split_form.addRow(self._label_with_info("Part 1 name", "Part 1 name", "Optional name for first split part."), self.split_name1_input)
+        split_form.addRow(self._label_with_info("Part 2 name", "Part 2 name", "Optional name for second split part."), self.split_name2_input)
+        split_form.addRow(self._label_with_info("Custom killa no", "Custom killa number", "Rename selected killa number.\nExample: 7/1."), self.custom_killa_number_input)
+        split_form.addRow(self._label_with_info("Killa name", "Killa name", "Optional display name for selected killa.\nExample: North piece."), self.killa_name_input)
+        split_form.addRow(self._label_with_info("Killa width (karams)", "Killa width", "Set selected killa width.\nExample: 20."), self.killa_width_input)
+        split_form.addRow(self._label_with_info("Killa height (karams)", "Killa height", "Set selected killa height.\nExample: 36."), self.killa_height_input)
         split_layout.addLayout(split_form)
         split_btn = QPushButton("Split selected killa")
         split_line_btn = QPushButton("Split selected killa by drawn line")
@@ -1334,8 +1344,16 @@ class MainWindow(QMainWindow):
         set_name_btn.clicked.connect(self._set_selected_killa_name)
         partial_btn.clicked.connect(self._apply_killa_size)
         delete_killa_btn.clicked.connect(self._delete_selected_killa)
+        split_btn.setToolTip("Split selected killa using parts/direction/distance. Example: 2 parts, vertical, from West, 20 karams.")
+        split_line_btn.setToolTip("Split selected killa by a drawn line.")
+        merge_btn.setToolTip("Merge selected killas (Ctrl+click to multi-select).")
+        rename_btn.setToolTip("Rename selected killa number. Example: 7/1.")
+        set_name_btn.setToolTip("Set selected killa display name.")
+        partial_btn.setToolTip("Apply custom width/height to selected killa.")
+        delete_killa_btn.setToolTip("Delete selected killa.")
         for b in (split_btn, split_line_btn, merge_btn, rename_btn, set_name_btn, partial_btn, delete_killa_btn):
             split_layout.addWidget(b)
+        split_layout.addWidget(self._wrap_with_info(QLabel(""), "Split/Killa tools", "Use these actions on the selected killa.\nExample: select killa, set split distance 20 karams, click Split selected killa."))
         split_group.setContentLayout(split_layout)
         props_layout.addWidget(split_group)
 
@@ -2314,6 +2332,25 @@ class MainWindow(QMainWindow):
         entry = self._corridor_selected_entry()
         return None if entry is None else self._corridor_feature_from_entry(entry)
 
+    def _format_corridor_area(self, corridor) -> str:
+        from core.area_engine import AreaSettings, LandArea
+        from shajra.services.corridor_service import corridor_area_sq_karams
+        area_sqk = corridor_area_sq_karams(corridor)
+        settings = AreaSettings()
+        unit = self.corridor_area_unit_input.currentText() if hasattr(self, 'corridor_area_unit_input') else 'K-M-F'
+        try:
+            area_obj = LandArea(Decimal(str(area_sqk)) * (settings.feet_per_karam * settings.feet_per_karam))
+        except Exception:
+            return f"{area_sqk:.2f} sq.karams"
+        if unit == 'Square Karams':
+            return f"{area_sqk:.2f} sq.karams"
+        if unit == 'Kanal-Marla-Sarsai':
+            return area_obj.format_sarsahi(settings)
+        if unit == 'Acres':
+            acres = area_obj.square_feet / Decimal('43560')
+            return f"{acres:.3f} acres"
+        return area_obj.format(settings)
+
     def _preview_corridor_impact(self) -> None:
         from shajra.models.project import CorridorFeature, CorridorPoint
         from shajra.services.corridor_service import compute_corridor_impacts
@@ -2337,7 +2374,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Corridor remaining karams", "Draw or select a corridor first.")
             return
         impacts = compute_corridor_impacts(self._project, c)
-        lines = [f"Corridor {c.name or c.corridor_type} {c.number}: width {c.width_karam} karam"]
+        area_text = self._format_corridor_area(c)
+        lines = [f"Corridor {c.name or c.corridor_type} {c.number}: width {c.width_karam} karam | total area {area_text}"]
         overlays = []
         for imp in impacts:
             lines.append(f"Sq {imp.square_number} / Killa {imp.killa_number}: remaining {imp.remaining_karams_text}")
@@ -3751,6 +3789,19 @@ class MainWindow(QMainWindow):
             collect(menu)
         return cmds
 
+    def _show_tool_info(self) -> None:
+        tool = getattr(self.canvas, 'active_tool', 'select')
+        info = {
+            'select': "Select tool: click a killa to select it. Drag empty space to pan.\nExample: click killa 5 to select, then split or rename it.",
+            'move': "Move/Pan tool: drag to pan the canvas. Use mouse wheel to zoom.\nExample: drag map to view another square.",
+            'killa': "Insert Killa: click an empty grid slot to add a killa (uses Killa Width/Height settings).\nExample: set width 20, height 36, click an empty slot.",
+            'text': "Text tool: click map to place text at that point.\nExample: click near a killa and type its label.",
+            'symbol': "Symbol tool: click map to place selected symbol type.\nExample: choose Well symbol then click location.",
+            'line': "Line tool: click points to draw polyline; right-click/double-click to finish.\nExample: draw a road line point by point.",
+            'corridor': "Corridor tool: click map points to draw corridor centerline (draft history updates). Right-click/double-click or Finish corridor to save.\nExample: click along road path, then Finish corridor.",
+        }.get(tool, f"Current tool: {tool}")
+        QMessageBox.information(self, "Tool / Control Info", info + "\n\nTip: Most controls in the right dock have small 'i' info buttons with examples. Use Command Palette (Ctrl+K) to find commands.")
+
     def _open_command_palette(self) -> None:
         # Avoid nested palettes if Shift is pressed rapidly while one is open.
         for dlg in self.findChildren(CommandPaletteDialog):
@@ -4643,6 +4694,8 @@ class MainWindow(QMainWindow):
         unit = self._measurement_unit()
         show = bool(getattr(self, "show_measurements", True))
         self.canvas.show_killa_names = bool(getattr(self, 'show_killa_names', False))
+        if hasattr(self, 'corridor_area_unit_input'):
+            self.canvas.corridor_area_unit = self.corridor_area_unit_input.currentText()
         self.canvas.render_project(self._project, measurement_unit=unit, show_measurements=show)
         p = self._project
         self.info_label.setText(

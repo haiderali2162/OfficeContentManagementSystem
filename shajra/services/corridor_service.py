@@ -36,6 +36,12 @@ def _d(v) -> Decimal:
     return Decimal(str(v))
 
 
+def _segment_length(a: Point, b: Point) -> Decimal:
+    dx = float(_d(b[0]) - _d(a[0]))
+    dy = float(_d(b[1]) - _d(a[1]))
+    return Decimal(str((dx * dx + dy * dy) ** 0.5))
+
+
 def corridor_points_xy(corridor: CorridorFeature) -> list[Point]:
     return [(_d(p.x_karam), _d(p.y_karam)) for p in corridor.points]
 
@@ -92,6 +98,30 @@ def corridor_from_symbol(sym) -> CorridorFeature | None:
         points=pts,
         storage_mode='symbol',
     )
+
+
+def corridor_length_karams(corridor: CorridorFeature) -> Decimal:
+    pts = corridor_points_xy(corridor)
+    total = Decimal('0')
+    for a, b in zip(pts, pts[1:]):
+        total += _segment_length(a, b)
+    return total
+
+
+def corridor_area_sq_karams(corridor: CorridorFeature) -> Decimal:
+    """Approx corridor strip area in square karams (sum of segment length * avg width)."""
+    pts = list(corridor.points or [])
+    if len(pts) < 2:
+        return Decimal('0')
+    total = Decimal('0')
+    default_w = _d(corridor.width_karam)
+    for p1, p2 in zip(pts, pts[1:]):
+        a = (_d(p1.x_karam), _d(p1.y_karam))
+        b = (_d(p2.x_karam), _d(p2.y_karam))
+        w1 = _d(p1.width_karam) if p1.width_karam is not None else default_w
+        w2 = _d(p2.width_karam) if p2.width_karam is not None else default_w
+        total += _segment_length(a, b) * ((w1 + w2) / Decimal('2'))
+    return total
 
 
 def _unit_normal(a: Point, b: Point) -> Point | None:
