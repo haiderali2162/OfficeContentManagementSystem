@@ -125,9 +125,25 @@ def label_metrics(lbl: Any) -> tuple[float, float, float, float, float, tuple]:
     except (TypeError, ValueError):
         leading = 1.0
     try:
-        padding = float(_style(lbl, "padding", 2.0) or 0.0)
+        base_padding = float(_style(lbl, "padding", 2.0) or 0.0)
     except (TypeError, ValueError):
-        padding = 2.0
+        base_padding = 2.0
+    def _pad(name: str) -> float:
+        v = _style(lbl, name, None)
+        if v is None or v == "":
+            return base_padding
+        try:
+            return max(0.0, float(v))
+        except (TypeError, ValueError):
+            return base_padding
+    pad_l, pad_r = _pad("padding_left"), _pad("padding_right")
+    pad_t, pad_b = _pad("padding_top"), _pad("padding_bottom")
+    try:
+        para_before = max(0.0, float(_style(lbl, "paragraph_space_before", 0.0) or 0.0))
+        para_after = max(0.0, float(_style(lbl, "paragraph_space_after", 0.0) or 0.0))
+        text_indent = float(_style(lbl, "text_indent", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        para_before = para_after = text_indent = 0.0
     try:
         outline_width = float(_style(lbl, "outline_width", 0.0) or 0.0)
     except (TypeError, ValueError):
@@ -140,22 +156,23 @@ def label_metrics(lbl: Any) -> tuple[float, float, float, float, float, tuple]:
         sh_x = sh_y = sh_blur = 0.0
     shadow_on = bool(_style(lbl, "shadow_color", ""))
     box_w, box_h = _box_size(lbl)
-    content_max_w = (box_w - 2 * padding) if box_w > 0 else None
+    content_max_w = (box_w - pad_l - pad_r) if box_w > 0 else None
     lines = label_lines(lbl, content_max_w)
     fm = QFontMetricsF(font)
-    max_width = max([fm.horizontalAdvance(line) for line in lines] + [1.0])
+    max_width = max([fm.horizontalAdvance(line) + (text_indent if i == 0 else 0.0) for i, line in enumerate(lines)] + [1.0])
     if box_w > 0:
-        max_width = max(1.0, box_w - 2 * padding)
+        max_width = max(1.0, box_w - pad_l - pad_r)
     line_height = max(1.0, size * leading)
-    width = max_width + 2 * padding
-    height = len(lines) * line_height + 2 * padding
+    text_h = len(lines) * line_height + para_before + (para_after if lines else 0.0)
+    width = max_width + pad_l + pad_r
+    height = text_h + pad_t + pad_b
     if box_h > 0:
         height = box_h
     ml = max(0.0, outline_width, (-sh_x + sh_blur) if shadow_on else 0.0)
     mr = max(0.0, outline_width, (sh_x + sh_blur) if shadow_on else 0.0)
     mt = max(0.0, outline_width, (-sh_y + sh_blur) if shadow_on else 0.0)
     mb = max(0.0, outline_width, (sh_y + sh_blur) if shadow_on else 0.0)
-    return width, height, ml + mr, mt + mb, line_height, (ml, mt, padding, max_width, lines)
+    return width, height, ml + mr, mt + mb, line_height, (pad_l, pad_t, pad_r, pad_b, max_width, lines, para_before, text_indent)
 
 
 class TextLabelItem(QGraphicsItem):
@@ -168,7 +185,7 @@ class TextLabelItem(QGraphicsItem):
 
     def boundingRect(self) -> QRectF:  # type: ignore[override]
         width, height, _extra_w, _extra_h, _lh, extra = label_metrics(self.label)
-        left, top, padding, max_width, _lines = extra
+        pad_l, pad_t, _pad_r, _pad_b, _max_width, _lines, _pb, _ti = extra
         outline = float(_style(self.label, "outline_width", 0.0) or 0.0)
         sh_on = bool(_style(self.label, "shadow_color", ""))
         try:
@@ -177,11 +194,12 @@ class TextLabelItem(QGraphicsItem):
             sh_blur = float(_style(self.label, "shadow_blur", 0.0) or 0.0)
         except (TypeError, ValueError):
             sh_x = sh_y = sh_blur = 0.0
-        l = max(left, outline, (-sh_x + sh_blur) if sh_on else 0.0)
+        l = max(pad_l, outline, (-sh_x + sh_blur) if sh_on else 0.0)
         r = max(0.0, outline, (sh_x + sh_blur) if sh_on else 0.0)
-        t = max(top, outline, (-sh_y + sh_blur) if sh_on else 0.0)
+        t = max(pad_t, outline, (-sh_y + sh_blur) if sh_on else 0.0)
         b = max(0.0, outline, (sh_y + sh_blur) if sh_on else 0.0)
-        return QRectF(-l, -t, width + l + r, height + t + b)
+        # keep generous bounds
+        return QRectF(-max(l, pad_l), -max(t, pad_t), width + max(l, pad_l) + r, height + max(t, pad_t) + b)
 
     def paint(self, painter: QPainter, option: Any, widget: Any = None) -> None:  # type: ignore[override]
         lbl = self.label
@@ -195,9 +213,13 @@ class TextLabelItem(QGraphicsItem):
         painter.setOpacity(opacity / 100.0)
         try:
             width, height, _ew, _eh, line_height, extra = label_metrics(lbl)
-            left, top, padding, max_width, lines = extra
+            pad_l, pad_t, _pad_r, _pad_b, max_width, lines, para_before, text_indent = extra
             box_w, box_h = _box_size(lbl)
             bg_color = str(_style(lbl, "background_color", "") or "")
+            try:
+                radius = max(0.0, float(_style(lbl, "corner_radius", 0.0) or 0.0))
+            except (TypeError, ValueError):
+                radius = 0.0
             if bg_color or box_w > 0 or box_h > 0:
                 if bg_color:
                     try:
@@ -208,11 +230,15 @@ class TextLabelItem(QGraphicsItem):
                     bg.setAlphaF(bg.alphaF() * bg_opacity / 100.0)
                     painter.setPen(Qt.PenStyle.NoPen)
                     painter.setBrush(QBrush(bg))
-                    painter.drawRect(QRectF(left, top, width, height))
+                    rect = QRectF(0, 0, width, height)
+                    if radius > 0:
+                        painter.drawRoundedRect(rect, radius, radius)
+                    else:
+                        painter.drawRect(rect)
                 if box_w > 0 or box_h > 0:
                     painter.setPen(QPen(QColor("#94a3b8"), 0, Qt.PenStyle.DashLine))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.drawRect(QRectF(left, top, width, height))
+                    painter.drawRect(QRectF(0, 0, width, height))
             font = label_font(lbl)
             align = str(_style(lbl, "align", "left") or "left").lower()
             vert = str(_style(lbl, "vertical_align", "normal") or "normal").lower()
@@ -220,17 +246,21 @@ class TextLabelItem(QGraphicsItem):
             outline_color = str(_style(lbl, "outline_color", "") or "")
             try:
                 outline_width = float(_style(lbl, "outline_width", 0.0) or 0.0)
+                outline_opacity = max(0, min(100, int(_style(lbl, "outline_opacity", 100))))
             except (TypeError, ValueError):
                 outline_width = 0.0
+                outline_opacity = 100
             shadow_color = str(_style(lbl, "shadow_color", "") or "")
             try:
                 sh_x = float(_style(lbl, "shadow_offset_x", 0.0) or 0.0)
                 sh_y = float(_style(lbl, "shadow_offset_y", 0.0) or 0.0)
                 sh_blur = float(_style(lbl, "shadow_blur", 0.0) or 0.0)
+                shadow_opacity = max(0, min(100, int(_style(lbl, "shadow_opacity", 100))))
             except (TypeError, ValueError):
                 sh_x = sh_y = sh_blur = 0.0
+                shadow_opacity = 100
             if box_h > 0:
-                painter.setClipRect(QRectF(left, top, width, height))
+                painter.setClipRect(QRectF(0, 0, width, height))
             for idx, line in enumerate(lines):
                 line_font = QFont(font)
                 baseline_shift = 0.0
@@ -239,14 +269,16 @@ class TextLabelItem(QGraphicsItem):
                     baseline_shift = (-0.30 if vert == "super" else 0.28) * line_height
                 line_fm = QFontMetricsF(line_font)
                 lw = line_fm.horizontalAdvance(line)
-                x = left + padding
+                indent = text_indent if idx == 0 else 0.0
+                x = pad_l + indent
+                avail = max(1.0, max_width - (indent if align != "right" else 0.0))
                 if align == "center":
-                    x = left + padding + (max_width - lw) / 2.0
+                    x = pad_l + (max_width - lw) / 2.0
                 elif align == "right":
-                    x = left + padding + (max_width - lw)
-                y_top = top + padding + idx * line_height
+                    x = pad_l + (max_width - lw)
+                y_top = pad_t + para_before + idx * line_height
                 y_base = y_top + line_height * 0.80 + baseline_shift
-                if box_h > 0 and y_top > top + height:
+                if box_h > 0 and y_top > height:
                     break
 
                 def draw_pass(dx: float, dy: float, color: QColor, use_justify: bool = False) -> None:
@@ -255,13 +287,14 @@ class TextLabelItem(QGraphicsItem):
                     painter.setBrush(QBrush(color))
                     if use_justify and align == "justify" and idx < len(lines) - 1 and box_w > 0:
                         opt = QTextOption(Qt.AlignmentFlag.AlignJustify)
-                        rect = QRectF(left + padding + dx, y_top + dy, max_width, line_height)
+                        rect = QRectF(pad_l + indent + dx, y_top + dy, max(1.0, max_width - indent), line_height)
                         painter.drawText(rect, line, opt)
                     else:
                         painter.drawText(QPointF(x + dx, y_base + dy), line)
 
                 if shadow_color:
                     sc = _color(shadow_color)
+                    sc.setAlphaF(sc.alphaF() * (shadow_opacity / 100.0))
                     steps = max(1, int(math.ceil(sh_blur)) + 1)
                     for step in range(steps):
                         frac = 0.0 if steps == 1 else (step / (steps - 1)) * sh_blur
@@ -273,6 +306,7 @@ class TextLabelItem(QGraphicsItem):
                         draw_pass(dx, dy, pass_color)
                 if outline_color and outline_width > 0:
                     oc = _color(outline_color)
+                    oc.setAlphaF(oc.alphaF() * (outline_opacity / 100.0))
                     painter.setPen(QPen(oc, 0))
                     offsets = [
                         (ox * outline_width, oy * outline_width)

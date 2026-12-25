@@ -162,7 +162,17 @@ class MapLabel:
     shadow_blur: float = 0.0  # pt
     background_color: str = ""
     background_opacity: int = 100  # 0-100
-    padding: float = 2.0  # pt around text box
+    padding: float = 2.0  # pt around text box (legacy fallback)
+    padding_top: float | None = None
+    padding_right: float | None = None
+    padding_bottom: float | None = None
+    padding_left: float | None = None
+    paragraph_space_before: float = 0.0  # pt
+    paragraph_space_after: float = 0.0  # pt
+    text_indent: float = 0.0  # pt (first line)
+    outline_opacity: int = 100  # 0-100
+    shadow_opacity: int = 100  # 0-100
+    corner_radius: float = 0.0  # pt
     box_width_karam: Decimal = Decimal("0")  # 0 = auto width text frame
     box_height_karam: Decimal = Decimal("0")  # 0 = auto height text frame
     locked: bool = False

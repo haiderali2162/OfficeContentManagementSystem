@@ -167,15 +167,24 @@ def test_corridor_ui_actions_add_live_label_storage_conversion_and_cut(window):
     # Per-killa entry with an explicit width override.
     window.canvas.selected_square = 1
     window.canvas.selected_killa = "1"
-    window.corridor_killa_side_input.setCurrentText("West")
+    window.corridor_killa_side_input.setCurrentText("North")
+    window.corridor_measure_from_input.setCurrentText("West")
     window.corridor_killa_start_input.setText("10")
-    window.corridor_killa_end_input.setText("20")
+    window.corridor_width_input.setText("10")
+    assert window.corridor_killa_end_input.text() == "20"  # auto: first edge + width
     window.corridor_point_width_input.setText("12")
     window._add_corridor_killa_step()
-    assert len(window.canvas.draft_corridor_points) == 2
-    assert window.canvas.draft_corridor_points[1]["width_karam"] == "12"
+    assert len(window.canvas.draft_corridor_points) == 1
+    pt = window.canvas.draft_corridor_points[0]
+    assert pt["width_karam"] == "12"
+    assert pt["edge1"] == "10"
+    assert pt["edge2"] == "20"
+    assert pt["source"] == "killa"
+    # draft points history table should show the point
+    assert window.corridor_points_list.rowCount() == 1
     window._cancel_corridor()
     assert not window.canvas.corridor_drawing_enabled
+    assert window.corridor_points_list.rowCount() == 0
 
     # Storage conversion both directions.
     window.selected_corridor_index = 0

@@ -1277,6 +1277,8 @@ class ShajraCanvasView(QGraphicsView):
                     if self.corridor_callback:
                         self.corridor_callback({"points": list(self.draft_corridor_points), "finish": True, "square": square_number, "killa": killa_number})
                     self.draft_corridor_points = []
+                elif self.corridor_callback:
+                    self.corridor_callback({"points": list(self.draft_corridor_points), "finish": False, "added": True, "square": square_number, "killa": killa_number})
                 self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
             return
 

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -205,6 +206,10 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("apply_selected_label_style", "Apply style to selected text", "text font size color rotation apply", ""),
     ("delete_selected_label", "Delete selected text", "delete text label", ""),
     ("duplicate_selected_label", "Duplicate selected text layer", "duplicate copy text label layer", "Ctrl+Shift+T"),
+    ("copy_label_style", "Copy selected text style", "copy text style font paragraph effects", ""),
+    ("paste_label_style", "Paste text style to selected label", "paste text style font paragraph effects", ""),
+    ("fit_label_frame_to_text", "Fit text frame to text", "fit text frame auto width height", ""),
+    ("align_all_labels", "Apply current alignment to all text layers", "text align all labels paragraph", ""),
     ("toggle_selected_label_visible", "Show/hide selected text layer", "text layer visibility toggle", ""),
     ("toggle_selected_label_lock", "Lock/unlock selected text layer", "text layer lock prevent move", ""),
     ("raise_selected_label", "Bring text layer forward", "text layer order raise front", ""),
@@ -923,20 +928,21 @@ class MainWindow(QMainWindow):
         self.corridor_label_interval_input = QLineEdit("100")
         self.corridor_label_interval_input.setToolTip("Repeat name + number label every N karams; editing it updates the selected corridor immediately.")
         self.corridor_label_interval_input.editingFinished.connect(self._update_selected_corridor_label_interval)
-        c_form.addRow("Storage", self.corridor_storage_input)
-        c_form.addRow("Input method", self.corridor_input_mode_input)
-        c_form.addRow("Type", self.corridor_type_input)
-        c_form.addRow("Name", self.corridor_name_input)
-        c_form.addRow("Unique number", self.corridor_number_input)
-        c_form.addRow("Width (karam)", self.corridor_width_input)
-        c_form.addRow("Next point width", self.corridor_point_width_input)
-        c_form.addRow("Color", corridor_color_wrap)
-        c_form.addRow("Label every (karam)", self.corridor_label_interval_input)
+        c_form.addRow(self._label_with_info("Storage", "Corridor storage", "Where the corridor is saved.\nExample: 'Corridor list' for dedicated corridors, or 'Village symbol (polyline)' for legacy/symbol storage."), self.corridor_storage_input)
+        c_form.addRow(self._label_with_info("Input method", "Corridor input method", "How you enter points.\nExample: 'Click polyline on map' to click points, or 'Per-killa entry' to calculate points from killa side/edges."), self.corridor_input_mode_input)
+        c_form.addRow(self._label_with_info("Type", "Corridor type", "Kind of corridor.\nExample: Road, Stream, Sam, Drainage."), self.corridor_type_input)
+        c_form.addRow(self._label_with_info("Name", "Corridor name", "Name shown on map labels.\nExample: 'Sambar Road'."), self.corridor_name_input)
+        c_form.addRow(self._label_with_info("Unique number", "Corridor number", "Unique ID/number for this corridor.\nExample: R-1. Leave blank to auto-generate."), self.corridor_number_input)
+        c_form.addRow(self._label_with_info("Width (karam)", "Corridor width", "Default corridor width in karams.\nExample: 10 means total width is 10 karams."), self.corridor_width_input)
+        c_form.addRow(self._label_with_info("Next point width", "Next point width override", "Optional width for the next point only (karams). Blank uses default width.\nExample: 12 makes next point wider."), self.corridor_point_width_input)
+        c_form.addRow(self._label_with_info("Color", "Corridor color", "Display color for corridor strip/line.\nExample: brown for road."), corridor_color_wrap)
+        c_form.addRow(self._label_with_info("Label every (karam)", "Label interval", "Repeat name+number along corridor every N karams.\nExample: 100 places labels every 100 karams."), self.corridor_label_interval_input)
         c_layout.addLayout(c_form)
 
         cbtn_row = QHBoxLayout()
-        self.corridor_draw_btn = QPushButton("Draw corridor on map")
+        self.corridor_draw_btn = QPushButton("Draw corridor on map (click points)")
         self.corridor_draw_btn.setCheckable(True)
+        self.corridor_draw_btn.setToolTip("Enable map-click corridor drawing. Left-click to add points, right-click/double-click or Finish to save. Works with Storage=Corridoor list or Village symbol.")
         self.corridor_draw_btn.toggled.connect(self._toggle_corridor_drawing)
         self.finish_corridor_btn = QPushButton("Finish corridor")
         self.finish_corridor_btn.clicked.connect(self._finish_corridor)
@@ -945,41 +951,98 @@ class MainWindow(QMainWindow):
         for b in (self.corridor_draw_btn, self.finish_corridor_btn, self.cancel_corridor_btn):
             cbtn_row.addWidget(b)
         cbtn_wrap = QWidget(); cbtn_wrap.setLayout(cbtn_row)
-        c_layout.addWidget(cbtn_wrap)
+        c_layout.addWidget(self._wrap_with_info(cbtn_wrap, "Corridor drawing actions", "Draw/finish/cancel corridor drawing.\nExample: click Draw corridor on map, click points on map, then Finish corridor."))
 
         cstep_form = QFormLayout()
         self.corridor_killa_side_input = QComboBox()
-        self.corridor_killa_side_input.addItems(["West", "East", "North", "South"])
-        self.corridor_killa_start_input = QLineEdit("10")
-        self.corridor_killa_end_input = QLineEdit("20")
-        cstep_form.addRow("Killa entry side", self.corridor_killa_side_input)
-        cstep_form.addRow("From side (karam)", self.corridor_killa_start_input)
-        cstep_form.addRow("To side (karam)", self.corridor_killa_end_input)
+        self.corridor_killa_side_input.addItems(["North", "South", "East", "West"])
+        self.corridor_killa_side_input.setToolTip("Which side of the selected killa the corridor crosses/enters.")
+        self.corridor_measure_from_input = QComboBox()
+        self.corridor_measure_from_input.addItems(["West", "East", "North", "South"])
+        self.corridor_measure_from_input.setToolTip("Reference side for measuring the first edge distance along the crossing side.")
+        self.corridor_killa_start_input = QLineEdit("0")
+        self.corridor_killa_start_input.setToolTip("Distance (karam) from the reference side to the first edge of the corridor.")
+        self.corridor_killa_end_input = QLineEdit("")
+        self.corridor_killa_end_input.setReadOnly(True)
+        self.corridor_killa_end_input.setPlaceholderText("Auto: first edge + width")
+        self.corridor_killa_end_input.setToolTip("Second edge is calculated automatically as first edge + corridor width.")
+        cstep_form.addRow(
+            self._label_with_info("Killa side crossed", "Killa side crossed",
+                                  "Which side of the selected killa the corridor crosses.\nExample: choose North if the road enters this killa from its north boundary."),
+            self._wrap_with_info(self.corridor_killa_side_input, "Killa side crossed",
+                                 "Select the killa boundary the corridor passes through.\nExample: North means the corridor point is placed on the north edge of the selected killa."))
+        cstep_form.addRow(
+            self._label_with_info("Measure first edge from", "Measure first edge from",
+                                  "Reference side used to measure distance along the crossing edge.\nExample: North/South crossing -> measure from West or East. East/West crossing -> measure from North or South."),
+            self._wrap_with_info(self.corridor_measure_from_input, "Measure first edge from",
+                                 "Pick where distance 0 starts.\nExample: crossing North side, measure from West, first edge 10 means 10 karams from west end of that north edge."))
+        cstep_form.addRow(
+            self._label_with_info("First edge distance (karam)", "First edge distance",
+                                  "Distance from the reference side to the first edge of the corridor.\nExample: 10 means first edge starts 10 karams from the selected reference side."),
+            self._wrap_with_info(self.corridor_killa_start_input, "First edge distance",
+                                 "Enter distance in karams.\nExample: 10 = corridor first edge is 10 karams from West (if measuring from West)."))
+        cstep_form.addRow(
+            self._label_with_info("Second edge (auto)", "Second edge (auto)",
+                                  "Automatically calculated as first edge + corridor width.\nExample: first edge 10, width 7 => second edge 17 karams from same reference side."),
+            self._wrap_with_info(self.corridor_killa_end_input, "Second edge (auto)",
+                                 "Read-only. Calculated from first edge + Width (karam).\nExample: 10 + 7 = 17."))
         c_layout.addLayout(cstep_form)
-        cstep_btn = QPushButton("Add corridor step from selected killa")
+        cstep_btn = QPushButton("Add corridor point(s) for selected killa")
+        cstep_btn.setToolTip("Adds corridor point(s) on the selected killa using side + first edge + width. Example: North side, from West, first edge 10, width 7 => centerline point at 13.5 karams from West on north edge.")
         cstep_btn.clicked.connect(self._add_corridor_killa_step)
-        c_layout.addWidget(cstep_btn)
+        c_layout.addWidget(self._wrap_with_info(cstep_btn, "Add corridor point(s) for selected killa",
+                                                "Select a killa on canvas first, then click this.\nIt calculates the corridor centerline point from: crossing side + measure-from side + first edge distance + width.\nExample: Killa 1, North side, measure from West, first edge 10, width 7 => point placed at 13.5 karams from West on north edge (edges at 10 and 17). Add next killa to draw the corridor line through killas."))
+        self.corridor_killa_start_input.textChanged.connect(self._update_corridor_second_edge_preview)
+        self.corridor_width_input.textChanged.connect(self._update_corridor_second_edge_preview)
+        self._update_corridor_second_edge_preview()
 
         cact_row = QHBoxLayout()
         preview_btn = QPushButton("Show remaining karams")
+        preview_btn.setToolTip("Preview how much area/karams remain after corridor passes through killas.")
         preview_btn.clicked.connect(self._preview_corridor_impact)
         apply_btn = QPushButton("Apply corridor cut to killas")
+        apply_btn.setToolTip("Apply corridor as real split on affected killas (undoable).")
         apply_btn.clicked.connect(self._apply_corridor_cut)
         for b in (preview_btn, apply_btn):
             cact_row.addWidget(b)
         cact_wrap = QWidget(); cact_wrap.setLayout(cact_row)
-        c_layout.addWidget(cact_wrap)
+        c_layout.addWidget(self._wrap_with_info(cact_wrap, "Corridor impact actions", "Preview remaining karams or apply actual corridor cut.\nExample: click Show remaining karams to see affected killas, then Apply corridor cut to killas if you want real splits."))
 
         self.corridors_list = QComboBox()
         self.corridors_list.setPlaceholderText("No corridors yet")
         self.corridors_list.currentIndexChanged.connect(self._on_corridor_selected)
-        c_layout.addWidget(self.corridors_list)
+        c_layout.addWidget(self._wrap_with_info(self.corridors_list, "Corridors list",
+            "Select an existing corridor/symbol corridor to preview, edit label interval, convert storage, or delete.\nExample: select 'Sambar Road R-1' then click Show remaining karams."))
         cdel_row = QHBoxLayout()
         del_corridor_btn = QPushButton("Delete selected corridor")
+        del_corridor_btn.setToolTip("Delete selected corridor. Example: remove wrong road and redraw.")
         del_corridor_btn.clicked.connect(self._delete_selected_corridor)
         cdel_row.addWidget(del_corridor_btn)
         cdel_wrap = QWidget(); cdel_wrap.setLayout(cdel_row)
-        c_layout.addWidget(cdel_wrap)
+        c_layout.addWidget(self._wrap_with_info(cdel_wrap, "Delete corridor", "Deletes the selected corridor from the current storage.\nExample: select wrong corridor then click Delete selected corridor."))
+
+        c_layout.addWidget(self._label_with_info("Draft points history", "Draft corridor points history",
+            "Shows points added for the corridor currently being drawn (click-map or per-killa). Select a row to edit/delete it.\nExample: delete a wrong point, then add the corrected point and finish the corridor."))
+        self.corridor_points_list = QTableWidget(0, 4)
+        self.corridor_points_list.setHorizontalHeaderLabels(["X (karam)", "Y (karam)", "Width", "Source"])
+        self.corridor_points_list.horizontalHeader().setStretchLastSection(True)
+        self.corridor_points_list.setMaximumHeight(140)
+        self.corridor_points_list.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.corridor_points_list.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        c_layout.addWidget(self.corridor_points_list)
+        pts_btn_row = QHBoxLayout()
+        self.corridor_edit_point_btn = QPushButton("Update selected point")
+        self.corridor_edit_point_btn.clicked.connect(self._update_selected_corridor_draft_point)
+        self.corridor_delete_point_btn = QPushButton("Delete selected point")
+        self.corridor_delete_point_btn.clicked.connect(self._delete_selected_corridor_draft_point)
+        self.corridor_load_points_btn = QPushButton("Load selected corridor to draft")
+        self.corridor_load_points_btn.clicked.connect(self._load_selected_corridor_points_to_draft)
+        pts_btn_row.addWidget(self.corridor_edit_point_btn)
+        pts_btn_row.addWidget(self.corridor_delete_point_btn)
+        pts_btn_row.addWidget(self.corridor_load_points_btn)
+        pts_wrap = QWidget(); pts_wrap.setLayout(pts_btn_row)
+        c_layout.addWidget(self._wrap_with_info(pts_wrap, "Draft point actions", "Edit/delete draft points, or load an existing corridor's points into draft for editing.\nExample: select corridor, click Load selected corridor to draft, edit a row, delete old corridor, then Finish corridor."))
+
         self.corridor_impact_text = QPlainTextEdit()
         self.corridor_impact_text.setReadOnly(True)
         self.corridor_impact_text.setMaximumHeight(110)
@@ -1004,8 +1067,8 @@ class MainWindow(QMainWindow):
         self.label_text_input.setMaximumHeight(90)
         self.label_layer_name_input = QLineEdit()
         self.label_layer_name_input.setPlaceholderText("Optional layer name")
-        t_content_form.addRow("Text", self.label_text_input)
-        t_content_form.addRow("Layer name", self.label_layer_name_input)
+        t_content_form.addRow(self._label_with_info("Text", "Text content", "Text shown on the map. Supports multiple lines.\nExample: 'Killa 1\\n12K-5M'."), self.label_text_input)
+        t_content_form.addRow(self._label_with_info("Layer name", "Layer name", "Optional name for this text layer.\nExample: 'Village title' or 'Road label'."), self.label_layer_name_input)
         t_content_layout.addLayout(t_content_form)
         label_pos_row = QHBoxLayout()
         self.label_x_input = QLineEdit("0")
@@ -1018,7 +1081,10 @@ class MainWindow(QMainWindow):
         label_pos_row.addWidget(self.label_y_input)
         label_pos_row.addWidget(self.label_set_pos_btn)
         label_pos_wrap = QWidget(); label_pos_wrap.setLayout(label_pos_row)
-        t_content_layout.addWidget(label_pos_wrap)
+        self.label_x_input.setToolTip("Text X position in karams. Example: 0 = left edge of map.")
+        self.label_y_input.setToolTip("Text Y position in karams. Example: 0 = top edge of map.")
+        self.label_set_pos_btn.setToolTip("Apply X/Y to selected text layer. Example: set X=10,Y=20 then click Set position.")
+        t_content_layout.addWidget(self._wrap_with_info(label_pos_wrap, "Text position", "Set selected text layer position in karams.\nExample: X=10, Y=20 places text 10 karams right and 20 karams down from map origin."))
         label_box_row = QHBoxLayout()
         self.label_box_w_input = QLineEdit("0")
         self.label_box_h_input = QLineEdit("0")
@@ -1030,13 +1096,21 @@ class MainWindow(QMainWindow):
         label_box_row.addWidget(self.label_box_h_input)
         label_box_row.addWidget(self.label_box_auto_btn)
         label_box_wrap = QWidget(); label_box_wrap.setLayout(label_box_row)
-        t_content_layout.addWidget(label_box_wrap)
+        self.label_box_w_input.setToolTip("Text frame width in karams. 0 = auto width. Example: 20 for fixed-width note box.")
+        self.label_box_h_input.setToolTip("Text frame height in karams. 0 = auto height. Example: 10 for fixed-height box.")
+        self.label_box_auto_btn.setToolTip("Reset frame to auto size. Example: use after manual frame sizing.")
+        t_content_layout.addWidget(self._wrap_with_info(label_box_wrap, "Text frame size", "Control text frame width/height. 0 means auto.\nExample: W=30,H=10 makes a fixed box; Auto size frame returns to content-sized frame."))
         text_buttons = QHBoxLayout()
         place_btn = QPushButton("Place text (click map)")
+        place_btn.setToolTip("Place text at a clicked map point. Example: click inside a killa to label it.")
         add_center_btn = QPushButton("Add text at left")
+        add_center_btn.setToolTip("Add text using X/Y fields (default left side). Example: X=-20,Y=0 for outside note.")
         apply_text_btn = QPushButton("Apply style to selected text")
+        apply_text_btn.setToolTip("Apply current form values to selected text layer. Example: change color/size then Apply.")
         dup_text_btn = QPushButton("Duplicate text")
+        dup_text_btn.setToolTip("Duplicate selected text layer. Example: copy a label style/position then edit text.")
         del_text_btn = QPushButton("Delete selected text")
+        del_text_btn.setToolTip("Delete selected text layer. Example: remove an old note.")
         place_btn.clicked.connect(lambda: self._set_active_tool('text'))
         add_center_btn.clicked.connect(self._add_label_at_default)
         apply_text_btn.clicked.connect(self._apply_selected_label_style)
@@ -1045,11 +1119,25 @@ class MainWindow(QMainWindow):
         for b in (place_btn, add_center_btn, apply_text_btn, dup_text_btn, del_text_btn):
             text_buttons.addWidget(b)
         btn_wrap = QWidget(); btn_wrap.setLayout(text_buttons)
-        t_content_layout.addWidget(btn_wrap)
+        t_content_layout.addWidget(self._wrap_with_info(btn_wrap, "Text actions", "Place/Add/Apply/Duplicate/Delete text layers.\nExample: click 'Place text (click map)' then click the map where you want the label."))
+        text_buttons2 = QHBoxLayout()
+        copy_style_btn = QPushButton("Copy text style")
+        copy_style_btn.setToolTip("Copy style from selected text (font, paragraph, effects, frame).")
+        paste_style_btn = QPushButton("Paste text style")
+        paste_style_btn.setToolTip("Paste copied style to selected text. Example: make all headings same style.")
+        fit_frame_btn = QPushButton("Fit frame to text")
+        fit_frame_btn.setToolTip("Set text frame to auto size (fit content). Example: after shrinking frame too much.")
+        copy_style_btn.clicked.connect(self._copy_selected_label_style)
+        paste_style_btn.clicked.connect(self._paste_selected_label_style)
+        fit_frame_btn.clicked.connect(self._fit_selected_label_frame_to_text)
+        for b in (copy_style_btn, paste_style_btn, fit_frame_btn):
+            text_buttons2.addWidget(b)
+        btn_wrap2 = QWidget(); btn_wrap2.setLayout(text_buttons2)
+        t_content_layout.addWidget(self._wrap_with_info(btn_wrap2, "Style tools", "Copy/Paste style and fit frame.\nExample: select title text -> Copy text style -> select another label -> Paste text style."))
         self.labels_list = QComboBox()
         self.labels_list.setPlaceholderText("No text labels yet")
         self.labels_list.currentIndexChanged.connect(self._on_label_selected)
-        t_content_layout.addWidget(QLabel("Layers (top = last added):"))
+        t_content_layout.addWidget(self._label_with_info("Layers (top = last added):", "Text layers", "Select a text layer to edit. Top entries are most recently added.\nExample: pick 'Label 3: Road' then change its color and Apply."))
         t_content_layout.addWidget(self.labels_list)
         text_tabs.addTab(text_content_tab, "Text")
 
@@ -1086,15 +1174,15 @@ class MainWindow(QMainWindow):
         self.label_opacity_input.setRange(0, 100)
         self.label_opacity_input.setValue(100)
         self.label_opacity_input.setSuffix("%")
-        char_form.addRow("Font", self.label_font_input)
-        char_form.addRow("Size (pt)", self.label_size_input)
-        char_form.addRow("Color", label_color_wrap)
-        char_form.addRow("", style_cb_wrap)
-        char_form.addRow("Caps", self.label_caps_input)
-        char_form.addRow("Vertical position", self.label_vert_input)
-        char_form.addRow("Tracking", self.label_tracking_input)
-        char_form.addRow("Horizontal scale", self.label_hscale_input)
-        char_form.addRow("Opacity", self.label_opacity_input)
+        char_form.addRow(self._label_with_info("Font", "Font", "Choose the text font family.\nExample: Arial for general labels, a Nastaliq/Urdu font for Urdu names."), self.label_font_input)
+        char_form.addRow(self._label_with_info("Size (pt)", "Font size", "Text size in points.\nExample: 10 for normal labels, 16 for titles."), self.label_size_input)
+        char_form.addRow(self._label_with_info("Color", "Text color", "Sets text fill color.\nExample: #111827 for dark text, #B91C1C for warnings."), label_color_wrap)
+        char_form.addRow(self._label_with_info("Style", "Text style", "Toggle bold/italic/underline/strikethrough.\nExample: Bold for killa numbers, Underline for headings."), style_cb_wrap)
+        char_form.addRow(self._label_with_info("Caps", "Caps mode", "Normal/UPPERCASE/Small caps display.\nExample: UPPERCASE for village name heading."), self.label_caps_input)
+        char_form.addRow(self._label_with_info("Vertical position", "Superscript/Subscript", "Normal, superscript, or subscript.\nExample: ft^2 style can use superscript for 2."), self.label_vert_input)
+        char_form.addRow(self._label_with_info("Tracking", "Letter spacing", "Extra spacing between letters (pt).\nExample: 1.0 makes headings look wider."), self.label_tracking_input)
+        char_form.addRow(self._label_with_info("Horizontal scale", "Horizontal scale", "Stretches/compresses text width.\nExample: 120% makes text wider without changing height."), self.label_hscale_input)
+        char_form.addRow(self._label_with_info("Opacity", "Text opacity", "Overall text transparency.\nExample: 60% for faint watermark/guide text."), self.label_opacity_input)
         text_tabs.addTab(char_tab, "Character")
 
         # Tab 3: Paragraph
@@ -1108,14 +1196,25 @@ class MainWindow(QMainWindow):
         self.label_leading_input.setValue(1.0)
         self.label_rotation_input = QLineEdit("0")
         self.label_padding_input = QDoubleSpinBox()
-        self.label_padding_input.setRange(0.0, 100.0)
-        self.label_padding_input.setSingleStep(0.5)
-        self.label_padding_input.setValue(2.0)
-        self.label_padding_input.setSuffix(" pt")
-        para_form.addRow("Alignment", self.label_align_input)
-        para_form.addRow("Line spacing (leading)", self.label_leading_input)
-        para_form.addRow("Rotation (deg)", self.label_rotation_input)
-        para_form.addRow("Text box padding", self.label_padding_input)
+        self.label_padding_input.setRange(0.0, 100.0); self.label_padding_input.setSingleStep(0.5); self.label_padding_input.setValue(2.0); self.label_padding_input.setSuffix(" pt")
+        self.label_pad_top_input = QDoubleSpinBox(); self.label_pad_top_input.setRange(0,100); self.label_pad_top_input.setValue(2.0); self.label_pad_top_input.setSuffix(" pt")
+        self.label_pad_right_input = QDoubleSpinBox(); self.label_pad_right_input.setRange(0,100); self.label_pad_right_input.setValue(2.0); self.label_pad_right_input.setSuffix(" pt")
+        self.label_pad_bottom_input = QDoubleSpinBox(); self.label_pad_bottom_input.setRange(0,100); self.label_pad_bottom_input.setValue(2.0); self.label_pad_bottom_input.setSuffix(" pt")
+        self.label_pad_left_input = QDoubleSpinBox(); self.label_pad_left_input.setRange(0,100); self.label_pad_left_input.setValue(2.0); self.label_pad_left_input.setSuffix(" pt")
+        self.label_para_before_input = QDoubleSpinBox(); self.label_para_before_input.setRange(0,200); self.label_para_before_input.setSuffix(" pt")
+        self.label_para_after_input = QDoubleSpinBox(); self.label_para_after_input.setRange(0,200); self.label_para_after_input.setSuffix(" pt")
+        self.label_indent_input = QDoubleSpinBox(); self.label_indent_input.setRange(-200,200); self.label_indent_input.setSuffix(" pt")
+        para_form.addRow(self._label_with_info("Alignment", "Alignment", "Left/Center/Right/Justify text.\nExample: Center for a title, Justify for multi-line notes."), self.label_align_input)
+        para_form.addRow(self._label_with_info("Line spacing (leading)", "Line spacing", "Line height multiplier.\nExample: 1.0 normal, 1.5 for more readable notes."), self.label_leading_input)
+        para_form.addRow(self._label_with_info("Rotation (deg)", "Rotation", "Rotate text in degrees.\nExample: 45 rotates label diagonally."), self.label_rotation_input)
+        para_form.addRow(self._label_with_info("Padding (all/default)", "Padding (all)", "Default padding around text inside frame/background.\nExample: 2 pt keeps text from touching border."), self.label_padding_input)
+        para_form.addRow(self._label_with_info("Padding top", "Padding top", "Top inner spacing.\nExample: 6 pt pushes text down inside a background box."), self.label_pad_top_input)
+        para_form.addRow(self._label_with_info("Padding right", "Padding right", "Right inner spacing.\nExample: 8 pt keeps right edge clear."), self.label_pad_right_input)
+        para_form.addRow(self._label_with_info("Padding bottom", "Padding bottom", "Bottom inner spacing.\nExample: 6 pt adds space below text."), self.label_pad_bottom_input)
+        para_form.addRow(self._label_with_info("Padding left", "Padding left", "Left inner spacing.\nExample: 8 pt indents text from box edge."), self.label_pad_left_input)
+        para_form.addRow(self._label_with_info("Paragraph space before", "Space before", "Extra space before first line.\nExample: 4 pt separates a paragraph from previous content."), self.label_para_before_input)
+        para_form.addRow(self._label_with_info("Paragraph space after", "Space after", "Extra space after last line.\nExample: 4 pt adds breathing room below."), self.label_para_after_input)
+        para_form.addRow(self._label_with_info("First-line indent", "First-line indent", "Indent first line only (pt).\nExample: 10 pt for paragraph-style notes."), self.label_indent_input)
         text_tabs.addTab(para_tab, "Paragraph")
 
         # Tab 4: Effects / Layer
@@ -1139,6 +1238,7 @@ class MainWindow(QMainWindow):
         self.label_outline_width_input.setRange(0.0, 50.0)
         self.label_outline_width_input.setSingleStep(0.25)
         self.label_outline_width_input.setSuffix(" pt")
+        self.label_outline_opacity_input = QSpinBox(); self.label_outline_opacity_input.setRange(0,100); self.label_outline_opacity_input.setValue(100); self.label_outline_opacity_input.setSuffix(" %")
         self.label_shadow_color_input, label_shadow_color_wrap = self._make_color_field("#000000")
         self.label_shadow_color_input.setText("")
         shadow_row = QHBoxLayout()
@@ -1148,6 +1248,8 @@ class MainWindow(QMainWindow):
         self.label_shadow_dy_input.setRange(-200.0, 200.0)
         self.label_shadow_blur_input = QDoubleSpinBox()
         self.label_shadow_blur_input.setRange(0.0, 50.0)
+        self.label_shadow_opacity_input = QSpinBox(); self.label_shadow_opacity_input.setRange(0,100); self.label_shadow_opacity_input.setValue(100); self.label_shadow_opacity_input.setSuffix(" %")
+        self.label_corner_radius_input = QDoubleSpinBox(); self.label_corner_radius_input.setRange(0,100); self.label_corner_radius_input.setSuffix(" pt")
         shadow_row.addWidget(QLabel("dx"))
         shadow_row.addWidget(self.label_shadow_dx_input)
         shadow_row.addWidget(QLabel("dy"))
@@ -1155,22 +1257,31 @@ class MainWindow(QMainWindow):
         shadow_row.addWidget(QLabel("blur"))
         shadow_row.addWidget(self.label_shadow_blur_input)
         shadow_wrap = QWidget(); shadow_wrap.setLayout(shadow_row)
-        fx_form.addRow("Background color", label_bg_color_wrap)
-        fx_form.addRow("Background opacity", self.label_bg_opacity_input)
-        fx_form.addRow("Outline color", label_outline_color_wrap)
-        fx_form.addRow("Outline width", self.label_outline_width_input)
-        fx_form.addRow("Shadow color", label_shadow_color_wrap)
-        fx_form.addRow("Shadow offset/blur", shadow_wrap)
+        fx_form.addRow(self._label_with_info("Background color", "Background color", "Fill behind text.\nExample: white background makes text readable over map lines."), label_bg_color_wrap)
+        fx_form.addRow(self._label_with_info("Background opacity", "Background opacity", "Transparency of background fill.\nExample: 70% for soft highlight."), self.label_bg_opacity_input)
+        fx_form.addRow(self._label_with_info("Corner radius", "Corner radius", "Rounds background box corners.\nExample: 4 pt for a soft label badge."), self.label_corner_radius_input)
+        fx_form.addRow(self._label_with_info("Outline color", "Outline color", "Text stroke/outline color.\nExample: white outline helps dark text on busy map."), label_outline_color_wrap)
+        fx_form.addRow(self._label_with_info("Outline width", "Outline width", "Thickness of text outline.\nExample: 0.5 pt for subtle edge."), self.label_outline_width_input)
+        fx_form.addRow(self._label_with_info("Outline opacity", "Outline opacity", "Transparency of outline.\nExample: 50% for subtle outline."), self.label_outline_opacity_input)
+        fx_form.addRow(self._label_with_info("Shadow color", "Shadow color", "Drop shadow color.\nExample: dark gray shadow improves contrast."), label_shadow_color_wrap)
+        fx_form.addRow(self._label_with_info("Shadow offset/blur", "Shadow offset/blur", "dx/dy moves shadow; blur softens it.\nExample: dx=1, dy=1, blur=1 for subtle shadow."), shadow_wrap)
+        fx_form.addRow(self._label_with_info("Shadow opacity", "Shadow opacity", "Transparency of shadow.\nExample: 60% for softer shadow."), self.label_shadow_opacity_input)
         fx_layout.addLayout(fx_form)
         layer_order_row = QHBoxLayout()
         raise_btn = QPushButton("Bring text layer forward")
         lower_btn = QPushButton("Send text layer backward")
+        align_all_btn = QPushButton("Apply align to all text")
         raise_btn.clicked.connect(self._raise_selected_label)
         lower_btn.clicked.connect(self._lower_selected_label)
+        align_all_btn.clicked.connect(self._apply_alignment_to_all_labels)
+        raise_btn.setToolTip("Move selected text layer forward. Example: bring title above other labels.")
+        lower_btn.setToolTip("Move selected text layer backward.")
+        align_all_btn.setToolTip("Apply current Alignment value to all text labels. Example: center all headings.")
         layer_order_row.addWidget(raise_btn)
         layer_order_row.addWidget(lower_btn)
+        layer_order_row.addWidget(align_all_btn)
         layer_order_wrap = QWidget(); layer_order_wrap.setLayout(layer_order_row)
-        fx_layout.addWidget(layer_order_wrap)
+        fx_layout.addWidget(self._wrap_with_info(layer_order_wrap, "Layer/order actions", "Change text layer order or apply alignment to all labels.\nExample: select Center alignment then click Apply align to all text."))
         text_tabs.addTab(fx_tab, "Effects / Layer")
 
         text_layout = QVBoxLayout()
@@ -1936,6 +2047,8 @@ class MainWindow(QMainWindow):
 
     def _toggle_corridor_drawing(self, checked: bool) -> None:
         self._set_active_tool('corridor' if checked else 'select')
+        if checked:
+            self._set_status("Corridor drawing ON: left-click map to add points; right-click/double-click or 'Finish corridor' to save. For per-killa entry, use the form below and 'Add corridor point(s) for selected killa'.")
 
     def _finish_corridor(self) -> None:
         pts = list(getattr(self.canvas, 'draft_corridor_points', []) or [])
@@ -1943,6 +2056,7 @@ class MainWindow(QMainWindow):
             self._set_status("Add at least 2 corridor points before finishing")
             return
         self._on_corridor_canvas_points({"points": pts, "finish": True})
+        self._refresh_corridor_points_list()
 
     def _cancel_corridor(self) -> None:
         self.canvas.draft_corridor_points = []
@@ -1950,6 +2064,7 @@ class MainWindow(QMainWindow):
         self.corridor_draw_btn.setChecked(False)
         self.corridor_draw_btn.blockSignals(False)
         self.canvas.set_corridor_drawing(False)
+        self._refresh_corridor_points_list()
         self._refresh_canvas()
         self._set_status("Corridor cancelled")
 
@@ -1958,6 +2073,11 @@ class MainWindow(QMainWindow):
         if not info.get('finish'):
             if info.get('cancelled'):
                 self._set_status("Corridor cancelled (need at least 2 points)")
+                self._refresh_corridor_points_list()
+            elif info.get('added'):
+                n = len(getattr(self.canvas, 'draft_corridor_points', []) or [])
+                self._refresh_corridor_points_list()
+                self._set_status(f"Corridor point #{n} added. Right-click/double-click or 'Finish corridor' when done.")
             return
         pts = list(info.get('points') or [])
         if len(pts) < 2:
@@ -2001,57 +2121,194 @@ class MainWindow(QMainWindow):
             self._refresh_corridors_list()
         self.corridor_point_width_input.clear()
         self.canvas.draft_corridor_points = []
+        self._refresh_corridor_points_list()
         self._refresh_canvas()
         self._set_status(f"Added corridor {label} (width {vals['width']} karam, {len(pts)} points)")
 
-    def _add_corridor_killa_step(self) -> None:
-        """Append a per-killa entry/exit segment to the corridor draft."""
+    def _update_corridor_second_edge_preview(self) -> None:
+        try:
+            first = Decimal(str(self.corridor_killa_start_input.text()).strip() or "0")
+            width = self._corridor_decimal(self.corridor_width_input.text(), Decimal("10"))
+            self.corridor_killa_end_input.setText(str(first + width))
+        except Exception:
+            self.corridor_killa_end_input.setText("")
+
+    def _refresh_corridor_points_list(self) -> None:
+        table = getattr(self, "corridor_points_list", None)
+        if table is None:
+            return
+        points = list(getattr(self.canvas, "draft_corridor_points", []) or [])
+        table.setRowCount(len(points))
+        for row, p in enumerate(points):
+            table.setItem(row, 0, QTableWidgetItem(str(p.get("x_karam", ""))))
+            table.setItem(row, 1, QTableWidgetItem(str(p.get("y_karam", ""))))
+            table.setItem(row, 2, QTableWidgetItem(str(p.get("width_karam", ""))))
+            src = "killa" if p.get("square") is not None or p.get("source") == "killa" else "map"
+            table.setItem(row, 3, QTableWidgetItem(src))
+        table.resizeColumnsToContents()
+
+    def _selected_corridor_draft_row(self) -> int:
+        table = getattr(self, "corridor_points_list", None)
+        if table is None:
+            return -1
+        row = table.currentRow()
+        return row if row >= 0 else -1
+
+    def _delete_selected_corridor_draft_point(self) -> None:
+        row = self._selected_corridor_draft_row()
+        pts = list(getattr(self.canvas, "draft_corridor_points", []) or [])
+        if not (0 <= row < len(pts)):
+            QMessageBox.information(self, "Corridor points", "Select a draft point row to delete.")
+            return
+        del pts[row]
+        self.canvas.draft_corridor_points = pts
+        self._refresh_corridor_points_list()
+        self._refresh_canvas()
+        self._set_status(f"Deleted corridor draft point #{row + 1}")
+
+    def _update_selected_corridor_draft_point(self) -> None:
+        row = self._selected_corridor_draft_row()
+        pts = list(getattr(self.canvas, "draft_corridor_points", []) or [])
+        if not (0 <= row < len(pts)):
+            QMessageBox.information(self, "Corridor points", "Select a draft point row to update.")
+            return
+        table = self.corridor_points_list
+        def cell(c):
+            item = table.item(row, c)
+            return "" if item is None else item.text().strip()
+        try:
+            x = Decimal(cell(0))
+            y = Decimal(cell(1))
+        except Exception:
+            QMessageBox.warning(self, "Corridor points", "X and Y must be valid numbers (karams).")
+            return
+        wtxt = cell(2)
+        pt = dict(pts[row])
+        pt["x_karam"] = str(x)
+        pt["y_karam"] = str(y)
+        if wtxt:
+            try:
+                pt["width_karam"] = str(Decimal(wtxt))
+            except Exception:
+                QMessageBox.warning(self, "Corridor points", "Width must be blank or a valid number.")
+                return
+        else:
+            pt.pop("width_karam", None)
+        pts[row] = pt
+        self.canvas.draft_corridor_points = pts
+        self._refresh_corridor_points_list()
+        self._refresh_canvas()
+        self._set_status(f"Updated corridor draft point #{row + 1}")
+
+    def _load_selected_corridor_points_to_draft(self) -> None:
+        from shajra.services.corridor_service import corridor_from_symbol
+        corridor = None
+        if self.corridor_storage_input.currentIndex() == 1:
+            # symbol storage
+            from shajra.services.corridor_service import is_corridor_symbol
+            syms = [s for s in getattr(self._project, "symbols", None) or [] if is_corridor_symbol(s)]
+            idx = self.corridors_list.currentIndex()
+            if 0 <= idx < len(syms):
+                corridor = corridor_from_symbol(syms[idx])
+        else:
+            idx = self._selected_corridor_index()
+            if idx is not None:
+                corridor = self._project.corridors[idx]
+        if corridor is None:
+            QMessageBox.information(self, "Corridor points", "Select a corridor first (or switch Storage mode to match).")
+            return
+        pts = []
+        for p in corridor.points:
+            d = {"x_karam": str(p.x_karam), "y_karam": str(p.y_karam), "source": "loaded"}
+            if p.width_karam is not None:
+                d["width_karam"] = str(p.width_karam)
+            pts.append(d)
+        self.canvas.draft_corridor_points = pts
+        self.corridor_name_input.setText(corridor.name or "")
+        self.corridor_number_input.setText(corridor.number or "")
+        self.corridor_width_input.setText(str(corridor.width_karam))
+        self.corridor_label_interval_input.setText(str(corridor.label_interval_karams))
+        self._refresh_corridor_points_list()
+        self._refresh_canvas()
+        self._set_status(f"Loaded {len(pts)} corridor points into draft. Edit points, then delete old corridor and click Finish corridor to save changes.")
+
+    def _corridor_per_killa_point(self, side: str, measure_from: str, first_edge: Decimal, width: Decimal):
+        """Return (centerline_point_dict, first_edge, second_edge, description)."""
         from shajra.services.geometry_service import killa_polygon_points
         sq_no = self.canvas.selected_square
         killa_no = self.canvas.selected_killa
         if sq_no is None or killa_no is None:
-            QMessageBox.warning(self, "Corridor step", "Select a killa on the canvas first.")
-            return
+            raise ValueError("Select a killa on the canvas first.")
         square = next((s for s in self._project.squares if str(s.number) == str(sq_no)), None)
         if square is None:
-            QMessageBox.warning(self, "Corridor step", "Selected square not found.")
-            return
+            raise ValueError("Selected square not found.")
         killa = next((k for k in square.killas if str(k.number) == str(killa_no)), None)
         if killa is None:
-            QMessageBox.warning(self, "Corridor step", "Selected killa not found.")
-            return
-        side = self.corridor_killa_side_input.currentText().lower()
-        start = self._corridor_decimal(self.corridor_killa_start_input.text(), Decimal('10'), positive=False)
-        end = self._corridor_decimal(self.corridor_killa_end_input.text(), Decimal('20'), positive=False)
-        width = self._corridor_decimal(self.corridor_width_input.text(), Decimal('10'))
+            raise ValueError("Selected killa not found.")
         poly = killa_polygon_points(killa, self._project.grid)
         if not poly:
-            return
+            raise ValueError("Selected killa has no geometry.")
         xs = [float(p[0]) for p in poly]; ys = [float(p[1]) for p in poly]
         minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
         sx = float(square.grid_col) * float(self._project.grid.square_width_karams)
         sy = float(square.grid_row) * float(self._project.grid.square_height_karams)
-        def pt(offset: float):
-            if side == 'west':
-                return {"x_karam": str(Decimal(str(sx + minx))), "y_karam": str(Decimal(str(sy + miny + offset)))}
-            if side == 'east':
-                return {"x_karam": str(Decimal(str(sx + maxx))), "y_karam": str(Decimal(str(sy + miny + offset)))}
-            if side == 'north':
-                return {"x_karam": str(Decimal(str(sx + minx + offset))), "y_karam": str(Decimal(str(sy + miny)))}
-            return {"x_karam": str(Decimal(str(sx + minx + offset))), "y_karam": str(Decimal(str(sy + maxy)))}
-        first, second = pt(float(start)), pt(float(end))
+        side = side.lower()
+        measure_from = measure_from.lower()
+        second_edge = first_edge + width
+        center_offset = float(first_edge + (width / Decimal("2")))
+
+        # Normalize measure_from to valid axis for the crossing side.
+        if side in ("north", "south"):
+            if measure_from not in ("west", "east"):
+                measure_from = "west"
+            x = (sx + minx + center_offset) if measure_from == "west" else (sx + maxx - center_offset)
+            y = sy + (miny if side == "north" else maxy)
+            axis_desc = f"{side} side, measured from {measure_from}"
+        else:  # east/west
+            if measure_from not in ("north", "south"):
+                measure_from = "north"
+            y = (sy + miny + center_offset) if measure_from == "north" else (sy + maxy - center_offset)
+            x = sx + (minx if side == "west" else maxx)
+            axis_desc = f"{side} side, measured from {measure_from}"
+
+        pt = {
+            "x_karam": str(Decimal(str(x))),
+            "y_karam": str(Decimal(str(y))),
+            "square": sq_no,
+            "killa": str(killa_no),
+            "source": "killa",
+            "edge1": str(first_edge),
+            "edge2": str(second_edge),
+        }
+        desc = f"sq {square.number} killa {killa_no} ({axis_desc}, edge1={first_edge}, edge2={second_edge}, width={width})"
+        return pt, first_edge, second_edge, desc
+
+    def _add_corridor_killa_step(self) -> None:
+        """Append a per-killa corridor centerline point to the draft."""
+        try:
+            width = self._corridor_decimal(self.corridor_width_input.text(), Decimal('10'))
+            first_edge = self._corridor_decimal(self.corridor_killa_start_input.text(), Decimal('0'), positive=False)
+            pt, _e1, e2, desc = self._corridor_per_killa_point(
+                self.corridor_killa_side_input.currentText(),
+                self.corridor_measure_from_input.currentText(),
+                first_edge,
+                width,
+            )
+        except Exception as e:
+            QMessageBox.warning(self, "Corridor step", str(e))
+            return
+
         vals = self._corridor_form_values()
         if vals['point_width'] is not None:
-            second['width_karam'] = str(vals['point_width'])
+            pt['width_karam'] = str(vals['point_width'])
         draft = list(getattr(self.canvas, 'draft_corridor_points', []) or [])
-        if not draft:
-            draft.extend([first, second])
-        else:
-            draft.append(second)
+        draft.append(pt)
         self.canvas.draft_corridor_points = draft
+        self.corridor_killa_end_input.setText(str(e2))
         self.corridor_point_width_input.clear()
+        self._refresh_corridor_points_list()
         self._refresh_canvas()
-        self._set_status(f"Added corridor step on sq {square.number} killa {killa_no} ({side}: {start}-{end} karam, width {width})")
+        self._set_status(f"Added corridor point: {desc}")
 
     def _corridor_active_feature(self):
         entry = self._corridor_selected_entry()
@@ -3264,6 +3521,38 @@ class MainWindow(QMainWindow):
         self.canvas.viewport().update()
         self._set_status('Cleared guides')
 
+    def _info_button(self, title: str, text: str) -> QToolButton:
+        btn = QToolButton()
+        btn.setText("i")
+        btn.setToolTip(f"Info: {title}")
+        btn.setAutoRaise(True)
+        btn.setFixedSize(20, 20)
+        btn.setStyleSheet("QToolButton{font-weight:bold;color:#2563EB;border:1px solid #93C5FD;border-radius:10px;}")
+        btn.clicked.connect(lambda: QMessageBox.information(self, title, text))
+        return btn
+
+    def _wrap_with_info(self, widget: QWidget, title: str, text: str) -> QWidget:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        if isinstance(widget, QWidget):
+            row.addWidget(widget, 1)
+        row.addWidget(self._info_button(title, text))
+        wrap = QWidget()
+        wrap.setLayout(row)
+        return wrap
+
+    def _label_with_info(self, label: str, title: str, text: str) -> QWidget:
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(QLabel(label))
+        row.addWidget(self._info_button(title, text))
+        row.addStretch(1)
+        wrap = QWidget()
+        wrap.setLayout(row)
+        return wrap
+
     def _make_color_field(self, initial: str) -> tuple[QLineEdit, QWidget]:
         line = QLineEdit(initial)
         btn = QPushButton("Pick")
@@ -3406,6 +3695,10 @@ class MainWindow(QMainWindow):
             "apply_selected_label_style": self._apply_selected_label_style,
             "delete_selected_label": self._delete_selected_label,
             "duplicate_selected_label": self._duplicate_selected_label,
+            "copy_label_style": self._copy_selected_label_style,
+            "paste_label_style": self._paste_selected_label_style,
+            "fit_label_frame_to_text": self._fit_selected_label_frame_to_text,
+            "align_all_labels": self._apply_alignment_to_all_labels,
             "toggle_selected_label_visible": self._toggle_selected_label_visible,
             "toggle_selected_label_lock": self._toggle_selected_label_lock,
             "raise_selected_label": self._raise_selected_label,
@@ -3510,16 +3803,26 @@ class MainWindow(QMainWindow):
             "align": align_map.get(self.label_align_input.currentText(), "left"),
             "line_spacing": float(self.label_leading_input.value()),
             "padding": float(self.label_padding_input.value()),
+            "padding_top": float(self.label_pad_top_input.value()),
+            "padding_right": float(self.label_pad_right_input.value()),
+            "padding_bottom": float(self.label_pad_bottom_input.value()),
+            "padding_left": float(self.label_pad_left_input.value()),
+            "paragraph_space_before": float(self.label_para_before_input.value()),
+            "paragraph_space_after": float(self.label_para_after_input.value()),
+            "text_indent": float(self.label_indent_input.value()),
             "visible": bool(self.label_visible_cb.isChecked()),
             "locked": bool(self.label_locked_cb.isChecked()),
             "background_color": self.label_bg_color_input.text().strip(),
             "background_opacity": int(self.label_bg_opacity_input.value()),
             "outline_color": self.label_outline_color_input.text().strip(),
             "outline_width": float(self.label_outline_width_input.value()),
+            "outline_opacity": int(self.label_outline_opacity_input.value()),
             "shadow_color": self.label_shadow_color_input.text().strip(),
             "shadow_offset_x": float(self.label_shadow_dx_input.value()),
             "shadow_offset_y": float(self.label_shadow_dy_input.value()),
             "shadow_blur": float(self.label_shadow_blur_input.value()),
+            "shadow_opacity": int(self.label_shadow_opacity_input.value()),
+            "corner_radius": float(self.label_corner_radius_input.value()),
         }
         style = normalize_label_style(values)
         style["text"] = values["text"]
@@ -3578,12 +3881,27 @@ class MainWindow(QMainWindow):
         self.label_locked_cb.setChecked(bool(getattr(lbl, 'locked', False)))
         self.label_bg_color_input.setText(str(getattr(lbl, 'background_color', '') or ''))
         self.label_bg_opacity_input.setValue(int(getattr(lbl, 'background_opacity', 100)))
+        self.label_corner_radius_input.setValue(float(getattr(lbl, 'corner_radius', 0.0) or 0.0))
         self.label_outline_color_input.setText(str(getattr(lbl, 'outline_color', '') or ''))
         self.label_outline_width_input.setValue(float(getattr(lbl, 'outline_width', 0.0) or 0.0))
+        self.label_outline_opacity_input.setValue(int(getattr(lbl, 'outline_opacity', 100)))
         self.label_shadow_color_input.setText(str(getattr(lbl, 'shadow_color', '') or ''))
         self.label_shadow_dx_input.setValue(float(getattr(lbl, 'shadow_offset_x', 0.0) or 0.0))
         self.label_shadow_dy_input.setValue(float(getattr(lbl, 'shadow_offset_y', 0.0) or 0.0))
         self.label_shadow_blur_input.setValue(float(getattr(lbl, 'shadow_blur', 0.0) or 0.0))
+        self.label_shadow_opacity_input.setValue(int(getattr(lbl, 'shadow_opacity', 100)))
+        # per-side padding / paragraph
+        def _fv(v, d=0.0):
+            try: return float(v)
+            except Exception: return d
+        p = _fv(getattr(lbl, 'padding', 2.0), 2.0)
+        self.label_pad_top_input.setValue(_fv(getattr(lbl, 'padding_top', None) if getattr(lbl, 'padding_top', None) is not None else p, p))
+        self.label_pad_right_input.setValue(_fv(getattr(lbl, 'padding_right', None) if getattr(lbl, 'padding_right', None) is not None else p, p))
+        self.label_pad_bottom_input.setValue(_fv(getattr(lbl, 'padding_bottom', None) if getattr(lbl, 'padding_bottom', None) is not None else p, p))
+        self.label_pad_left_input.setValue(_fv(getattr(lbl, 'padding_left', None) if getattr(lbl, 'padding_left', None) is not None else p, p))
+        self.label_para_before_input.setValue(_fv(getattr(lbl, 'paragraph_space_before', 0.0), 0.0))
+        self.label_para_after_input.setValue(_fv(getattr(lbl, 'paragraph_space_after', 0.0), 0.0))
+        self.label_indent_input.setValue(_fv(getattr(lbl, 'text_indent', 0.0), 0.0))
         fi = self.label_font_input.findText(str(lbl.font_family or 'Arial'))
         if fi >= 0:
             self.label_font_input.setCurrentIndex(fi)
@@ -3691,6 +4009,71 @@ class MainWindow(QMainWindow):
         self.label_box_h_input.setText('0')
         self._refresh_canvas()
         self._set_status('Text frame set to auto size')
+
+    def _copy_selected_label_style(self) -> None:
+        idx = self._selected_label_index()
+        if idx is None:
+            QMessageBox.warning(self, "No text selected", "Select a text label first.")
+            return
+        from dataclasses import asdict
+        style = asdict(self._project.labels[idx])
+        for k in ("text", "x_karam", "y_karam", "layer_name"):
+            style.pop(k, None)
+        self._copied_label_style = style
+        self._set_status("Copied text style (font/paragraph/effects/frame). Select another label and paste.")
+
+    def _paste_selected_label_style(self) -> None:
+        idx = self._selected_label_index()
+        if idx is None:
+            QMessageBox.warning(self, "No text selected", "Select a target text label first.")
+            return
+        style = getattr(self, "_copied_label_style", None)
+        if not style:
+            QMessageBox.information(self, "No copied style", "Copy a text style first.")
+            return
+        lbl = self._project.labels[idx]
+        if bool(getattr(lbl, 'locked', False)):
+            QMessageBox.warning(self, "Locked layer", "Unlock this text layer before editing it.")
+            return
+        self._push_undo()
+        for k, v in style.items():
+            if hasattr(lbl, k):
+                setattr(lbl, k, v)
+        self._refresh_labels_list()
+        self._load_label_to_form(lbl)
+        self._refresh_canvas()
+        self._set_status("Pasted text style to selected label")
+
+    def _fit_selected_label_frame_to_text(self) -> None:
+        idx = self._selected_label_index()
+        if idx is None:
+            QMessageBox.warning(self, "No text selected", "Select a text label first.")
+            return
+        lbl = self._project.labels[idx]
+        if bool(getattr(lbl, 'locked', False)):
+            QMessageBox.warning(self, "Locked layer", "Unlock this text layer before editing it.")
+            return
+        self._push_undo()
+        from decimal import Decimal
+        lbl.box_width_karam = Decimal('0')
+        lbl.box_height_karam = Decimal('0')
+        self.label_box_w_input.setText('0')
+        self.label_box_h_input.setText('0')
+        self._refresh_canvas()
+        self._set_status("Text frame fit to text (auto width/height)")
+
+    def _apply_alignment_to_all_labels(self) -> None:
+        if not self._project.labels:
+            QMessageBox.information(self, "No text labels", "Add at least one text label first.")
+            return
+        align_map = {"Left": "left", "Center": "center", "Right": "right", "Justify": "justify"}
+        align = align_map.get(self.label_align_input.currentText(), "left")
+        self._push_undo()
+        for lbl in self._project.labels:
+            if not bool(getattr(lbl, "locked", False)):
+                lbl.align = align
+        self._refresh_canvas()
+        self._set_status(f"Applied alignment '{align}' to all unlocked text labels")
 
     def _duplicate_selected_label(self) -> None:
         from dataclasses import replace
@@ -3828,7 +4211,7 @@ class MainWindow(QMainWindow):
             self.move_symbol_mode_btn.setText("Move mode: ON (drag symbol/vertex)" if tool == 'move' else "Move mode: OFF")
         if hasattr(self, 'corridor_draw_btn'):
             self.corridor_draw_btn.blockSignals(True); self.corridor_draw_btn.setChecked(tool == 'corridor'); self.corridor_draw_btn.blockSignals(False)
-            self.corridor_draw_btn.setText("Draw corridor on map: ON (click points)" if tool == 'corridor' else "Draw corridor on map")
+            self.corridor_draw_btn.setText("Draw corridor on map: ON (click points)" if tool == 'corridor' else "Draw corridor on map (click points)")
         # apply to canvas
         snap = self._snap_step()
         self.canvas.set_point_placement(tool == 'point', snap)
