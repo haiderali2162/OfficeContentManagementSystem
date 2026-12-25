@@ -1,0 +1,316 @@
+"""Corridor (road/stream/sam) geometry helpers.
+
+Additive, pure-Python/Decimal service used by the Shajra UI for corridor
+preview, remaining-karam reporting, and explicit killa split.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+
+from shajra.models.project import CorridorFeature, CorridorPoint, ShajraProject
+from shajra.services.geometry_service import (
+    _line_side,
+    killa_polygon_points,
+    polygon_area,
+    split_polygon_by_line,
+)
+
+Point = tuple[Decimal, Decimal]
+Polygon = list[Point]
+
+_EPS = Decimal("0.000001")
+
+
+@dataclass(slots=True)
+class CorridorImpact:
+    square_number: int
+    killa_number: str
+    remaining_parts: list[Polygon]  # square-local polygons
+    corridor_parts: list[Polygon]  # square-local polygons
+    remaining_karams_text: str
+
+
+def _d(v) -> Decimal:
+    return Decimal(str(v))
+
+
+def corridor_points_xy(corridor: CorridorFeature) -> list[Point]:
+    return [(_d(p.x_karam), _d(p.y_karam)) for p in corridor.points]
+
+
+def corridor_notes_values(notes: str) -> tuple[Decimal | None, Decimal | None]:
+    """Extract ``(width_karam, label_interval_karams)`` from corridor symbol notes."""
+    width = None
+    interval = None
+    for token in str(notes or '').split(';'):
+        token = token.strip()
+        if token.startswith('width='):
+            try:
+                width = _d(token.split('=', 1)[1].replace('karam', '').strip())
+            except Exception:
+                pass
+        elif token.startswith('interval='):
+            try:
+                interval = _d(token.split('=', 1)[1].replace('karam', '').strip())
+            except Exception:
+                pass
+    return width, interval
+
+
+def corridor_from_symbol(sym) -> CorridorFeature | None:
+    """Interpret a corridor VillageSymbol polyline as a CorridorFeature."""
+    if (getattr(sym, 'shape', '') or '').lower() != 'polyline':
+        return None
+    notes = str(getattr(sym, 'notes', '') or '')
+    sym_type = (getattr(sym, 'symbol_type', '') or '').strip()
+    if not notes.startswith('width=') and sym_type.lower() not in {'road', 'stream', 'sam', 'drainage', 'other'}:
+        return None
+    width, interval = corridor_notes_values(notes)
+    number = str(getattr(sym, 'khasra_no', '') or '')
+    label = str(getattr(sym, 'label', '') or '')
+    name = label[:-len(number)].strip() if number and label.endswith(number) else label
+    pts = []
+    for p in getattr(sym, 'points', []) or []:
+        if not isinstance(p, dict):
+            continue
+        pts.append(CorridorPoint(
+            x_karam=_d(p.get('x_karam', 0)),
+            y_karam=_d(p.get('y_karam', 0)),
+            width_karam=(_d(p['width_karam']) if p.get('width_karam') not in (None, '') else None),
+        ))
+    if len(pts) < 2:
+        return None
+    return CorridorFeature(
+        corridor_type=sym_type or 'Road',
+        name=name,
+        number=number,
+        width_karam=width or Decimal('10'),
+        color=getattr(sym, 'color', '#7C5A2B') or '#7C5A2B',
+        label_interval_karams=interval or Decimal('100'),
+        points=pts,
+        storage_mode='symbol',
+    )
+
+
+def _unit_normal(a: Point, b: Point) -> Point | None:
+    dx = float(b[0] - a[0])
+    dy = float(b[1] - a[1])
+    ln = (dx * dx + dy * dy) ** 0.5
+    if ln <= 1e-9:
+        return None
+    # Left normal of a->b.
+    return (_d(-dy / ln), _d(dx / ln))
+
+
+def _vertex_normal(points: list[Point], index: int) -> Point | None:
+    """Miter-like normal at a polyline vertex."""
+    if len(points) < 2:
+        return None
+    if index == 0:
+        return _unit_normal(points[0], points[1])
+    if index == len(points) - 1:
+        return _unit_normal(points[-2], points[-1])
+    n1 = _unit_normal(points[index - 1], points[index])
+    n2 = _unit_normal(points[index], points[index + 1])
+    if n1 is None:
+        return n2
+    if n2 is None:
+        return n1
+    nx = float(n1[0] + n2[0])
+    ny = float(n1[1] + n2[1])
+    ln = (nx * nx + ny * ny) ** 0.5
+    return (_d(nx / ln), _d(ny / ln)) if ln > 1e-9 else n1
+
+
+def offset_polyline(points: list[Point], offset: Decimal) -> list[Point]:
+    """Offset a polyline to one side by ``offset`` karams."""
+    if len(points) < 2:
+        return list(points)
+    out: list[Point] = []
+    for i, p in enumerate(points):
+        n = _vertex_normal(points, i)
+        out.append(p if n is None else (p[0] + n[0] * offset, p[1] + n[1] * offset))
+    return out
+
+
+def corridor_edge_polylines(corridor: CorridorFeature) -> tuple[list[Point], list[Point]]:
+    """Return left/right corridor edge polylines, honouring per-point widths."""
+    pts = corridor_points_xy(corridor)
+    w = _d(corridor.width_karam)
+    half = w / Decimal("2")
+    if len(pts) < 2:
+        return pts, pts
+    left: list[Point] = []
+    right: list[Point] = []
+    for i, p in enumerate(pts):
+        pw = corridor.points[i].width_karam if i < len(corridor.points) else None
+        h = (_d(pw) / Decimal("2")) if pw not in (None, "") else half
+        n = _vertex_normal(pts, i)
+        if n is None:
+            left.append(p)
+            right.append(p)
+        else:
+            left.append((p[0] + n[0] * h, p[1] + n[1] * h))
+            right.append((p[0] - n[0] * h, p[1] - n[1] * h))
+    return left, right
+
+
+def corridor_strip_polygons(corridor: CorridorFeature) -> list[Polygon]:
+    """Return one convex strip polygon per centerline segment (absolute karams).
+
+    Supports angled segments and per-point width expansion/shrink.
+    """
+    pts = corridor_points_xy(corridor)
+    left, right = corridor_edge_polylines(corridor)
+    strips: list[Polygon] = []
+    for i in range(len(pts) - 1):
+        poly = [left[i], left[i + 1], right[i + 1], right[i]]
+        if polygon_area(poly) > _EPS:
+            strips.append(poly)
+    return strips
+
+
+def _point_segment_distance_sq(px, py, ax, ay, bx, by) -> float:
+    abx, aby = bx - ax, by - ay
+    apx, apy = px - ax, py - ay
+    ab2 = abx * abx + aby * aby
+    if ab2 <= 1e-12:
+        dx, dy = px - ax, py - ay
+        return dx * dx + dy * dy
+    t = max(0.0, min(1.0, (apx * abx + apy * aby) / ab2))
+    cx, cy = ax + t * abx, ay + t * aby
+    dx, dy = px - cx, py - cy
+    return dx * dx + dy * dy
+
+
+def polyline_hits_polygon(points: list[Point], polygon: Polygon, width: Decimal) -> bool:
+    if len(points) < 2 or len(polygon) < 3:
+        return False
+    from shajra.services.geometry_service import point_in_polygon
+
+    xs = [float(p[0]) for p in polygon]
+    ys = [float(p[1]) for p in polygon]
+    minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+    pad = float(width)
+    for a, b in zip(points, points[1:]):
+        ax, ay, bx, by = float(a[0]), float(a[1]), float(b[0]), float(b[1])
+        if max(ax, bx) < minx - pad or min(ax, bx) > maxx + pad or max(ay, by) < miny - pad or min(ay, by) > maxy + pad:
+            continue
+        for p in (a, b):
+            if point_in_polygon(p, polygon):
+                return True
+        for vx, vy in zip(xs, ys):
+            if _point_segment_distance_sq(vx, vy, ax, ay, bx, by) <= (pad * pad + 1e-6):
+                return True
+    cx = sum(xs) / len(xs)
+    cy = sum(ys) / len(ys)
+    for a, b in zip(points, points[1:]):
+        if _point_segment_distance_sq(cx, cy, float(a[0]), float(a[1]), float(b[0]), float(b[1])) <= (pad * pad + 1e-6):
+            return True
+    return False
+
+
+def _centroid(poly: Polygon) -> Point:
+    n = len(poly)
+    return (sum(p[0] for p in poly) / n, sum(p[1] for p in poly) / n)
+
+
+def _inside_side(a: Point, b: Point, p: Point, ref: Point) -> bool:
+    """True if ``p`` is on the same side of line a-b as ``ref`` (or on the line)."""
+    ref_side = _line_side(a, b, ref)
+    p_side = _line_side(a, b, p)
+    if abs(ref_side) <= _EPS:
+        return True
+    return (p_side >= -_EPS) if ref_side > 0 else (p_side <= _EPS)
+
+
+def _clip_to_convex(pieces: list[Polygon], strip: Polygon, ref: Point) -> tuple[list[Polygon], list[Polygon]]:
+    """Split each piece by the boundary lines of ``strip``.
+
+    Returns ``(inside_strip, outside_strip)`` polygon lists. Pieces removed
+    while clipping to successive half-planes are outside the strip.
+    """
+    inside_all: list[Polygon] = []
+    outside_all: list[Polygon] = []
+    edges = [(strip[i], strip[(i + 1) % len(strip)]) for i in range(len(strip))]
+    for part in pieces:
+        current = [part]
+        for a, b in edges:
+            if a == b:
+                continue
+            next_pieces: list[Polygon] = []
+            for chunk in current:
+                sp = split_polygon_by_line(chunk, a, b)
+                candidates = list(sp) if sp is not None else [chunk]
+                for cand in candidates:
+                    if len(cand) < 3:
+                        continue
+                    if _inside_side(a, b, _centroid(cand), ref):
+                        next_pieces.append(cand)
+                    else:
+                        outside_all.append(cand)
+            current = next_pieces
+        inside_all.extend(current)
+    return inside_all, outside_all
+
+
+def _format_karam(v: Decimal) -> str:
+    q = v.quantize(Decimal("0.01"))
+    if q == 0:
+        return "0"
+    return format(q.normalize(), "f")
+
+
+def compute_corridor_impacts(project: ShajraProject, corridor: CorridorFeature) -> list[CorridorImpact]:
+    pts = corridor_points_xy(corridor)
+    if len(pts) < 2:
+        return []
+    strips_abs = corridor_strip_polygons(corridor)
+    sw = project.grid.square_width_karams
+    sh = project.grid.square_height_karams
+    impacts: list[CorridorImpact] = []
+    for sq in project.squares:
+        x0 = _d(sq.grid_col) * sw
+        y0 = _d(sq.grid_row) * sh
+        for k in sq.killas:
+            poly = killa_polygon_points(k, project.grid)
+            abs_poly = [(x0 + p[0], y0 + p[1]) for p in poly]
+            max_half = max((_d(p.width_karam) / Decimal("2") if p.width_karam not in (None, "") else _d(corridor.width_karam) / Decimal("2") for p in corridor.points), default=_d(corridor.width_karam) / Decimal("2"))
+            if not polyline_hits_polygon(pts, abs_poly, max_half):
+                continue
+            remaining: list[Polygon] = [poly]
+            corridor_parts: list[Polygon] = []
+            for strip_abs in strips_abs:
+                strip = [(p[0] - x0, p[1] - y0) for p in strip_abs]
+                ref = _centroid(strip)
+                inside, outside = _clip_to_convex(remaining, strip, ref)
+                if inside:
+                    corridor_parts.extend(inside)
+                    remaining = outside
+                if not remaining:
+                    break
+            ox0 = min(float(p[0]) for p in poly)
+            oy0 = min(float(p[1]) for p in poly)
+            ox1 = max(float(p[0]) for p in poly)
+            oy1 = max(float(p[1]) for p in poly)
+            rem_bits: list[str] = []
+            for part in remaining:
+                px0 = min(float(p[0]) for p in part)
+                py0 = min(float(p[1]) for p in part)
+                px1 = max(float(p[0]) for p in part)
+                py1 = max(float(p[1]) for p in part)
+                rem_bits.append(
+                    f"N {_format_karam(_d(py0 - oy0))} / S {_format_karam(_d(oy1 - py1))} / "
+                    f"W {_format_karam(_d(px0 - ox0))} / E {_format_karam(_d(ox1 - px1))} karam"
+                    f" ({_format_karam(polygon_area(part))} sq.k)"
+                )
+            impacts.append(CorridorImpact(
+                square_number=int(sq.number),
+                killa_number=str(k.number),
+                remaining_parts=remaining,
+                corridor_parts=corridor_parts,
+                remaining_karams_text="; ".join(rem_bits) if rem_bits else "0",
+            ))
+    return impacts

@@ -24,7 +24,8 @@ from shajra.ui import main_window as mw
 
 
 @pytest.fixture
-def window():
+def window(monkeypatch, tmp_path):
+    monkeypatch.setattr(mw, "_settings_config_path", lambda: tmp_path / "shajra_settings.json")
     app = QApplication.instance() or QApplication([])
     return mw.MainWindow()
 

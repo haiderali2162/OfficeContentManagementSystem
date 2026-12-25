@@ -139,6 +139,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("tool_insert_vertex", "Insert Vertex tool", "insert vertex polyline segment", "Ctrl+5"),
     ("tool_delete_vertex", "Delete Vertex tool", "delete vertex polyline point", "Ctrl+6"),
     ("tool_text", "Text tool", "text label place write font", "Ctrl+7"),
+    ("tool_corridor", "Corridor tool (Road/Stream/Sam)", "road stream sam corridor draw", "Ctrl+8"),
 
     # Squares / layout
     ("apply_settings", "Apply settings", "settings apply square killa dimensions", "Ctrl+Enter"),
@@ -177,6 +178,12 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("toggle_line_drawing", "Line drawing ON/OFF", "line drawing polyline", "Ctrl+Shift+L"),
     ("finish_line", "Finish line", "finish line drawing save polyline", ""),
     ("cancel_line", "Cancel line", "cancel draft line", ""),
+    ("finish_corridor", "Finish corridor", "finish road stream sam drawing", ""),
+    ("cancel_corridor", "Cancel corridor", "cancel draft corridor", ""),
+    ("apply_corridor_cut", "Apply corridor cut to killas", "apply split killas by corridor remaining karams", ""),
+    ("preview_corridor_impact", "Show corridor remaining karams", "preview remaining karams after corridor split", ""),
+    ("add_corridor_killa_step", "Add corridor step from selected killa", "corridor per killa west east north south offset width", ""),
+    ("delete_selected_corridor", "Delete selected corridor", "corridor remove delete", ""),
     ("toggle_symbol_move_mode", "Move symbol mode ON/OFF", "move drag symbol line", ""),
     ("remove_selected_symbol", "Remove selected symbol", "symbol remove selected", ""),
     ("delete_selected_symbol", "Delete selected symbol/line", "delete symbol line mark", ""),
@@ -361,6 +368,7 @@ class MainWindow(QMainWindow):
         self.canvas.mouse_move_callback = self._on_canvas_mouse_move
         self.canvas.point_callback = self._on_canvas_point
         self.canvas.line_callback = self._on_canvas_line
+        self.canvas.corridor_callback = self._on_corridor_canvas_points
         self.canvas.symbol_callback = self._on_canvas_symbol
         self.canvas.symbol_drag_start_callback = self._on_symbol_drag_start
         self.canvas.symbol_drag_end_callback = self._on_symbol_drag_end
@@ -476,6 +484,7 @@ class MainWindow(QMainWindow):
             'point': 'Point (Ctrl+3) - place point mark',
             'line': 'Line (Ctrl+4) - draw segmented polyline',
             'text': 'Text (Ctrl+7) - click map to place a customizable text label',
+            'corridor': 'Corridor (Ctrl+8) - click points for road/stream/sam; right-click or double-click to finish',
         }
         for name, a in self._tool_actions.items():
             a.setCheckable(True)
@@ -888,6 +897,97 @@ class MainWindow(QMainWindow):
         symbols_group.setContentLayout(symbols_layout)
         props_layout.addWidget(symbols_group)
 
+        # ---------- Corridor / Road / Stream / Sam section ----------
+        corridor_group = CollapsibleSection("Corridor / Road / Stream / Sam")
+        c_layout = QVBoxLayout()
+        c_form = QFormLayout()
+        self.corridor_storage_input = QComboBox()
+        self.corridor_storage_input.addItems(["Corridor list", "Village symbol (polyline)"])
+        self.corridor_storage_input.setToolTip("Choose storage for new corridors; changing it converts the selected corridor.")
+        self.corridor_storage_input.currentIndexChanged.connect(self._on_corridor_storage_changed)
+        self.corridor_input_mode_input = QComboBox()
+        self.corridor_input_mode_input.addItems(["Click polyline on map", "Per-killa entry"])
+        self.corridor_input_mode_input.setToolTip("Switch between click-polyline and per-killa entry at any time.")
+        self.corridor_type_input = QComboBox()
+        self.corridor_type_input.addItems(["Road", "Stream", "Sam", "Drainage", "Other"])
+        self.corridor_name_input = QLineEdit()
+        self.corridor_name_input.setPlaceholderText("e.g. Sambar Road / Wanhar Stream")
+        self.corridor_number_input = QLineEdit()
+        self.corridor_number_input.setPlaceholderText("Unique number (auto if blank)")
+        self.corridor_width_input = QLineEdit("10")
+        self.corridor_width_input.setToolTip("Constant corridor width in karams. Use per-point override below to expand/shrink.")
+        self.corridor_point_width_input = QLineEdit()
+        self.corridor_point_width_input.setPlaceholderText("Blank = constant width")
+        self.corridor_point_width_input.setToolTip("Optional width override (karam) applied to the next clicked point / per-killa step.")
+        self.corridor_color_input, corridor_color_wrap = self._make_color_field("#7C5A2B")
+        self.corridor_label_interval_input = QLineEdit("100")
+        self.corridor_label_interval_input.setToolTip("Repeat name + number label every N karams; editing it updates the selected corridor immediately.")
+        self.corridor_label_interval_input.editingFinished.connect(self._update_selected_corridor_label_interval)
+        c_form.addRow("Storage", self.corridor_storage_input)
+        c_form.addRow("Input method", self.corridor_input_mode_input)
+        c_form.addRow("Type", self.corridor_type_input)
+        c_form.addRow("Name", self.corridor_name_input)
+        c_form.addRow("Unique number", self.corridor_number_input)
+        c_form.addRow("Width (karam)", self.corridor_width_input)
+        c_form.addRow("Next point width", self.corridor_point_width_input)
+        c_form.addRow("Color", corridor_color_wrap)
+        c_form.addRow("Label every (karam)", self.corridor_label_interval_input)
+        c_layout.addLayout(c_form)
+
+        cbtn_row = QHBoxLayout()
+        self.corridor_draw_btn = QPushButton("Draw corridor on map")
+        self.corridor_draw_btn.setCheckable(True)
+        self.corridor_draw_btn.toggled.connect(self._toggle_corridor_drawing)
+        self.finish_corridor_btn = QPushButton("Finish corridor")
+        self.finish_corridor_btn.clicked.connect(self._finish_corridor)
+        self.cancel_corridor_btn = QPushButton("Cancel corridor")
+        self.cancel_corridor_btn.clicked.connect(self._cancel_corridor)
+        for b in (self.corridor_draw_btn, self.finish_corridor_btn, self.cancel_corridor_btn):
+            cbtn_row.addWidget(b)
+        cbtn_wrap = QWidget(); cbtn_wrap.setLayout(cbtn_row)
+        c_layout.addWidget(cbtn_wrap)
+
+        cstep_form = QFormLayout()
+        self.corridor_killa_side_input = QComboBox()
+        self.corridor_killa_side_input.addItems(["West", "East", "North", "South"])
+        self.corridor_killa_start_input = QLineEdit("10")
+        self.corridor_killa_end_input = QLineEdit("20")
+        cstep_form.addRow("Killa entry side", self.corridor_killa_side_input)
+        cstep_form.addRow("From side (karam)", self.corridor_killa_start_input)
+        cstep_form.addRow("To side (karam)", self.corridor_killa_end_input)
+        c_layout.addLayout(cstep_form)
+        cstep_btn = QPushButton("Add corridor step from selected killa")
+        cstep_btn.clicked.connect(self._add_corridor_killa_step)
+        c_layout.addWidget(cstep_btn)
+
+        cact_row = QHBoxLayout()
+        preview_btn = QPushButton("Show remaining karams")
+        preview_btn.clicked.connect(self._preview_corridor_impact)
+        apply_btn = QPushButton("Apply corridor cut to killas")
+        apply_btn.clicked.connect(self._apply_corridor_cut)
+        for b in (preview_btn, apply_btn):
+            cact_row.addWidget(b)
+        cact_wrap = QWidget(); cact_wrap.setLayout(cact_row)
+        c_layout.addWidget(cact_wrap)
+
+        self.corridors_list = QComboBox()
+        self.corridors_list.setPlaceholderText("No corridors yet")
+        self.corridors_list.currentIndexChanged.connect(self._on_corridor_selected)
+        c_layout.addWidget(self.corridors_list)
+        cdel_row = QHBoxLayout()
+        del_corridor_btn = QPushButton("Delete selected corridor")
+        del_corridor_btn.clicked.connect(self._delete_selected_corridor)
+        cdel_row.addWidget(del_corridor_btn)
+        cdel_wrap = QWidget(); cdel_wrap.setLayout(cdel_row)
+        c_layout.addWidget(cdel_wrap)
+        self.corridor_impact_text = QPlainTextEdit()
+        self.corridor_impact_text.setReadOnly(True)
+        self.corridor_impact_text.setMaximumHeight(110)
+        self.corridor_impact_text.setPlaceholderText("Remaining karams after split will appear here.")
+        c_layout.addWidget(self.corridor_impact_text)
+        corridor_group.setContentLayout(c_layout)
+        props_layout.addWidget(corridor_group)
+
         # ---------- Text / Labels section (Photoshop-like text layers) ----------
         from PySide6.QtGui import QFontDatabase
 
@@ -1266,6 +1366,7 @@ class MainWindow(QMainWindow):
         self._refresh_symbols_list()
         self._refresh_labels_list()
         self._refresh_guides_list()
+        self._refresh_corridors_list()
 
     def _apply_settings(self) -> None:
         try:
@@ -1790,6 +1891,475 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self._set_status(f"Added segmented line with {len(points)} points")
 
+    # ---------- Corridor / Road / Stream / Sam ----------
+    def _corridor_decimal(self, text: str, default: Decimal, *, positive: bool = True) -> Decimal:
+        try:
+            val = Decimal(str(text).strip())
+        except Exception:
+            return default
+        if positive and val <= 0:
+            return default
+        return val
+
+    def _corridor_form_values(self) -> dict:
+        width = self._corridor_decimal(self.corridor_width_input.text(), Decimal("10"))
+        interval = self._corridor_decimal(self.corridor_label_interval_input.text(), Decimal("100"))
+        pt_text = self.corridor_point_width_input.text().strip()
+        pt_width = None
+        if pt_text:
+            try:
+                v = Decimal(pt_text)
+                if v > 0:
+                    pt_width = v
+            except Exception:
+                pass
+        return {
+            "corridor_type": self.corridor_type_input.currentText(),
+            "name": self.corridor_name_input.text().strip(),
+            "number": self.corridor_number_input.text().strip(),
+            "width": width,
+            "point_width": pt_width,
+            "color": self.corridor_color_input.text().strip() or "#7C5A2B",
+            "interval": interval,
+            "storage": "symbol" if self.corridor_storage_input.currentIndex() == 1 else "corridor",
+        }
+
+    def _next_corridor_number(self) -> str:
+        used = {str(getattr(c, 'number', '') or '') for c in getattr(self._project, 'corridors', [])}
+        for sym in getattr(self._project, 'symbols', []):
+            if (sym.symbol_type or '').lower() in {'road', 'stream', 'sam', 'drainage', 'bemean/sam'}:
+                used.add(str(sym.khasra_no or '').strip())
+        n = 1
+        while str(n) in used:
+            n += 1
+        return str(n)
+
+    def _toggle_corridor_drawing(self, checked: bool) -> None:
+        self._set_active_tool('corridor' if checked else 'select')
+
+    def _finish_corridor(self) -> None:
+        pts = list(getattr(self.canvas, 'draft_corridor_points', []) or [])
+        if len(pts) < 2:
+            self._set_status("Add at least 2 corridor points before finishing")
+            return
+        self._on_corridor_canvas_points({"points": pts, "finish": True})
+
+    def _cancel_corridor(self) -> None:
+        self.canvas.draft_corridor_points = []
+        self.corridor_draw_btn.blockSignals(True)
+        self.corridor_draw_btn.setChecked(False)
+        self.corridor_draw_btn.blockSignals(False)
+        self.canvas.set_corridor_drawing(False)
+        self._refresh_canvas()
+        self._set_status("Corridor cancelled")
+
+    def _on_corridor_canvas_points(self, info: dict) -> None:
+        from shajra.models.project import CorridorFeature, CorridorPoint, VillageSymbol
+        if not info.get('finish'):
+            if info.get('cancelled'):
+                self._set_status("Corridor cancelled (need at least 2 points)")
+            return
+        pts = list(info.get('points') or [])
+        if len(pts) < 2:
+            self._set_status("Corridor needs at least 2 points")
+            return
+        vals = self._corridor_form_values()
+        number = vals['number'] or self._next_corridor_number()
+        label = f"{vals['name'] or vals['corridor_type']} {number}".strip()
+        self._push_undo()
+        if vals['storage'] == 'symbol':
+            self._project.symbols.append(VillageSymbol(
+                symbol_type=vals['corridor_type'],
+                label=label,
+                khasra_no=number,
+                points=list(pts),
+                color=vals['color'],
+                shape='polyline',
+                notes=f"width={vals['width']} karam; interval={vals['interval']} karam",
+            ))
+            self._refresh_symbols_list()
+        else:
+            cpoints = []
+            for i, p in enumerate(pts):
+                w = vals['point_width'] if i == len(pts) - 1 and vals['point_width'] is not None else None
+                cpoints.append(CorridorPoint(
+                    x_karam=self._corridor_decimal(p.get('x_karam'), Decimal('0'), positive=False),
+                    y_karam=self._corridor_decimal(p.get('y_karam'), Decimal('0'), positive=False),
+                    width_karam=w,
+                ))
+            self._project.corridors.append(CorridorFeature(
+                corridor_type=vals['corridor_type'],
+                name=vals['name'],
+                number=number,
+                width_karam=vals['width'],
+                color=vals['color'],
+                label_interval_karams=vals['interval'],
+                points=cpoints,
+                storage_mode='corridor',
+            ))
+            self.corridor_number_input.setText(number)
+            self._refresh_corridors_list()
+        self.corridor_point_width_input.clear()
+        self.canvas.draft_corridor_points = []
+        self._refresh_canvas()
+        self._set_status(f"Added corridor {label} (width {vals['width']} karam, {len(pts)} points)")
+
+    def _add_corridor_killa_step(self) -> None:
+        """Append a per-killa entry/exit segment to the corridor draft."""
+        from shajra.services.geometry_service import killa_polygon_points
+        sq_no = self.canvas.selected_square
+        killa_no = self.canvas.selected_killa
+        if sq_no is None or killa_no is None:
+            QMessageBox.warning(self, "Corridor step", "Select a killa on the canvas first.")
+            return
+        square = next((s for s in self._project.squares if str(s.number) == str(sq_no)), None)
+        if square is None:
+            QMessageBox.warning(self, "Corridor step", "Selected square not found.")
+            return
+        killa = next((k for k in square.killas if str(k.number) == str(killa_no)), None)
+        if killa is None:
+            QMessageBox.warning(self, "Corridor step", "Selected killa not found.")
+            return
+        side = self.corridor_killa_side_input.currentText().lower()
+        start = self._corridor_decimal(self.corridor_killa_start_input.text(), Decimal('10'), positive=False)
+        end = self._corridor_decimal(self.corridor_killa_end_input.text(), Decimal('20'), positive=False)
+        width = self._corridor_decimal(self.corridor_width_input.text(), Decimal('10'))
+        poly = killa_polygon_points(killa, self._project.grid)
+        if not poly:
+            return
+        xs = [float(p[0]) for p in poly]; ys = [float(p[1]) for p in poly]
+        minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+        sx = float(square.grid_col) * float(self._project.grid.square_width_karams)
+        sy = float(square.grid_row) * float(self._project.grid.square_height_karams)
+        def pt(offset: float):
+            if side == 'west':
+                return {"x_karam": str(Decimal(str(sx + minx))), "y_karam": str(Decimal(str(sy + miny + offset)))}
+            if side == 'east':
+                return {"x_karam": str(Decimal(str(sx + maxx))), "y_karam": str(Decimal(str(sy + miny + offset)))}
+            if side == 'north':
+                return {"x_karam": str(Decimal(str(sx + minx + offset))), "y_karam": str(Decimal(str(sy + miny)))}
+            return {"x_karam": str(Decimal(str(sx + minx + offset))), "y_karam": str(Decimal(str(sy + maxy)))}
+        first, second = pt(float(start)), pt(float(end))
+        vals = self._corridor_form_values()
+        if vals['point_width'] is not None:
+            second['width_karam'] = str(vals['point_width'])
+        draft = list(getattr(self.canvas, 'draft_corridor_points', []) or [])
+        if not draft:
+            draft.extend([first, second])
+        else:
+            draft.append(second)
+        self.canvas.draft_corridor_points = draft
+        self.corridor_point_width_input.clear()
+        self._refresh_canvas()
+        self._set_status(f"Added corridor step on sq {square.number} killa {killa_no} ({side}: {start}-{end} karam, width {width})")
+
+    def _corridor_active_feature(self):
+        entry = self._corridor_selected_entry()
+        return None if entry is None else self._corridor_feature_from_entry(entry)
+
+    def _preview_corridor_impact(self) -> None:
+        from shajra.models.project import CorridorFeature, CorridorPoint
+        from shajra.services.corridor_service import compute_corridor_impacts
+        c = None
+        draft = list(getattr(self.canvas, 'draft_corridor_points', []) or [])
+        if len(draft) >= 2:
+            vals = self._corridor_form_values()
+            c = CorridorFeature(
+                corridor_type=vals['corridor_type'], name=vals['name'],
+                number=vals['number'] or 'draft', width_karam=vals['width'],
+                color=vals['color'], label_interval_karams=vals['interval'],
+                points=[CorridorPoint(
+                    x_karam=self._corridor_decimal(p.get('x_karam'), Decimal('0'), positive=False),
+                    y_karam=self._corridor_decimal(p.get('y_karam'), Decimal('0'), positive=False),
+                    width_karam=self._corridor_decimal(p.get('width_karam'), Decimal('0')) if p.get('width_karam') else None,
+                ) for p in draft],
+            )
+        else:
+            c = self._corridor_active_feature()
+        if c is None:
+            QMessageBox.information(self, "Corridor remaining karams", "Draw or select a corridor first.")
+            return
+        impacts = compute_corridor_impacts(self._project, c)
+        lines = [f"Corridor {c.name or c.corridor_type} {c.number}: width {c.width_karam} karam"]
+        overlays = []
+        for imp in impacts:
+            lines.append(f"Sq {imp.square_number} / Killa {imp.killa_number}: remaining {imp.remaining_karams_text}")
+            sq = next((s for s in self._project.squares if str(s.number) == str(imp.square_number)), None)
+            ki = next((k for k in sq.killas if str(k.number) == str(imp.killa_number)), None) if sq else None
+            if sq is not None and ki is not None:
+                from shajra.services.geometry_service import killa_polygon_points
+                poly = killa_polygon_points(ki, self._project.grid)
+                cx = sum(float(p[0]) for p in poly) / len(poly) + float(sq.grid_col) * float(self._project.grid.square_width_karams)
+                cy = sum(float(p[1]) for p in poly) / len(poly) + float(sq.grid_row) * float(self._project.grid.square_height_karams)
+                overlays.append((cx, cy, f"rem {imp.remaining_karams_text}"))
+        if len(lines) == 1:
+            lines.append("No killas intersected.")
+        self.corridor_impact_text.setPlainText("\n".join(lines))
+        self.canvas.corridor_impact_overlays = overlays
+        self._refresh_canvas()
+        self._set_status(f"Corridor impact preview: {len(impacts)} killa(s)")
+
+    def _apply_corridor_cut(self) -> None:
+        """Explicitly split affected killa polygons into remaining parts and corridor strip."""
+        from shajra.services.corridor_service import compute_corridor_impacts
+        c = self._corridor_active_feature()
+        if c is None:
+            QMessageBox.information(self, "Apply corridor cut", "Draw or select a corridor first.")
+            return
+        impacts = compute_corridor_impacts(self._project, c)
+        if not any(imp.corridor_parts for imp in impacts):
+            QMessageBox.information(self, "Apply corridor cut", "This corridor does not intersect any killa.")
+            return
+        applied = 0
+        summary: list[str] = []
+        self._push_undo()
+        corridor_label = f"{c.name or c.corridor_type} {c.number}".strip()
+        from shajra.models.project import Killa
+        for imp in impacts:
+            if not imp.corridor_parts:
+                continue
+            sq = next((s for s in self._project.squares if str(s.number) == str(imp.square_number)), None)
+            if sq is None:
+                continue
+            ki = next((k for k in sq.killas if str(k.number) == str(imp.killa_number)), None)
+            if ki is None:
+                continue
+            base = str(ki.number)
+            existing = {str(k.number) for k in sq.killas}
+            if imp.remaining_parts:
+                ki.polygon_points = [{"x": str(x), "y": str(y)} for x, y in imp.remaining_parts[0]]
+                ki.is_partial = True
+                extras = list(enumerate(imp.remaining_parts[1:], start=1))
+            else:
+                extras = []
+            corridors = [(f"corridor{i}", p) for i, p in enumerate(imp.corridor_parts, start=1)]
+            next_idx = len(imp.remaining_parts) + 1
+            for suffix, part in extras + corridors:
+                if str(suffix).startswith("corridor"):
+                    label_no = suffix
+                    while f"{base}-{label_no}" in existing:
+                        next_idx += 1
+                        label_no = f"corridor{next_idx}"
+                    is_corridor = True
+                else:
+                    label_no = str(suffix)
+                    while f"{base}-{label_no}" in existing:
+                        next_idx += 1
+                        label_no = str(next_idx)
+                    is_corridor = False
+                existing.add(f"{base}-{label_no}")
+                new_k = Killa(
+                    number=f"{base}-{label_no}",
+                    name=(corridor_label if is_corridor else ki.name),
+                    row=ki.row, col=ki.col,
+                    width_karams=ki.width_karams, height_karams=ki.height_karams,
+                    is_partial=True, parent_number=(None if is_corridor else base),
+                    notes=(f"Corridor {corridor_label}" if is_corridor else ki.notes),
+                    x_offset_karams=ki.x_offset_karams, y_offset_karams=ki.y_offset_karams,
+                    polygon_points=[{"x": str(x), "y": str(y)} for x, y in part],
+                )
+                sq.killas.append(new_k)
+            summary.append(f"Sq {sq.number} / Killa {base}: remaining {imp.remaining_karams_text}")
+            applied += 1
+        self.corridor_impact_text.setPlainText(
+            f"Applied corridor cut: {corridor_label}\n" + "\n".join(summary)
+        )
+        self.canvas.corridor_impact_overlays = []
+        self._refresh_canvas()
+        self._set_status(f"Applied corridor cut to {applied} killa(s)")
+
+    _CORRIDOR_TYPES = {"road", "stream", "sam", "drainage", "other"}
+
+    def _is_corridor_symbol(self, sym) -> bool:
+        if (getattr(sym, 'shape', '') or '').lower() != 'polyline':
+            return False
+        notes = str(getattr(sym, 'notes', '') or '')
+        return notes.startswith("width=") or (getattr(sym, 'symbol_type', '') or '').strip().lower() in self._CORRIDOR_TYPES
+
+    def _corridor_entries(self) -> list[tuple[str, object]]:
+        entries: list[tuple[str, object]] = []
+        for c in getattr(self._project, 'corridors', []) or []:
+            entries.append(('corridor', c))
+        for sym in getattr(self._project, 'symbols', []) or []:
+            if self._is_corridor_symbol(sym):
+                entries.append(('symbol', sym))
+        return entries
+
+    @staticmethod
+    def _corridor_notes_values(notes: str) -> tuple[Decimal | None, Decimal | None]:
+        width = None
+        interval = None
+        for token in str(notes or '').split(';'):
+            token = token.strip()
+            if token.startswith('width='):
+                try:
+                    width = Decimal(token.split('=', 1)[1].replace('karam', '').strip())
+                except Exception:
+                    pass
+            elif token.startswith('interval='):
+                try:
+                    interval = Decimal(token.split('=', 1)[1].replace('karam', '').strip())
+                except Exception:
+                    pass
+        return width, interval
+
+    def _corridor_feature_from_entry(self, entry: tuple[str, object]):
+        from shajra.models.project import CorridorFeature, CorridorPoint
+        kind, obj = entry
+        if kind == 'corridor':
+            return obj
+        width, interval = self._corridor_notes_values(getattr(obj, 'notes', ''))
+        number = str(getattr(obj, 'khasra_no', '') or '')
+        label = str(getattr(obj, 'label', '') or '')
+        name = label[:-len(number)].strip() if number and label.endswith(number) else label
+        pts = []
+        for p in getattr(obj, 'points', []) or []:
+            if not isinstance(p, dict):
+                continue
+            pts.append(CorridorPoint(
+                x_karam=self._corridor_decimal(p.get('x_karam'), Decimal('0'), positive=False),
+                y_karam=self._corridor_decimal(p.get('y_karam'), Decimal('0'), positive=False),
+            ))
+        return CorridorFeature(
+            corridor_type=obj.symbol_type or 'Road',
+            name=name,
+            number=number,
+            width_karam=width or Decimal('10'),
+            color=getattr(obj, 'color', '#7C5A2B') or '#7C5A2B',
+            label_interval_karams=interval or Decimal('100'),
+            points=pts,
+            storage_mode='symbol',
+        )
+
+    def _corridor_selected_entry(self) -> tuple[str, object] | None:
+        entries = self._corridor_entries()
+        if not entries:
+            return None
+        idx = getattr(self, 'selected_corridor_index', None)
+        if idx is not None and 0 <= idx < len(entries):
+            return entries[idx]
+        return entries[-1]
+
+    def _refresh_corridors_list(self) -> None:
+        combo = getattr(self, 'corridors_list', None)
+        if combo is None:
+            return
+        prev = combo.currentIndex()
+        combo.blockSignals(True)
+        combo.clear()
+        for kind, obj in self._corridor_entries():
+            if kind == 'corridor':
+                label = f"{obj.name or obj.corridor_type} {obj.number}".strip() or "(unnamed)"
+                combo.addItem(f"[Corridor] {label}")
+            else:
+                label = f"{obj.label or obj.symbol_type} {obj.khasra_no or ''}".strip() or "(unnamed)"
+                combo.addItem(f"[Symbol] {label}")
+        if prev >= 0 and prev < combo.count():
+            combo.setCurrentIndex(prev)
+            self._on_corridor_selected(prev)
+        combo.blockSignals(False)
+
+    def _on_corridor_selected(self, index: int) -> None:
+        entries = self._corridor_entries()
+        if not (0 <= index < len(entries)):
+            return
+        self.selected_corridor_index = index
+        kind, obj = entries[index]
+        val = self._corridor_feature_from_entry(entries[index])
+        self.corridor_storage_input.blockSignals(True)
+        self.corridor_storage_input.setCurrentIndex(1 if kind == 'symbol' else 0)
+        self.corridor_storage_input.blockSignals(False)
+        self.corridor_type_input.setCurrentText(val.corridor_type)
+        self.corridor_name_input.setText(val.name)
+        self.corridor_number_input.setText(val.number)
+        self.corridor_width_input.setText(str(val.width_karam))
+        self.corridor_color_input.setText(val.color)
+        self.corridor_label_interval_input.setText(str(val.label_interval_karams))
+
+    def _update_selected_corridor_label_interval(self) -> None:
+        entry = self._corridor_selected_entry()
+        if entry is None:
+            return
+        interval = self._corridor_decimal(self.corridor_label_interval_input.text(), Decimal('100'))
+        self.corridor_label_interval_input.setText(str(interval))
+        kind, obj = entry
+        if kind == 'corridor':
+            if obj.label_interval_karams == interval:
+                return
+            self._push_undo()
+            obj.label_interval_karams = interval
+        else:
+            width, _old = self._corridor_notes_values(getattr(obj, 'notes', ''))
+            new_notes = f"width={width or Decimal('10')} karam; interval={interval} karam"
+            if (obj.notes or '') == new_notes:
+                return
+            self._push_undo()
+            obj.notes = new_notes
+        self._refresh_canvas()
+        self._set_status(f"Label interval set to {interval} karam for selected corridor")
+
+    def _on_corridor_storage_changed(self, index: int) -> None:
+        """Convert the selected corridor between Corridor list and Village symbol."""
+        entry = self._corridor_selected_entry()
+        if entry is None:
+            return
+        target = 'symbol' if index == 1 else 'corridor'
+        kind, obj = entry
+        if kind == target:
+            return
+        from shajra.models.project import CorridorFeature, CorridorPoint, VillageSymbol
+        feat = self._corridor_feature_from_entry(entry)
+        self._push_undo()
+        if target == 'symbol':
+            self._project.corridors.remove(obj)
+            self._project.symbols.append(VillageSymbol(
+                symbol_type=feat.corridor_type,
+                label=f"{feat.name or feat.corridor_type} {feat.number}".strip(),
+                khasra_no=feat.number,
+                points=[{"x_karam": str(p.x_karam), "y_karam": str(p.y_karam)} for p in feat.points],
+                color=feat.color,
+                shape='polyline',
+                notes=f"width={feat.width_karam} karam; interval={feat.label_interval_karams} karam",
+            ))
+            self._refresh_symbols_list()
+        else:
+            self._project.symbols.remove(obj)
+            self._project.corridors.append(CorridorFeature(
+                corridor_type=feat.corridor_type,
+                name=feat.name,
+                number=feat.number,
+                width_karam=feat.width_karam,
+                color=feat.color,
+                label_interval_karams=feat.label_interval_karams,
+                points=[CorridorPoint(x_karam=p.x_karam, y_karam=p.y_karam, width_karam=p.width_karam) for p in feat.points],
+                notes=feat.notes,
+                storage_mode='corridor',
+            ))
+            self._refresh_symbols_list()
+        self.selected_corridor_index = None
+        self._refresh_corridors_list()
+        self._refresh_canvas()
+        self._set_status(f"Converted selected corridor to {self.corridor_storage_input.currentText()}")
+
+    def _delete_selected_corridor(self) -> None:
+        entries = self._corridor_entries()
+        if not entries:
+            return
+        idx = getattr(self, 'selected_corridor_index', None)
+        if idx is None or not (0 <= idx < len(entries)):
+            idx = len(entries) - 1
+        kind, obj = entries[idx]
+        self._push_undo()
+        if kind == 'corridor':
+            self._project.corridors.remove(obj)
+        else:
+            self._project.symbols.remove(obj)
+            self._refresh_symbols_list()
+        self.selected_corridor_index = None
+        self._refresh_corridors_list()
+        self._refresh_canvas()
+        self._set_status("Corridor deleted")
+
     def _on_canvas_point(self, info: dict) -> None:
         """Add a symbol at an exact, snapped karam coordinate."""
         x_karam = info.get("x_karam")
@@ -1937,11 +2507,18 @@ class MainWindow(QMainWindow):
         tool_menu.addAction("Point", lambda: self._set_active_tool('point'))
         tool_menu.addAction("Line", lambda: self._set_active_tool('line'))
         tool_menu.addAction("Text", lambda: self._set_active_tool('text'))
+        tool_menu.addAction("Corridor (Road/Stream/Sam)", lambda: self._set_active_tool('corridor'))
 
         if tool == 'line':
             line_menu = menu.addMenu("Line")
             line_menu.addAction("Finish line", self._finish_line_drawing)
             line_menu.addAction("Cancel draft", lambda: (setattr(self.canvas,'draft_line_points',[]), self._refresh_canvas()))
+        elif tool == 'corridor':
+            cmenu = menu.addMenu("Corridor")
+            cmenu.addAction("Finish corridor", self._finish_corridor)
+            cmenu.addAction("Cancel corridor", self._cancel_corridor)
+            cmenu.addAction("Show remaining karams", self._preview_corridor_impact)
+            cmenu.addAction("Apply corridor cut to killas", self._apply_corridor_cut)
         elif tool in ('move', 'insert_vertex', 'delete_vertex'):
             vmenu = menu.addMenu("Vertex/Symbol")
             vmenu.addAction("Move selected symbol by dx/dy...", self._move_selected_symbol)
@@ -1987,6 +2564,15 @@ class MainWindow(QMainWindow):
         bu_menu = menu.addMenu("Border units")
         for label, scope in self._BORDER_SCOPE_LABELS.items():
             bu_menu.addAction(label, lambda sc=scope: self._set_border_scope(sc))
+
+        cmenu = menu.addMenu("Corridor")
+        cmenu.addAction("Draw corridor on map (Click polyline)", lambda: (self.corridor_input_mode_input.setCurrentText("Click polyline on map"), self._set_active_tool('corridor')))
+        cmenu.addAction("Add corridor step from selected killa", self._add_corridor_killa_step)
+        cmenu.addAction("Finish corridor", self._finish_corridor)
+        cmenu.addAction("Cancel corridor", self._cancel_corridor)
+        cmenu.addAction("Show remaining karams", self._preview_corridor_impact)
+        cmenu.addAction("Apply corridor cut to killas", self._apply_corridor_cut)
+        cmenu.addAction("Delete selected corridor", self._delete_selected_corridor)
 
         menu.addSeparator()
         menu.addAction("Settings...", self._open_settings_dialog)
@@ -2762,6 +3348,7 @@ class MainWindow(QMainWindow):
             "tool_insert_vertex": lambda: self._set_active_tool('insert_vertex'),
             "tool_delete_vertex": lambda: self._set_active_tool('delete_vertex'),
             "tool_text": lambda: self._set_active_tool('text'),
+            "tool_corridor": lambda: self._set_active_tool('corridor'),
             "apply_settings": self._apply_settings,
             "add_square": self._add_n_squares,
             "add_one_square": self._add_one_square,
@@ -2794,6 +3381,12 @@ class MainWindow(QMainWindow):
             "toggle_line_drawing": self._toggle_line_drawing_from_shortcut,
             "finish_line": self._finish_line_drawing,
             "cancel_line": self._cancel_line_drawing,
+            "finish_corridor": self._finish_corridor,
+            "cancel_corridor": self._cancel_corridor,
+            "apply_corridor_cut": self._apply_corridor_cut,
+            "preview_corridor_impact": self._preview_corridor_impact,
+            "add_corridor_killa_step": self._add_corridor_killa_step,
+            "delete_selected_corridor": self._delete_selected_corridor,
             "toggle_symbol_move_mode": self._toggle_symbol_move_from_shortcut,
             "remove_selected_symbol": self._remove_selected_symbol,
             "delete_selected_symbol": self._delete_selected_symbol,
@@ -3233,6 +3826,9 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'move_symbol_mode_btn'):
             self.move_symbol_mode_btn.blockSignals(True); self.move_symbol_mode_btn.setChecked(tool == 'move'); self.move_symbol_mode_btn.blockSignals(False)
             self.move_symbol_mode_btn.setText("Move mode: ON (drag symbol/vertex)" if tool == 'move' else "Move mode: OFF")
+        if hasattr(self, 'corridor_draw_btn'):
+            self.corridor_draw_btn.blockSignals(True); self.corridor_draw_btn.setChecked(tool == 'corridor'); self.corridor_draw_btn.blockSignals(False)
+            self.corridor_draw_btn.setText("Draw corridor on map: ON (click points)" if tool == 'corridor' else "Draw corridor on map")
         # apply to canvas
         snap = self._snap_step()
         self.canvas.set_point_placement(tool == 'point', snap)
@@ -3241,6 +3837,7 @@ class MainWindow(QMainWindow):
         self.canvas.set_vertex_insert(tool == 'insert_vertex', snap)
         self.canvas.set_vertex_delete(tool == 'delete_vertex')
         self.canvas.set_text_placement(tool == 'text', snap)
+        self.canvas.set_corridor_drawing(tool == 'corridor', snap)
         labels = {
             'select': 'Select tool',
             'move': 'Move tool (drag symbol/vertex/text)',
@@ -3249,6 +3846,7 @@ class MainWindow(QMainWindow):
             'point': 'Point placement tool',
             'line': 'Line drawing tool',
             'text': 'Text tool (click map to place text)',
+            'corridor': 'Corridor tool (click points, right-click/double-click to finish)',
         }
         self._set_status(f"{labels.get(tool,'Select tool')} active")
 

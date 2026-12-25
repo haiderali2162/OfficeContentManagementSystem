@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from shajra.models.project import (
+    CorridorFeature,
+    CorridorPoint,
     GridSettings,
     Killa,
     MapGuide,
@@ -187,6 +189,33 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             orient = "vertical"
         guides.append(MapGuide(orientation=orient, position_karam=_dec(gd_item.get("position_karam"), Decimal("0"))))
 
+    corridors: list[CorridorFeature] = []
+    for c in data.get("corridors") or []:
+        if not isinstance(c, dict):
+            raise ProjectStoreError("Each corridor must be an object.")
+        pts: list[CorridorPoint] = []
+        for p in c.get("points") or []:
+            if not isinstance(p, dict):
+                continue
+            w = p.get("width_karam", None)
+            pts.append(CorridorPoint(
+                x_karam=_dec(p.get("x_karam"), Decimal("0")),
+                y_karam=_dec(p.get("y_karam"), Decimal("0")),
+                width_karam=(_dec(w, Decimal("0")) if w not in (None, "") else None),
+            ))
+        corridors.append(CorridorFeature(
+            corridor_type=str(c.get("corridor_type", "Road") or "Road"),
+            name=str(c.get("name", "") or ""),
+            number=str(c.get("number", "") or ""),
+            width_karam=_dec(c.get("width_karam"), Decimal("10")),
+            color=str(c.get("color", "#7C5A2B") or "#7C5A2B"),
+            label_interval_karams=_dec(c.get("label_interval_karams"), Decimal("100")),
+            points=pts,
+            notes=str(c.get("notes", "") or ""),
+            active=bool(c.get("active", True)),
+            storage_mode=str(c.get("storage_mode", "corridor") or "corridor"),
+        ))
+
     return ShajraProject(
         schema_version=version,
         metadata=metadata,
@@ -196,6 +225,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
         symbols=symbols,
         labels=labels,
         guides=guides,
+        corridors=corridors,
     )
 
 

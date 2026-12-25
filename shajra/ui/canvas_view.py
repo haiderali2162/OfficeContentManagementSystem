@@ -69,6 +69,10 @@ class ShajraCanvasView(QGraphicsView):
         self.cursor_scene_pos = None  # (x,y) in karams/scene units
         self.line_drawing_enabled = False
         self.draft_line_points: list[dict] = []
+        self.corridor_drawing_enabled = False
+        self.draft_corridor_points: list[dict] = []
+        self.corridor_callback = None  # callable(dict)
+        self.corridor_impact_overlays: list[tuple[float, float, str]] = []
         self.selected_symbol_index: int | None = None
         self.symbol_callback = None  # callable(int|None)
         self.symbol_move_enabled = False
@@ -104,10 +108,12 @@ class ShajraCanvasView(QGraphicsView):
             self.symbol_move_enabled = False
             self.vertex_insert_enabled = False
             self.vertex_delete_enabled = False
+            self.corridor_drawing_enabled = False
+            self.draft_corridor_points = []
             self.draft_line_points = []
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
-        elif not self.line_drawing_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled:
+        elif not self.line_drawing_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled and not self.corridor_drawing_enabled:
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             self.unsetCursor()
 
@@ -120,12 +126,33 @@ class ShajraCanvasView(QGraphicsView):
             self.symbol_move_enabled = False
             self.vertex_insert_enabled = False
             self.vertex_delete_enabled = False
+            self.corridor_drawing_enabled = False
+            self.draft_corridor_points = []
             self.draft_line_points = []
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.draft_line_points = []
-            if not self.point_placement_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled:
+            if not self.point_placement_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled and not self.corridor_drawing_enabled:
+                self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+                self.unsetCursor()
+
+    def set_corridor_drawing(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
+        """Enable road/stream corridor drawing by clicking points."""
+        self.corridor_drawing_enabled = bool(enabled)
+        self.snap_karams = snap_karams
+        if self.corridor_drawing_enabled:
+            self.point_placement_enabled = False
+            self.symbol_move_enabled = False
+            self.vertex_insert_enabled = False
+            self.vertex_delete_enabled = False
+            self.line_drawing_enabled = False
+            self.draft_line_points = []
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.draft_corridor_points = []
+            if not self.point_placement_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled and not self.line_drawing_enabled:
                 self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
                 self.unsetCursor()
 
@@ -190,10 +217,12 @@ class ShajraCanvasView(QGraphicsView):
         for square in project.squares:
             self._draw_square(square, grid, project, measurement_unit, show_measurements)
         self._draw_symbols(project)
+        self._draw_corridors(project)
         self._draw_border_units(project)
         self._draw_labels(project)
         self._draw_symbol_selection(project)
         self._draw_draft_line()
+        self._draw_draft_corridor()
         self._draw_selection(project)
         self._draw_meta_overlay(project)
         self._scene.setSceneRect(self._scene.itemsBoundingRect().adjusted(-60, -80, 60, 100))
@@ -248,12 +277,14 @@ class ShajraCanvasView(QGraphicsView):
             self._scene.addItem(totals_item)
 
     def _draw_symbols(self, project: ShajraProject) -> None:
+        from shajra.services.corridor_service import corridor_from_symbol
         grid = project.grid
         for sym in project.symbols:
             # Exact karam points take priority over square/killa placement.
             if getattr(sym, "points", None):
                 if (sym.shape or "").lower() == "polyline" and len(sym.points) >= 2:
-                    self._draw_polyline_symbol(sym)
+                    if corridor_from_symbol(sym) is None:
+                        self._draw_polyline_symbol(sym)
                     continue
                 drawn = False
                 for point in sym.points:
@@ -511,6 +542,91 @@ class ShajraCanvasView(QGraphicsView):
         if cut_side == 'east':
             return cx < (sw - d)
         return False
+
+    def _draw_corridors(self, project: ShajraProject) -> None:
+        from shajra.services.corridor_service import (
+            corridor_edge_polylines,
+            corridor_from_symbol,
+            corridor_points_xy,
+            corridor_strip_polygons,
+        )
+        corridors = [c for c in (getattr(project, 'corridors', []) or []) if bool(getattr(c, 'active', True))]
+        for sym in (getattr(project, 'symbols', []) or []):
+            cf = corridor_from_symbol(sym)
+            if cf is not None:
+                corridors.append(cf)
+        for c in corridors:
+            pts = corridor_points_xy(c)
+            if len(pts) < 2:
+                continue
+            color = QColor(getattr(c, 'color', '#7C5A2B') or '#7C5A2B')
+            if not color.isValid():
+                color = QColor('#7C5A2B')
+            fill = QColor(color)
+            fill.setAlpha(55)
+            for strip in corridor_strip_polygons(c):
+                poly = QPolygonF([QPointF(float(p[0]), float(p[1])) for p in strip])
+                item = QGraphicsPolygonItem(poly)
+                item.setBrush(QBrush(fill))
+                item.setPen(Qt.PenStyle.NoPen)
+                self._scene.addItem(item)
+            left, right = corridor_edge_polylines(c)
+            # edges
+            for line_pts in (left, right, pts):
+                for (a, b) in zip(line_pts, line_pts[1:]):
+                    item = QGraphicsLineItem(float(a[0]), float(a[1]), float(b[0]), float(b[1]))
+                    p = QPen(color); p.setWidthF(1.4 if line_pts is not pts else 0.8); p.setCosmetic(True)
+                    if line_pts is pts:
+                        p.setStyle(Qt.PenStyle.DashLine)
+                    item.setPen(p)
+                    self._scene.addItem(item)
+            # labels along centerline
+            label = f"{getattr(c, 'name', '') or getattr(c, 'corridor_type', 'Corridor')} {getattr(c, 'number', '')}".strip()
+            if label:
+                interval = float(getattr(c, 'label_interval_karams', 100) or 100)
+                acc = 0.0
+                next_mark = 0.0
+                for (a, b) in zip(pts, pts[1:]):
+                    ax, ay, bx, by = float(a[0]), float(a[1]), float(b[0]), float(b[1])
+                    seg = ((bx-ax)**2 + (by-ay)**2) ** 0.5
+                    if seg <= 0:
+                        continue
+                    while next_mark <= acc + seg:
+                        t = (next_mark - acc) / seg
+                        x = ax + (bx-ax) * t
+                        y = ay + (by-ay) * t
+                        titem = QGraphicsSimpleTextItem(label)
+                        titem.setBrush(color)
+                        f = QFont(); f.setPointSizeF(6); f.setBold(True); titem.setFont(f)
+                        titem.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+                        titem.setPos(x + 1.0, y - 1.0)
+                        self._scene.addItem(titem)
+                        next_mark += max(interval, 1.0)
+                    acc += seg
+        for x, y, text in (getattr(self, 'corridor_impact_overlays', None) or []):
+            titem = QGraphicsSimpleTextItem(text)
+            titem.setBrush(QColor('#0F766E'))
+            f = QFont(); f.setPointSizeF(5); titem.setFont(f)
+            titem.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            titem.setPos(float(x) - 5, float(y) + 2)
+            self._scene.addItem(titem)
+
+    def _draw_draft_corridor(self) -> None:
+        pts = getattr(self, 'draft_corridor_points', []) or []
+        if len(pts) < 1:
+            return
+        color = QColor('#7C5A2B')
+        pen = QPen(color); pen.setWidthF(1.2); pen.setCosmetic(True); pen.setStyle(Qt.PenStyle.DashLine)
+        xy = []
+        for p in pts:
+            try:
+                xy.append((float(Decimal(str(p.get('x_karam', 0)))), float(Decimal(str(p.get('y_karam', 0))))))
+            except Exception:
+                continue
+        for (a, b) in zip(xy, xy[1:]):
+            line = QGraphicsLineItem(a[0], a[1], b[0], b[1]); line.setPen(pen); self._scene.addItem(line)
+        for x, y in xy:
+            dot = QGraphicsEllipseItem(x-0.8, y-0.8, 1.6, 1.6); dot.setPen(QPen(color)); dot.setBrush(QBrush(color)); self._scene.addItem(dot)
 
     def _draw_polyline_symbol(self, sym) -> None:
         color = QColor(sym.color or "#333333")
@@ -1133,6 +1249,34 @@ class ShajraCanvasView(QGraphicsView):
                     if self.line_callback:
                         self.line_callback({"points": list(self.draft_line_points), "finish": True, "square": square_number, "killa": killa_number})
                     self.draft_line_points = []
+                self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+            return
+
+        if self.corridor_drawing_enabled:
+            x_karam = self._snap_axis(Decimal(str(pos.x())), 'x')
+            y_karam = self._snap_axis(Decimal(str(pos.y())), 'y')
+            square_number, killa_number = locate_point(project, x_karam, y_karam)
+            pt = {
+                "x_karam": str(x_karam),
+                "y_karam": str(y_karam),
+                "snap_karams": "" if self.snap_karams is None else str(self.snap_karams),
+                "square": square_number,
+                "killa": killa_number,
+            }
+            if event.button() == Qt.MouseButton.RightButton:
+                if self.corridor_callback and len(self.draft_corridor_points) >= 2:
+                    self.corridor_callback({"points": list(self.draft_corridor_points), "finish": True, "square": square_number, "killa": killa_number})
+                elif self.corridor_callback:
+                    self.corridor_callback({"points": list(self.draft_corridor_points), "finish": False, "cancelled": True})
+                self.draft_corridor_points = []
+                self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                return
+            if event.button() == Qt.MouseButton.LeftButton:
+                self.draft_corridor_points.append(pt)
+                if event.type() == event.Type.MouseButtonDblClick and len(self.draft_corridor_points) >= 2:
+                    if self.corridor_callback:
+                        self.corridor_callback({"points": list(self.draft_corridor_points), "finish": True, "square": square_number, "killa": killa_number})
+                    self.draft_corridor_points = []
                 self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
             return
 

@@ -179,6 +179,31 @@ class MapGuide:
 
 
 @dataclass(slots=True)
+class CorridorPoint:
+    """One corridor path point in map-karam coordinates."""
+
+    x_karam: Decimal = Decimal("0")
+    y_karam: Decimal = Decimal("0")
+    width_karam: Decimal | None = None  # None => use corridor default width
+
+
+@dataclass(slots=True)
+class CorridorFeature:
+    """Road/stream/sam corridor crossing the map/killas."""
+
+    corridor_type: str = "Road"  # Road, Stream, Sam, Drainage, Other
+    name: str = ""
+    number: str = ""
+    width_karam: Decimal = Decimal("10")
+    color: str = "#7C5A2B"
+    label_interval_karams: Decimal = Decimal("100")
+    points: list[CorridorPoint] = field(default_factory=list)
+    notes: str = ""
+    active: bool = True
+    storage_mode: str = "corridor"  # corridor|symbol (UI preference)
+
+
+@dataclass(slots=True)
 class ShajraProject:
     schema_version: int = SCHEMA_VERSION
     metadata: VillageMetadata = field(default_factory=VillageMetadata)
@@ -188,3 +213,4 @@ class ShajraProject:
     symbols: list[VillageSymbol] = field(default_factory=list)
     labels: list[MapLabel] = field(default_factory=list)
     guides: list[MapGuide] = field(default_factory=list)
+    corridors: list[CorridorFeature] = field(default_factory=list)
