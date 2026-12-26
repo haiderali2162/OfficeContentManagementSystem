@@ -1,0 +1,2440 @@
+{
+  "schema_version": 1,
+  "metadata": {
+    "village": "",
+    "hadbast_no": "",
+    "tehsil": "",
+    "district": "",
+    "prepared_by": "",
+    "verified_by": "",
+    "direction": "north",
+    "notes": "",
+    "prepared_by_designation": "Patwari",
+    "verified_by_name": "",
+    "verified_by_designation": "Qanoongo",
+    "tehsildar_name": "",
+    "total_area": "",
+    "agricultural_area": "",
+    "residential_area": "",
+    "industrial_area": "",
+    "river_area": "",
+    "graveyard_area": "",
+    "other_area": ""
+  },
+  "scale": {
+    "karams_per_inch": "40",
+    "karam_feet": "5.5"
+  },
+  "grid": {
+    "killa_size_karams": "40",
+    "square_rows": 5,
+    "square_cols": 5,
+    "square_line_color": "#D32F2F",
+    "killa_line_color": "#222222",
+    "boundary_line_color": "#1565C0"
+  },
+  "squares": [
+    {
+      "number": 1,
+      "grid_row": 0,
+      "grid_col": 0,
+      "killas": [
+        {
+          "number": "1",
+          "name": "",
+          "row": 0,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "2",
+          "name": "",
+          "row": 0,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "3",
+          "name": "",
+          "row": 0,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "4",
+          "name": "",
+          "row": 0,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "5",
+          "name": "",
+          "row": 0,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "10",
+          "name": "",
+          "row": 1,
+          "col": 0,
+          "width_karams": "4.0000000",
+          "height_karams": "4.0000000",
+          "is_partial": true,
+          "parent_number": null,
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "36.0000000",
+          "y_offset_karams": "76.0000000",
+          "polygon_points": [
+            {
+              "x": "40.0000000",
+              "y": "76.0000000"
+            },
+            {
+              "x": "40",
+              "y": "80"
+            },
+            {
+              "x": "36.0000000",
+              "y": "80.0000000"
+            }
+          ]
+        },
+        {
+          "number": "9",
+          "name": "",
+          "row": 1,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "8",
+          "name": "",
+          "row": 1,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "7",
+          "name": "",
+          "row": 1,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "6",
+          "name": "",
+          "row": 1,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "11",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "37.87867965644035784898899714",
+          "height_karams": "37.38249863383219152366541010",
+          "is_partial": true,
+          "parent_number": null,
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "0",
+          "y_offset_karams": "82.61750136616780847633458990",
+          "polygon_points": [
+            {
+              "x": "37.87867965644035784898899714",
+              "y": "120.000000"
+            },
+            {
+              "x": "0",
+              "y": "120"
+            },
+            {
+              "x": "-0E-19",
+              "y": "82.61750136616780847633458990"
+            },
+            {
+              "x": "16.93933982822017874999999990",
+              "y": "99.06066017177982125000000001"
+            }
+          ]
+        },
+        {
+          "number": "12",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "38.61997524142788021257020211",
+          "height_karams": "20.63606365466003005000000000",
+          "is_partial": true,
+          "parent_number": null,
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "41.38002475857211978742979789",
+          "y_offset_karams": "99.36393634533996995000000000",
+          "polygon_points": [
+            {
+              "x": "80.00",
+              "y": "99.50"
+            },
+            {
+              "x": "80",
+              "y": "120"
+            },
+            {
+              "x": "41.38002475857211978742979789",
+              "y": "120.0000"
+            },
+            {
+              "x": "59.62424165662077210500000000",
+              "y": "99.36393634533996995000000000"
+            }
+          ]
+        },
+        {
+          "number": "13",
+          "name": "",
+          "row": 2,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "14",
+          "name": "",
+          "row": 2,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "15",
+          "name": "",
+          "row": 2,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "20",
+          "name": "",
+          "row": 3,
+          "col": 0,
+          "width_karams": "40.00000",
+          "height_karams": "40",
+          "is_partial": true,
+          "parent_number": null,
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "0",
+          "y_offset_karams": "120",
+          "polygon_points": [
+            {
+              "x": "0",
+              "y": "120"
+            },
+            {
+              "x": "38.51053532185910932268422040",
+              "y": "120.0000"
+            },
+            {
+              "x": "40.00000",
+              "y": "121.4458358168845933289889815"
+            },
+            {
+              "x": "40",
+              "y": "160"
+            },
+            {
+              "x": "0",
+              "y": "160"
+            }
+          ]
+        },
+        {
+          "number": "19",
+          "name": "",
+          "row": 3,
+          "col": 1,
+          "width_karams": "39.71755649941733011824341645",
+          "height_karams": "38.5010001871112486500000000",
+          "is_partial": true,
+          "parent_number": null,
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "39.99999999999999999999999999",
+          "y_offset_karams": "121.4989998128887513500000000",
+          "polygon_points": [
+            {
+              "x": "79.71755649941733011824341644",
+              "y": "160.0000"
+            },
+            {
+              "x": "40",
+              "y": "160"
+            },
+            {
+              "x": "39.99999999999999999999999999",
+              "y": "121.5609482677191289409699126"
+            },
+            {
+              "x": "40.05476824773067400499999997",
+              "y": "121.4989998128887513500000000"
+            }
+          ]
+        },
+        {
+          "number": "18",
+          "name": "",
+          "row": 3,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "17",
+          "name": "",
+          "row": 3,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "16",
+          "name": "",
+          "row": 3,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "21",
+          "name": "",
+          "row": 4,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "22",
+          "name": "",
+          "row": 4,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "23",
+          "name": "",
+          "row": 4,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "24",
+          "name": "",
+          "row": 4,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "25",
+          "name": "",
+          "row": 4,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "10-1",
+          "name": "",
+          "row": 1,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40.0000000",
+          "is_partial": true,
+          "parent_number": "10",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "0",
+          "y_offset_karams": "40",
+          "polygon_points": [
+            {
+              "x": "0",
+              "y": "40"
+            },
+            {
+              "x": "40",
+              "y": "40"
+            },
+            {
+              "x": "40.0000000",
+              "y": "76.0000000"
+            },
+            {
+              "x": "36.0000000",
+              "y": "80.0000000"
+            },
+            {
+              "x": "2.121320343559642782322330470",
+              "y": "8E+1"
+            },
+            {
+              "x": "0E-7",
+              "y": "77.87867965644035718232233047"
+            }
+          ]
+        },
+        {
+          "number": "10-2",
+          "name": "",
+          "row": 1,
+          "col": 0,
+          "width_karams": "1.060660171779821400000000009",
+          "height_karams": "2.12132034355964281767766953",
+          "is_partial": true,
+          "parent_number": "10",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "0",
+          "y_offset_karams": "77.87867965644035718232233047",
+          "polygon_points": [
+            {
+              "x": "0",
+              "y": "80"
+            },
+            {
+              "x": "0E-7",
+              "y": "77.87867965644035718232233047"
+            },
+            {
+              "x": "1.060660171779821400000000009",
+              "y": "78.93933982822017859999999998"
+            }
+          ]
+        },
+        {
+          "number": "11-1",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "16.93933982822017874999999990",
+          "height_karams": "16.93933982822017846767766954",
+          "is_partial": true,
+          "parent_number": "11",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "-0E-19",
+          "y_offset_karams": "82.12132034355964278232233047",
+          "polygon_points": [
+            {
+              "x": "-0E-19",
+              "y": "82.61750136616780847633458990"
+            },
+            {
+              "x": "-0E-7",
+              "y": "82.12132034355964278232233047"
+            },
+            {
+              "x": "16.93933982822017874999999990",
+              "y": "99.06066017177982125000000001"
+            }
+          ]
+        },
+        {
+          "number": "11-2",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "21.57119549363893057268422029",
+          "height_karams": "20.93933982822017875000000002",
+          "is_partial": true,
+          "parent_number": "11",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "16.93933982822017875000000000",
+          "y_offset_karams": "99.06066017177982124999999998",
+          "polygon_points": [
+            {
+              "x": "38.51053532185910932268422029",
+              "y": "119.9999999999999999999999999"
+            },
+            {
+              "x": "37.87867965644035784898899714",
+              "y": "120.000000"
+            },
+            {
+              "x": "16.93933982822017875000000000",
+              "y": "99.06066017177982124999999998"
+            }
+          ]
+        },
+        {
+          "number": "11-3",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "1.46146109585241540916796753",
+          "height_karams": "38.5010001871112486500000000",
+          "is_partial": true,
+          "parent_number": "11",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "38.53853890414758459083203247",
+          "y_offset_karams": "80",
+          "polygon_points": [
+            {
+              "x": "38.53853890414758459083203247",
+              "y": "80"
+            },
+            {
+              "x": "40",
+              "y": "80"
+            },
+            {
+              "x": "40.00000",
+              "y": "118.4360262291125457012993108"
+            },
+            {
+              "x": "39.94523175226932599499999999",
+              "y": "118.5010001871112486500000000"
+            }
+          ]
+        },
+        {
+          "number": "11-4",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "20.88457158048950474500000002",
+          "height_karams": "38.5010001871112486500000000",
+          "is_partial": true,
+          "parent_number": "11",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "19.06066017177982124999999997",
+          "y_offset_karams": "80.0000000",
+          "polygon_points": [
+            {
+              "x": "36.0000000",
+              "y": "80.0000000"
+            },
+            {
+              "x": "38.53853890414758459083203247",
+              "y": "80"
+            },
+            {
+              "x": "39.94523175226932599499999999",
+              "y": "118.5010001871112486500000000"
+            },
+            {
+              "x": "19.06066017177982124999999997",
+              "y": "96.93933982822017874999999998"
+            }
+          ]
+        },
+        {
+          "number": "11-5",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "33.34674302817002610021175763",
+          "height_karams": "16.93933982822017874999999999",
+          "is_partial": true,
+          "parent_number": "11",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "2.653256971829973899788242367",
+          "y_offset_karams": "79.99999999999999999999999998",
+          "polygon_points": [
+            {
+              "x": "2.653256971829973899788242367",
+              "y": "79.99999999999999999999999998"
+            },
+            {
+              "x": "36.0000000",
+              "y": "80.0000000"
+            },
+            {
+              "x": "19.06066017177982124999999998",
+              "y": "96.93933982822017874999999997"
+            }
+          ]
+        },
+        {
+          "number": "11-6",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "16.93933982822017846767766951",
+          "height_karams": "16.93933982822017874999999999",
+          "is_partial": true,
+          "parent_number": "11",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "2.121320343559642782322330470",
+          "y_offset_karams": "79.99999999999999999999999998",
+          "polygon_points": [
+            {
+              "x": "2.121320343559642782322330470",
+              "y": "8E+1"
+            },
+            {
+              "x": "2.653256971829973899788242367",
+              "y": "79.99999999999999999999999998"
+            },
+            {
+              "x": "19.06066017177982124999999998",
+              "y": "96.93933982822017874999999997"
+            }
+          ]
+        },
+        {
+          "number": "12-1",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "17.94358785108603280912249527",
+          "height_karams": "16.61290431264601443053166521",
+          "is_partial": true,
+          "parent_number": "12",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "62.05641214891396719087750473",
+          "y_offset_karams": "80.00000",
+          "polygon_points": [
+            {
+              "x": "76.74377862822787348973089001",
+              "y": "80.00000"
+            },
+            {
+              "x": "80",
+              "y": "80"
+            },
+            {
+              "x": "80.00",
+              "y": "96.50"
+            },
+            {
+              "x": "62.05641214891396719087750473",
+              "y": "96.61290431264601443053166521"
+            }
+          ]
+        },
+        {
+          "number": "12-2",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "25.98195620708927194482035339",
+          "height_karams": "16.63606365466003004999999999",
+          "is_partial": true,
+          "parent_number": "12",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "50.76182242113860154491053662",
+          "y_offset_karams": "79.99999999999999999999999999",
+          "polygon_points": [
+            {
+              "x": "50.76182242113860154491053662",
+              "y": "79.99999999999999999999999999"
+            },
+            {
+              "x": "76.74377862822787348973089001",
+              "y": "80.00000"
+            },
+            {
+              "x": "62.05641214891396719087750471",
+              "y": "96.61290431264601443053166521"
+            },
+            {
+              "x": "58.37575834337922789499999995",
+              "y": "96.63606365466003004999999998"
+            }
+          ]
+        },
+        {
+          "number": "12-3",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "16.09622175344575486684163144",
+          "height_karams": "19.20313511873920684029135828",
+          "is_partial": true,
+          "parent_number": "12",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "40.00000",
+          "y_offset_karams": "99.23289111037333886100795252",
+          "polygon_points": [
+            {
+              "x": "56.09622175344575486684163144",
+              "y": "99.34037720836702396505123502"
+            },
+            {
+              "x": "40.00000",
+              "y": "118.4360262291125457012993108"
+            },
+            {
+              "x": "40.00000000000000000000000001",
+              "y": "99.23289111037333886100795252"
+            }
+          ]
+        },
+        {
+          "number": "12-4",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "18.37575834337922789499999998",
+          "height_karams": "16.75168726250961212289229796",
+          "is_partial": true,
+          "parent_number": "12",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "40",
+          "y_offset_karams": "79.99999999999999999999999999",
+          "polygon_points": [
+            {
+              "x": "40",
+              "y": "80"
+            },
+            {
+              "x": "50.76182242113860154491053662",
+              "y": "79.99999999999999999999999999"
+            },
+            {
+              "x": "58.37575834337922789499999998",
+              "y": "96.63606365466003005000000001"
+            },
+            {
+              "x": "40.00000000000000000000000001",
+              "y": "96.75168726250961212289229795"
+            }
+          ]
+        },
+        {
+          "number": "12-5",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "18.37575834337922789499999997",
+          "height_karams": "2.70431355370699391505123501",
+          "is_partial": true,
+          "parent_number": "12",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "40.00000000000000000000000001",
+          "y_offset_karams": "96.63606365466003005000000001",
+          "polygon_points": [
+            {
+              "x": "58.37575834337922789499999998",
+              "y": "96.63606365466003005000000001"
+            },
+            {
+              "x": "56.09622175344575486684163144",
+              "y": "99.34037720836702396505123502"
+            },
+            {
+              "x": "40.00000000000000000000000001",
+              "y": "99.23289111037333886100795252"
+            },
+            {
+              "x": "40.00000000000000000000000001",
+              "y": "96.75168726250961212289229795"
+            }
+          ]
+        },
+        {
+          "number": "19-1",
+          "name": "",
+          "row": 3,
+          "col": 1,
+          "width_karams": "0.05476824773067400499999998",
+          "height_karams": "0.1151124508345356119809311",
+          "is_partial": true,
+          "parent_number": "19",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "39.99999999999999999999999999",
+          "y_offset_karams": "121.4458358168845933289889815",
+          "polygon_points": [
+            {
+              "x": "39.99999999999999999999999999",
+              "y": "121.5609482677191289409699126"
+            },
+            {
+              "x": "40.00000",
+              "y": "121.4458358168845933289889815"
+            },
+            {
+              "x": "40.05476824773067400499999997",
+              "y": "121.4989998128887513500000000"
+            }
+          ]
+        },
+        {
+          "number": "19-2",
+          "name": "",
+          "row": 3,
+          "col": 1,
+          "width_karams": "39.94523175226932599500000000",
+          "height_karams": "40.0000",
+          "is_partial": true,
+          "parent_number": "19",
+          "notes": "Corridor cut: lahore sargodha road 200",
+          "x_offset_karams": "40.05476824773067400500000000",
+          "y_offset_karams": "120.0000",
+          "polygon_points": [
+            {
+              "x": "41.38002475857211978742979789",
+              "y": "120.0000"
+            },
+            {
+              "x": "80",
+              "y": "120"
+            },
+            {
+              "x": "80",
+              "y": "160"
+            },
+            {
+              "x": "79.71755649941733011824341644",
+              "y": "160.0000"
+            },
+            {
+              "x": "40.05476824773067400500000000",
+              "y": "121.4989998128887513500000001"
+            }
+          ]
+        }
+      ],
+      "is_partial": false,
+      "notes": "",
+      "boundary_north": false,
+      "boundary_south": false,
+      "boundary_east": false,
+      "boundary_west": false,
+      "cut_side": "",
+      "cut_distance_karams": null
+    },
+    {
+      "number": 2,
+      "grid_row": 0,
+      "grid_col": 1,
+      "killas": [
+        {
+          "number": "1",
+          "name": "",
+          "row": 0,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "2",
+          "name": "",
+          "row": 0,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "3",
+          "name": "",
+          "row": 0,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "4",
+          "name": "",
+          "row": 0,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "5",
+          "name": "",
+          "row": 0,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "10",
+          "name": "",
+          "row": 1,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "9",
+          "name": "",
+          "row": 1,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "8",
+          "name": "",
+          "row": 1,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "7",
+          "name": "",
+          "row": 1,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "6",
+          "name": "",
+          "row": 1,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "11",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "12",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "13",
+          "name": "",
+          "row": 2,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "14",
+          "name": "",
+          "row": 2,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "15",
+          "name": "",
+          "row": 2,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "20",
+          "name": "",
+          "row": 3,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "19",
+          "name": "",
+          "row": 3,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "18",
+          "name": "",
+          "row": 3,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "17",
+          "name": "",
+          "row": 3,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "16",
+          "name": "",
+          "row": 3,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "21",
+          "name": "",
+          "row": 4,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "22",
+          "name": "",
+          "row": 4,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "23",
+          "name": "",
+          "row": 4,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "24",
+          "name": "",
+          "row": 4,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "25",
+          "name": "",
+          "row": 4,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        }
+      ],
+      "is_partial": false,
+      "notes": "",
+      "boundary_north": false,
+      "boundary_south": false,
+      "boundary_east": false,
+      "boundary_west": false,
+      "cut_side": "",
+      "cut_distance_karams": null
+    },
+    {
+      "number": 3,
+      "grid_row": 0,
+      "grid_col": 2,
+      "killas": [
+        {
+          "number": "1",
+          "name": "",
+          "row": 0,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "2",
+          "name": "",
+          "row": 0,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "3",
+          "name": "",
+          "row": 0,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "4",
+          "name": "",
+          "row": 0,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "5",
+          "name": "",
+          "row": 0,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "10",
+          "name": "",
+          "row": 1,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "9",
+          "name": "",
+          "row": 1,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "8",
+          "name": "",
+          "row": 1,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "7",
+          "name": "",
+          "row": 1,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "6",
+          "name": "",
+          "row": 1,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "11",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "12",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "13",
+          "name": "",
+          "row": 2,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "14",
+          "name": "",
+          "row": 2,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "15",
+          "name": "",
+          "row": 2,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "20",
+          "name": "",
+          "row": 3,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "19",
+          "name": "",
+          "row": 3,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "18",
+          "name": "",
+          "row": 3,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "17",
+          "name": "",
+          "row": 3,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "16",
+          "name": "",
+          "row": 3,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "21",
+          "name": "",
+          "row": 4,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "22",
+          "name": "",
+          "row": 4,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "23",
+          "name": "",
+          "row": 4,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "24",
+          "name": "",
+          "row": 4,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "25",
+          "name": "",
+          "row": 4,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        }
+      ],
+      "is_partial": false,
+      "notes": "",
+      "boundary_north": false,
+      "boundary_south": false,
+      "boundary_east": false,
+      "boundary_west": false,
+      "cut_side": "",
+      "cut_distance_karams": null
+    },
+    {
+      "number": 4,
+      "grid_row": 0,
+      "grid_col": 3,
+      "killas": [
+        {
+          "number": "1",
+          "name": "",
+          "row": 0,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "2",
+          "name": "",
+          "row": 0,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "3",
+          "name": "",
+          "row": 0,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "4",
+          "name": "",
+          "row": 0,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "5",
+          "name": "",
+          "row": 0,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "10",
+          "name": "",
+          "row": 1,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "9",
+          "name": "",
+          "row": 1,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "8",
+          "name": "",
+          "row": 1,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "7",
+          "name": "",
+          "row": 1,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "6",
+          "name": "",
+          "row": 1,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "11",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "12",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "13",
+          "name": "",
+          "row": 2,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "14",
+          "name": "",
+          "row": 2,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "15",
+          "name": "",
+          "row": 2,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "20",
+          "name": "",
+          "row": 3,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "19",
+          "name": "",
+          "row": 3,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "18",
+          "name": "",
+          "row": 3,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "17",
+          "name": "",
+          "row": 3,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "16",
+          "name": "",
+          "row": 3,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "21",
+          "name": "",
+          "row": 4,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "22",
+          "name": "",
+          "row": 4,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "23",
+          "name": "",
+          "row": 4,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "24",
+          "name": "",
+          "row": 4,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "25",
+          "name": "",
+          "row": 4,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        }
+      ],
+      "is_partial": false,
+      "notes": "",
+      "boundary_north": false,
+      "boundary_south": false,
+      "boundary_east": false,
+      "boundary_west": false,
+      "cut_side": "",
+      "cut_distance_karams": null
+    },
+    {
+      "number": 5,
+      "grid_row": 0,
+      "grid_col": 4,
+      "killas": [
+        {
+          "number": "1",
+          "name": "",
+          "row": 0,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "2",
+          "name": "",
+          "row": 0,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "3",
+          "name": "",
+          "row": 0,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "4",
+          "name": "",
+          "row": 0,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "5",
+          "name": "",
+          "row": 0,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "10",
+          "name": "",
+          "row": 1,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "9",
+          "name": "",
+          "row": 1,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "8",
+          "name": "",
+          "row": 1,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "7",
+          "name": "",
+          "row": 1,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "6",
+          "name": "",
+          "row": 1,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "11",
+          "name": "",
+          "row": 2,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "12",
+          "name": "",
+          "row": 2,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "13",
+          "name": "",
+          "row": 2,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "14",
+          "name": "",
+          "row": 2,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "15",
+          "name": "",
+          "row": 2,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "20",
+          "name": "",
+          "row": 3,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "19",
+          "name": "",
+          "row": 3,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "18",
+          "name": "",
+          "row": 3,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "17",
+          "name": "",
+          "row": 3,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "16",
+          "name": "",
+          "row": 3,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "21",
+          "name": "",
+          "row": 4,
+          "col": 0,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "22",
+          "name": "",
+          "row": 4,
+          "col": 1,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "23",
+          "name": "",
+          "row": 4,
+          "col": 2,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "24",
+          "name": "",
+          "row": 4,
+          "col": 3,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        },
+        {
+          "number": "25",
+          "name": "",
+          "row": 4,
+          "col": 4,
+          "width_karams": "40",
+          "height_karams": "40",
+          "is_partial": false,
+          "parent_number": null,
+          "notes": "",
+          "x_offset_karams": "0",
+          "y_offset_karams": "0",
+          "polygon_points": []
+        }
+      ],
+      "is_partial": false,
+      "notes": "",
+      "boundary_north": false,
+      "boundary_south": false,
+      "boundary_east": false,
+      "boundary_west": false,
+      "cut_side": "",
+      "cut_distance_karams": null
+    }
+  ],
+  "symbols": [],
+  "labels": [],
+  "guides": [],
+  "corridors": [
+    {
+      "corridor_type": "Road",
+      "name": "lahore sargodha road",
+      "number": "200",
+      "width_karam": "3",
+      "color": "#7C5A2B",
+      "label_interval_karams": "100",
+      "points": [
+        {
+          "x_karam": "0",
+          "y_karam": "80",
+          "width_karam": null
+        },
+        {
+          "x_karam": "18",
+          "y_karam": "98",
+          "width_karam": null
+        },
+        {
+          "x_karam": "40",
+          "y_karam": "120",
+          "width_karam": null
+        },
+        {
+          "x_karam": "59",
+          "y_karam": "98",
+          "width_karam": null
+        },
+        {
+          "x_karam": "80",
+          "y_karam": "98",
+          "width_karam": null
+        }
+      ],
+      "notes": "",
+      "active": true,
+      "storage_mode": "corridor"
+    }
+  ]
+}

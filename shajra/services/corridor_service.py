@@ -100,6 +100,79 @@ def corridor_from_symbol(sym) -> CorridorFeature | None:
     )
 
 
+_CORNER_LAYOUT = {
+    # corner: (corner x from min/max, corner y from min/max,
+    #          side1 name, side1 inward dir along x, side1 side of bbox,
+    #          side2 name, side2 inward dir along y, side2 side of bbox)
+    "NW": ("minx", "miny", "North", +1, "miny", "West", +1, "minx"),
+    "NE": ("maxx", "miny", "North", -1, "miny", "East", +1, "maxx"),
+    "SE": ("maxx", "maxy", "South", -1, "maxy", "East", -1, "maxx"),
+    "SW": ("minx", "maxy", "South", +1, "maxy", "West", -1, "minx"),
+}
+
+
+def corner_offset_geometry(
+    poly: Polygon,
+    square_origin: Point,
+    corner: str,
+    offset_side1: Decimal,
+    offset_side2: Decimal,
+    segment_length: Decimal | None = None,
+) -> tuple[Point, Point, Decimal, str]:
+    """Compute two killa-edge anchor points for a corner-offset corridor entry.
+
+    ``poly`` is square-local killa geometry; ``square_origin`` is the square's
+    absolute (x,y) karam origin. ``corner`` is NW/NE/SE/SW. ``offset_side1`` is
+    measured inward along the horizontal side from the corner, ``offset_side2``
+    along the vertical side. ``segment_length`` optionally rescales the segment
+    symmetrically about its midpoint while keeping the same direction.
+    """
+    if len(poly) < 3:
+        raise ValueError("Selected killa has no usable polygon geometry.")
+    key = str(corner or "").strip().upper()
+    if key not in _CORNER_LAYOUT:
+        raise ValueError("Corner must be NW, NE, SE or SW.")
+    cx_key, cy_key, s1_name, s1_dir, s1_coord, s2_name, s2_dir, s2_coord = _CORNER_LAYOUT[key]
+    xs = [p[0] for p in poly]
+    ys = [p[1] for p in poly]
+    minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+    corner_x = minx if cx_key == "minx" else maxx
+    corner_y = miny if cy_key == "miny" else maxy
+    off1 = _d(offset_side1)
+    off2 = _d(offset_side2)
+    side1_len = maxx - minx
+    side2_len = maxy - miny
+    if off1 < 0 or off1 > side1_len:
+        raise ValueError(f"{s1_name} offset must be between 0 and {side1_len} karams.")
+    if off2 < 0 or off2 > side2_len:
+        raise ValueError(f"{s2_name} offset must be between 0 and {side2_len} karams.")
+    # Anchor A lies on the horizontal side (y fixed), anchor B on the vertical side (x fixed).
+    a_local = (corner_x + s1_dir * off1, miny if s1_coord == "miny" else maxy)
+    b_local = (minx if s2_coord == "minx" else maxx, corner_y + s2_dir * off2)
+    a = (square_origin[0] + a_local[0], square_origin[1] + a_local[1])
+    b = (square_origin[0] + b_local[0], square_origin[1] + b_local[1])
+    span = _segment_length(a, b)
+    if span <= _EPS:
+        raise ValueError("Offsets place both anchors at the same point; increase one offset.")
+    if segment_length is not None and str(segment_length).strip():
+        target = _d(segment_length)
+        if target <= 0:
+            raise ValueError("Corner segment length must be > 0 karams.")
+        scale = target / span
+        mx = (a[0] + b[0]) / Decimal("2")
+        my = (a[1] + b[1]) / Decimal("2")
+        a = (mx + (a[0] - mx) * scale, my + (a[1] - my) * scale)
+        b = (mx + (b[0] - mx) * scale, my + (b[1] - my) * scale)
+        final_len = target
+    else:
+        final_len = span
+    desc = (
+        f"{key} corner: {off1} karam along {s1_name} from corner, "
+        f"{off2} karam along {s2_name} from corner, segment {final_len:.2f} karam"
+    )
+    return a, b, final_len, desc
+
+
 def corridor_length_karams(corridor: CorridorFeature) -> Decimal:
     pts = corridor_points_xy(corridor)
     total = Decimal('0')

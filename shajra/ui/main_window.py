@@ -964,6 +964,16 @@ class MainWindow(QMainWindow):
         c_layout.addWidget(self._wrap_with_info(cbtn_wrap, "Corridor drawing actions", "Draw/finish/cancel corridor drawing.\nExample: click Draw corridor on map, click points on map, then Finish corridor."))
 
         cstep_form = QFormLayout()
+        self.corridor_step_mode_input = QComboBox()
+        self.corridor_step_mode_input.addItems(["Edge crossing", "Corner offset"])
+        self.corridor_step_mode_input.setToolTip("Edge crossing: one centerline point from a killa side. Corner offset: two edge-anchored points from a killa corner.")
+        self.corridor_step_mode_input.currentIndexChanged.connect(lambda _i: self._on_corridor_step_mode_changed())
+        cstep_form.addRow(self._label_with_info("Per-killa mode", "Per-killa entry mode",
+            "Choose how to locate the corridor on the selected killa.\n"
+            "Edge crossing: side + first edge + auto second edge.\n"
+            "Corner offset: corner + two side offsets + optional segment length.\n"
+            "Example: NW corner, 5 karam North toward East, 5 karam West toward South."),
+            self.corridor_step_mode_input)
         self.corridor_killa_side_input = QComboBox()
         self.corridor_killa_side_input.addItems(["North", "South", "East", "West"])
         self.corridor_killa_side_input.setToolTip("Which side of the selected killa the corridor crosses/enters.")
@@ -998,13 +1008,65 @@ class MainWindow(QMainWindow):
                                  "Read-only. Calculated from first edge + Width (karam).\nExample: 10 + 7 = 17."))
         c_layout.addLayout(cstep_form)
         cstep_btn = QPushButton("Add corridor point(s) for selected killa")
-        cstep_btn.setToolTip("Adds corridor point(s) on the selected killa using side + first edge + width. Example: North side, from West, first edge 10, width 7 => centerline point at 13.5 karams from West on north edge.")
+        cstep_btn.setToolTip("Adds corridor point(s) on the selected killa. Edge crossing: side + first edge + width. Corner offset: corner + two side offsets (+ optional segment length).")
         cstep_btn.clicked.connect(self._add_corridor_killa_step)
         c_layout.addWidget(self._wrap_with_info(cstep_btn, "Add corridor point(s) for selected killa",
-                                                "Select a killa on canvas first, then click this.\nIt calculates the corridor centerline point from: crossing side + measure-from side + first edge distance + width.\nExample: Killa 1, North side, measure from West, first edge 10, width 7 => point placed at 13.5 karams from West on north edge (edges at 10 and 17). Add next killa to draw the corridor line through killas."))
+                                                "Select a killa on canvas first, then click this.\n"
+                                                "Edge crossing: side + measure-from + first edge + width (second edge auto).\n"
+                                                "Corner offset: corner + offset along first side + offset along second side + optional segment length.\n"
+                                                "Example: NW corner, 5 karam along North toward East, 5 karam along West toward South, width 10 => two points across the killa corner."))
         self.corridor_killa_start_input.textChanged.connect(self._update_corridor_second_edge_preview)
         self.corridor_width_input.textChanged.connect(self._update_corridor_second_edge_preview)
         self._update_corridor_second_edge_preview()
+
+        # Corner-offset entry (professional corner-anchored road/stream description)
+        corner_form = QFormLayout()
+        self.corridor_corner_input = QComboBox()
+        self.corridor_corner_input.addItems(["NW (North-West)", "NE (North-East)", "SE (South-East)", "SW (South-West)"])
+        self.corridor_corner_input.setToolTip("Killa corner used as the zero reference for the two side offsets.")
+        self.corridor_corner_offset1_input = QLineEdit("5")
+        self.corridor_corner_offset1_input.setPlaceholderText("e.g. 5")
+        self.corridor_corner_offset2_input = QLineEdit("5")
+        self.corridor_corner_offset2_input.setPlaceholderText("e.g. 5")
+        self.corridor_corner_length_input = QLineEdit()
+        self.corridor_corner_length_input.setPlaceholderText("Blank = distance between edge anchors")
+        self.corridor_corner_preview_label = QLabel("Computed from selected killa")
+        corner_form.addRow(self._label_with_info("Corner anchor", "Corner anchor",
+            "Killa corner from which both offsets are measured.\nExample: NW = north-west corner."),
+            self._wrap_with_info(self.corridor_corner_input, "Corner anchor",
+            "Pick NW / NE / SE / SW as the corner start.\nExample: NW corner for a road entering from the north-west."))
+        def _corner_label_row(initial: str, title: str, info_text: str):
+            lbl = QLabel(initial)
+            ibtn = self._info_button(title, info_text)
+            row = QHBoxLayout(); row.setContentsMargins(0, 0, 0, 0); row.setSpacing(4)
+            row.addWidget(lbl); row.addWidget(ibtn); row.addStretch(1)
+            wrap = QWidget(); wrap.setLayout(row)
+            return lbl, wrap
+        self.corridor_corner_label1, corner_lbl1_wrap = _corner_label_row(
+            "North offset from NW → East (karam)", "First side offset",
+            "Distance from the chosen corner inward along the horizontal side (shown in the label).\nExample: 5 karams east along the North edge from NW corner.")
+        self.corridor_corner_label2, corner_lbl2_wrap = _corner_label_row(
+            "West offset from NW → South (karam)", "Second side offset",
+            "Distance from the chosen corner inward along the vertical side (shown in the label).\nExample: 5 karams south along the West edge from NW corner.")
+        corner_form.addRow(corner_lbl1_wrap,
+            self._wrap_with_info(self.corridor_corner_offset1_input, "First side offset",
+            "Example: 5 = anchor 5 karams from the corner along the first side."))
+        corner_form.addRow(corner_lbl2_wrap,
+            self._wrap_with_info(self.corridor_corner_offset2_input, "Second side offset",
+            "Example: 5 = anchor 5 karams from the corner along the second side."))
+        corner_form.addRow(self._label_with_info("Segment length (karam)", "Corner segment length",
+            "Optional length of the diagonal centerline between the two edge anchors. Blank uses the exact distance between them.\nExample: 10 extends a 5+5 corner cut to a 10-karam segment."),
+            self._wrap_with_info(self.corridor_corner_length_input, "Corner segment length",
+            "Leave blank for exact anchor-to-anchor distance, or enter a length.\nExample: 10."))
+        corner_form.addRow(QLabel("Preview"), self.corridor_corner_preview_label)
+        self.corridor_corner_widget = QWidget(); self.corridor_corner_widget.setLayout(corner_form)
+        c_layout.addWidget(self._wrap_with_info(self.corridor_corner_widget, "Corner-offset entry",
+            "Describe a road/stream passing near a killa corner using two side offsets from that corner.\n"
+            "Example: NW corner, 5 karams along North from NW toward East, 5 karams along West from NW toward South, width 10 karams => adds two centerline points across that corner."))
+        for w in (self.corridor_corner_input, self.corridor_corner_offset1_input,
+                  self.corridor_corner_offset2_input, self.corridor_corner_length_input):
+            w.currentIndexChanged.connect(lambda *_: self._update_corner_offset_preview()) if hasattr(w, 'currentIndexChanged') else w.textChanged.connect(lambda *_: self._update_corner_offset_preview())
+        self._on_corridor_step_mode_changed()
 
         cact_row = QHBoxLayout()
         preview_btn = QPushButton("Show remaining karams")
@@ -1999,6 +2061,9 @@ class MainWindow(QMainWindow):
         if not info.get('finish'):
             if info.get('cancelled'):
                 self._set_status("Line drawing cancelled (need at least 2 points)")
+            elif info.get('updated'):
+                n = len(getattr(self.canvas, 'draft_line_points', []) or [])
+                self._set_status(f"Polyline point removed. {n} draft point(s) remain.")
             return
         points = info.get('points') or []
         if len(points) < 2:
@@ -2095,7 +2160,11 @@ class MainWindow(QMainWindow):
             elif info.get('added'):
                 n = len(getattr(self.canvas, 'draft_corridor_points', []) or [])
                 self._refresh_corridor_points_list()
-                self._set_status(f"Corridor point #{n} added. Right-click/double-click or 'Finish corridor' when done.")
+                self._set_status(f"Corridor point #{n} added. Backspace removes last point; middle-drag pans; right-click/double-click or 'Finish corridor' when done.")
+            elif info.get('updated'):
+                n = len(getattr(self.canvas, 'draft_corridor_points', []) or [])
+                self._refresh_corridor_points_list()
+                self._set_status(f"Corridor point removed. {n} draft point(s) remain.")
             return
         pts = list(info.get('points') or [])
         if len(pts) < 2:
@@ -2301,8 +2370,109 @@ class MainWindow(QMainWindow):
         desc = f"sq {square.number} killa {killa_no} ({axis_desc}, edge1={first_edge}, edge2={second_edge}, width={width})"
         return pt, first_edge, second_edge, desc
 
+    def _on_corridor_step_mode_changed(self) -> None:
+        corner_mode = self.corridor_step_mode_input.currentText() == 'Corner offset'
+        if hasattr(self, 'corridor_corner_widget'):
+            self.corridor_corner_widget.setVisible(corner_mode)
+        if hasattr(self, 'corridor_corner_preview_label'):
+            self._update_corner_offset_preview()
+
+    def _update_corner_offset_preview(self) -> None:
+        """Refresh dynamic side labels and computed corner-anchor segment length."""
+        if not hasattr(self, 'corridor_corner_preview_label'):
+            return
+        corner = str(self.corridor_corner_input.currentText()).split(' ')[0].upper()
+        layout = {
+            'NW': ('North offset from NW → East', 'West offset from NW → South'),
+            'NE': ('North offset from NE → West', 'East offset from NE → South'),
+            'SE': ('South offset from SE → West', 'East offset from SE → North'),
+            'SW': ('South offset from SW → East', 'West offset from SW → North'),
+        }.get(corner, ('First side offset', 'Second side offset'))
+        self.corridor_corner_label1.setText(f"{layout[0]} (karam)")
+        self.corridor_corner_label2.setText(f"{layout[1]} (karam)")
+        try:
+            from shajra.services.corridor_service import corner_offset_geometry
+            from shajra.services.geometry_service import killa_polygon_points
+            sq_no = self.canvas.selected_square
+            killa_no = self.canvas.selected_killa
+            square = next((s for s in self._project.squares if str(s.number) == str(sq_no)), None) if sq_no is not None else None
+            killa = next((k for k in square.killas if str(k.number) == str(killa_no)), None) if (square is not None and killa_no is not None) else None
+            if square is None or killa is None:
+                self.corridor_corner_preview_label.setText(f"{corner}: select a killa to preview")
+                return
+            off1 = self._corridor_decimal(self.corridor_corner_offset1_input.text(), Decimal('0'), positive=False)
+            off2 = self._corridor_decimal(self.corridor_corner_offset2_input.text(), Decimal('0'), positive=False)
+            seg_len = self.corridor_corner_length_input.text().strip() or None
+            a, b, length, desc = corner_offset_geometry(
+                killa_polygon_points(killa, self._project.grid),
+                (Decimal(str(square.grid_col)) * self._project.grid.square_width_karams,
+                 Decimal(str(square.grid_row)) * self._project.grid.square_height_karams),
+                corner, off1, off2, Decimal(seg_len) if seg_len else None,
+            )
+            self.corridor_corner_preview_label.setText(f"{desc} | anchors ({a[0]:.1f},{a[1]:.1f}) → ({b[0]:.1f},{b[1]:.1f})")
+        except Exception as e:
+            self.corridor_corner_preview_label.setText(f"{corner}: {e}")
+
+    def _add_corridor_corner_step(self) -> None:
+        """Append two edge-anchored centerline points for a corner-offset entry."""
+        from shajra.services.corridor_service import corner_offset_geometry
+        from shajra.services.geometry_service import killa_polygon_points
+        sq_no = self.canvas.selected_square
+        killa_no = self.canvas.selected_killa
+        if sq_no is None or killa_no is None:
+            raise ValueError("Select a killa on the canvas first.")
+        square = next((s for s in self._project.squares if str(s.number) == str(sq_no)), None)
+        if square is None:
+            raise ValueError("Selected square not found.")
+        killa = next((k for k in square.killas if str(k.number) == str(killa_no)), None)
+        if killa is None:
+            raise ValueError("Selected killa not found.")
+        corner = str(self.corridor_corner_input.currentText()).split(' ')[0].upper()
+        off1 = self._corridor_decimal(self.corridor_corner_offset1_input.text(), Decimal('0'), positive=False)
+        off2 = self._corridor_decimal(self.corridor_corner_offset2_input.text(), Decimal('0'), positive=False)
+        seg_text = self.corridor_corner_length_input.text().strip()
+        seg_len = Decimal(seg_text) if seg_text else None
+        origin = (Decimal(str(square.grid_col)) * self._project.grid.square_width_karams,
+                  Decimal(str(square.grid_row)) * self._project.grid.square_height_karams)
+        a, b, length, desc = corner_offset_geometry(
+            killa_polygon_points(killa, self._project.grid), origin, corner, off1, off2, seg_len
+        )
+        vals = self._corridor_form_values()
+        pts = []
+        for p in (a, b):
+            item = {
+                "x_karam": str(p[0]),
+                "y_karam": str(p[1]),
+                "square": sq_no,
+                "killa": str(killa_no),
+                "source": "corner",
+                "corner": corner,
+                "offset1": str(off1),
+                "offset2": str(off2),
+                "segment_length": str(length),
+            }
+            if vals['point_width'] is not None:
+                item['width_karam'] = str(vals['point_width'])
+            pts.append(item)
+        return pts, desc
+
     def _add_corridor_killa_step(self) -> None:
-        """Append a per-killa corridor centerline point to the draft."""
+        """Append per-killa corridor centerline point(s) to the draft."""
+        if self.corridor_step_mode_input.currentText() == 'Corner offset':
+            try:
+                pts, desc = self._add_corridor_corner_step()
+            except Exception as e:
+                QMessageBox.warning(self, "Corridor corner step", str(e))
+                return
+            draft = list(getattr(self.canvas, 'draft_corridor_points', []) or [])
+            draft.extend(pts)
+            self.canvas.draft_corridor_points = draft
+            self.canvas.draft_corridor_redo = []
+            self.corridor_point_width_input.clear()
+            self._refresh_corridor_points_list()
+            self._refresh_canvas()
+            self._set_status(f"Added corner-offset corridor points: {desc}")
+            return
         try:
             width = self._corridor_decimal(self.corridor_width_input.text(), Decimal('10'))
             first_edge = self._corridor_decimal(self.corridor_killa_start_input.text(), Decimal('0'), positive=False)
@@ -2421,36 +2591,40 @@ class MainWindow(QMainWindow):
                 continue
             base = str(ki.number)
             existing = {str(k.number) for k in sq.killas}
+            def _bbox_meta(part):
+                xs = [p[0] for p in part]; ys = [p[1] for p in part]
+                return min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+
             if imp.remaining_parts:
-                ki.polygon_points = [{"x": str(x), "y": str(y)} for x, y in imp.remaining_parts[0]]
+                first_part = imp.remaining_parts[0]
+                ki.polygon_points = [{"x": str(x), "y": str(y)} for x, y in first_part]
+                ki.x_offset_karams, ki.y_offset_karams, ki.width_karams, ki.height_karams = _bbox_meta(first_part)
                 ki.is_partial = True
+                ki.notes = (ki.notes + f" | Corridor cut: {corridor_label}").strip(" |")
                 extras = list(enumerate(imp.remaining_parts[1:], start=1))
             else:
+                # Corridor covers whole killa: keep killa but mark as corridor-affected.
+                ki.is_partial = True
+                ki.notes = (ki.notes + f" | Covered by corridor: {corridor_label}").strip(" |")
                 extras = []
-            corridors = [(f"corridor{i}", p) for i, p in enumerate(imp.corridor_parts, start=1)]
+            # By default do NOT create corridor-strip killas (prevents extra divisions).
+            # The corridor object/overlay already represents the corridor area.
             next_idx = len(imp.remaining_parts) + 1
-            for suffix, part in extras + corridors:
-                if str(suffix).startswith("corridor"):
-                    label_no = suffix
-                    while f"{base}-{label_no}" in existing:
-                        next_idx += 1
-                        label_no = f"corridor{next_idx}"
-                    is_corridor = True
-                else:
-                    label_no = str(suffix)
-                    while f"{base}-{label_no}" in existing:
-                        next_idx += 1
-                        label_no = str(next_idx)
-                    is_corridor = False
+            for suffix, part in extras:
+                label_no = str(suffix)
+                while f"{base}-{label_no}" in existing:
+                    next_idx += 1
+                    label_no = str(next_idx)
                 existing.add(f"{base}-{label_no}")
+                ox, oy, w, h = _bbox_meta(part)
                 new_k = Killa(
                     number=f"{base}-{label_no}",
-                    name=(corridor_label if is_corridor else ki.name),
+                    name=ki.name,
                     row=ki.row, col=ki.col,
-                    width_karams=ki.width_karams, height_karams=ki.height_karams,
-                    is_partial=True, parent_number=(None if is_corridor else base),
-                    notes=(f"Corridor {corridor_label}" if is_corridor else ki.notes),
-                    x_offset_karams=ki.x_offset_karams, y_offset_karams=ki.y_offset_karams,
+                    width_karams=w, height_karams=h,
+                    is_partial=True, parent_number=base,
+                    notes=ki.notes,
+                    x_offset_karams=ox, y_offset_karams=oy,
                     polygon_points=[{"x": str(x), "y": str(y)} for x, y in part],
                 )
                 sq.killas.append(new_k)
@@ -2943,6 +3117,8 @@ class MainWindow(QMainWindow):
                 self.custom_killa_number_input.setPlaceholderText(next_killa_number(existing, str(k.number)))
             except Exception:
                 pass
+        if hasattr(self, '_update_corner_offset_preview'):
+            self._update_corner_offset_preview()
         self._refresh_canvas()
 
     def _update_selection_label(self, square_number=None, killa_number=None) -> None:
@@ -2975,6 +3151,10 @@ class MainWindow(QMainWindow):
         self._undo.push(self._project)
 
     def _undo_action(self) -> None:
+        # While drawing, Ctrl+Z undoes the last draft point (vector-editor behavior).
+        if self.canvas.pop_last_draft_point():
+            self._refresh_canvas()
+            return
         result = self._undo.undo(self._project)
         if result is None:
             self._set_status("Nothing to undo")
@@ -2991,6 +3171,9 @@ class MainWindow(QMainWindow):
         self._set_status("Undo")
 
     def _redo_action(self) -> None:
+        if self.canvas.redo_draft_point():
+            self._refresh_canvas()
+            return
         result = self._undo.redo(self._project)
         if result is None:
             self._set_status("Nothing to redo")
@@ -3135,10 +3318,17 @@ class MainWindow(QMainWindow):
             return
         # name: prefer common parent number, else prompt/use first
         parent = killas[0].parent_number or str(killas[0].number).split('/')[0]
-        name = normalize_killa_number(self.custom_killa_number_input.text()) or parent
+        name = normalize_killa_number(self.custom_killa_number_input.text()) or str(parent).strip() or str(killas[0].number)
         xs=[p[0] for p in hull]; ys=[p[1] for p in hull]
-        # if hull is an axis-aligned rectangle matching grid cell, store as rect
-        is_rect = len(hull)==4
+        # Ensure unique number (prevents unselectable/ambiguous merged killas)
+        existing_nums = {str(kk.number) for kk in sq.killas}
+        remove_nums_preview = {str(k) for _,k in selected}
+        existing_nums -= remove_nums_preview
+        base_name = name
+        n = 2
+        while name in existing_nums:
+            name = f"{base_name}-M{n}"
+            n += 1
         merged = Killa(
             number=name,
             row=killas[0].row, col=killas[0].col,
@@ -3149,12 +3339,9 @@ class MainWindow(QMainWindow):
             notes="",
             x_offset_karams=min(xs),
             y_offset_karams=min(ys),
-            polygon_points=[] if (is_rect and self._is_axis_aligned_rect(hull)) else [{"x":str(x),"y":str(y)} for x,y in hull],
+            # Keep polygon points for reliable selection/rendering after merge.
+            polygon_points=[{"x":str(x),"y":str(y)} for x,y in hull],
         )
-        # if it became a plain full-size rect aligned to grid, normalize to rect killa
-        if not merged.polygon_points:
-            # keep as rect
-            pass
         self._push_undo()
         # remove selected killas
         remove_nums = {str(k) for _,k in selected}

@@ -67,10 +67,15 @@ class ShajraCanvasView(QGraphicsView):
         self.border_unit_scope = 'off'  # off|selected_killa|selected_square|all
         self.border_unit_step_karams = Decimal('5')
         self.cursor_scene_pos = None  # (x,y) in karams/scene units
+        self._panning = False
+        self._pan_start = None
         self.line_drawing_enabled = False
         self.draft_line_points: list[dict] = []
+        self.draft_line_redo: list[dict] = []
+        self._draft_line_mouse = None
         self.corridor_drawing_enabled = False
         self.draft_corridor_points: list[dict] = []
+        self.draft_corridor_redo: list[dict] = []
         self._draft_corridor_mouse = None  # (x,y) scene coords for rubber-band preview
         self.corridor_callback = None  # callable(dict)
         self.corridor_impact_overlays: list[tuple[float, float, str]] = []
@@ -134,6 +139,7 @@ class ShajraCanvasView(QGraphicsView):
             self.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.draft_line_points = []
+            self._draft_line_mouse = None
             if not self.point_placement_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled and not self.corridor_drawing_enabled:
                 self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
                 self.unsetCursor()
@@ -402,18 +408,21 @@ class ShajraCanvasView(QGraphicsView):
             for killa in square.killas:
                 if scope == 'selected_killa' and str(sel_killa) not in (str(killa.number), str(f"{square.number}/{killa.number}")):
                     continue
-                ox, oy = killa_origin_karams(killa, project.grid)
-                kx, ky = x0 + float(ox), y0 + float(oy)
                 if getattr(killa, 'polygon_points', None) and len(killa.polygon_points) >= 3:
-                    xs = [float(p[0]) for p in killa.polygon_points]
-                    ys = [float(p[1]) for p in killa.polygon_points]
+                    def _ptxy(p):
+                        if isinstance(p, dict):
+                            return float(p.get('x', p.get('x_karam', 0))), float(p.get('y', p.get('y_karam', 0)))
+                        return float(p[0]), float(p[1])
+                    pts_xy = [_ptxy(p) for p in killa.polygon_points]
+                    xs = [p[0] for p in pts_xy]
+                    ys = [p[1] for p in pts_xy]
+                    ox, oy = Decimal(str(min(xs))), Decimal(str(min(ys)))
+                    kx, ky = x0 + float(ox), y0 + float(oy)
                     kw = max(xs) - min(xs)
                     kh = max(ys) - min(ys)
-                    kx += float(min(xs))
-                    ky += float(min(ys))
-                    ox = ox + Decimal(str(min(xs)))
-                    oy = oy + Decimal(str(min(ys)))
                 else:
+                    ox, oy = killa_origin_karams(killa, project.grid)
+                    kx, ky = x0 + float(ox), y0 + float(oy)
                     kw = float(killa.width_karams)
                     kh = float(killa.height_karams)
                 self._draw_edge_ruler(kx, ky, kw, True, ox, step, color)
@@ -832,11 +841,23 @@ class ShajraCanvasView(QGraphicsView):
             line = QGraphicsLineItem(x1, y1, x2, y2)
             line.setPen(pen)
             self._scene.addItem(line)
-        for x, y in xy:
-            dot = QGraphicsEllipseItem(x - 1.0, y - 1.0, 2.0, 2.0)
-            dot.setPen(QPen(color))
+        # Rubber-band preview to cursor while drawing.
+        mouse = getattr(self, '_draft_line_mouse', None)
+        if self.line_drawing_enabled and mouse is not None and xy:
+            rb = QPen(QColor('#0284C7')); rb.setWidthF(1.2); rb.setCosmetic(True); rb.setStyle(Qt.PenStyle.DotLine)
+            rline = QGraphicsLineItem(xy[-1][0], xy[-1][1], float(mouse[0]), float(mouse[1]))
+            rline.setPen(rb); self._scene.addItem(rline)
+        for i, (x, y) in enumerate(xy, start=1):
+            dot = QGraphicsEllipseItem(x - 1.2, y - 1.2, 2.4, 2.4)
+            dot.setPen(QPen(QColor('#0369A1')))
             dot.setBrush(QBrush(color))
             self._scene.addItem(dot)
+            t = QGraphicsSimpleTextItem(str(i))
+            t.setBrush(QColor('#0369A1'))
+            f = QFont(); f.setPointSizeF(5); f.setBold(True); t.setFont(f)
+            t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            t.setPos(x + 1.2, y - 1.2)
+            self._scene.addItem(t)
 
     def _draw_one_symbol(self, sym, x: float, y: float, w: float, h: float) -> None:
         color = QColor(sym.color or "#333333")
@@ -947,17 +968,30 @@ class ShajraCanvasView(QGraphicsView):
         return inverted.map(self._event_viewport_position(event))
 
     def mouseMoveEvent(self, event):  # type: ignore[override]
+        # Middle-mouse pan
+        if getattr(self, '_panning', False) and self._pan_start is not None:
+            delta = event.position().toPoint() - self._pan_start
+            self._pan_start = event.position().toPoint()
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
+            event.accept()
+            return
         try:
             pos = self._event_scene_position(event)
             self.cursor_scene_pos = (float(pos.x()), float(pos.y()))
             if getattr(self, 'show_rulers', False):
                 self.viewport().update()
-            # Rubber-band preview for corridor drawing.
-            if self.corridor_drawing_enabled and getattr(self, 'draft_corridor_points', None):
-                project = getattr(self, '_project', None)
-                if project is not None:
+            # Rubber-band preview for corridor/line drawing.
+            project = getattr(self, '_project', None)
+            if project is not None and (
+                (self.corridor_drawing_enabled and getattr(self, 'draft_corridor_points', None))
+                or (self.line_drawing_enabled and getattr(self, 'draft_line_points', None))
+            ):
+                if self.corridor_drawing_enabled:
                     self._draft_corridor_mouse = (float(pos.x()), float(pos.y()))
-                    self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                if self.line_drawing_enabled:
+                    self._draft_line_mouse = (float(pos.x()), float(pos.y()))
+                self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
         except Exception:
             pass
         # Drag persistent guide line
@@ -1118,7 +1152,107 @@ class ShajraCanvasView(QGraphicsView):
         except Exception:
             pass
 
+    def pop_last_draft_point(self) -> bool:
+        """Undo the last draft point while drawing corridor or polyline (vector-style)."""
+        if self.corridor_drawing_enabled and self.draft_corridor_points:
+            self.draft_corridor_redo.append(self.draft_corridor_points.pop())
+            if self.corridor_callback:
+                self.corridor_callback({"points": list(self.draft_corridor_points), "finish": False, "updated": True})
+            return True
+        if self.line_drawing_enabled and self.draft_line_points:
+            self.draft_line_redo.append(self.draft_line_points.pop())
+            if self.line_callback:
+                self.line_callback({"points": list(self.draft_line_points), "finish": False, "updated": True})
+            return True
+        return False
+
+    def redo_draft_point(self) -> bool:
+        """Restore the last removed draft point while drawing."""
+        if self.corridor_drawing_enabled and self.draft_corridor_redo:
+            self.draft_corridor_points.append(self.draft_corridor_redo.pop())
+            if self.corridor_callback:
+                self.corridor_callback({"points": list(self.draft_corridor_points), "finish": False, "updated": True})
+            return True
+        if self.line_drawing_enabled and self.draft_line_redo:
+            self.draft_line_points.append(self.draft_line_redo.pop())
+            if self.line_callback:
+                self.line_callback({"points": list(self.draft_line_points), "finish": False, "updated": True})
+            return True
+        return False
+
+    def finish_active_draft(self) -> bool:
+        """Finish current draft via Enter key (vector-style)."""
+        project = getattr(self, '_project', None)
+        if project is None:
+            return False
+        if self.corridor_drawing_enabled and self.corridor_callback:
+            if len(self.draft_corridor_points) >= 2:
+                self.corridor_callback({"points": list(self.draft_corridor_points), "finish": True})
+            else:
+                self.corridor_callback({"points": list(self.draft_corridor_points), "finish": False, "cancelled": True})
+            self.draft_corridor_points = []
+            self.draft_corridor_redo = []
+            self._draft_corridor_mouse = None
+            self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+            return True
+        if self.line_drawing_enabled and self.line_callback:
+            if len(self.draft_line_points) >= 2:
+                self.line_callback({"points": list(self.draft_line_points), "finish": True, "square": None, "killa": None})
+            else:
+                self.line_callback({"points": list(self.draft_line_points), "finish": False, "cancelled": True})
+            self.draft_line_points = []
+            self.draft_line_redo = []
+            self._draft_line_mouse = None
+            self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+            return True
+        return False
+
+    def keyPressEvent(self, event):  # type: ignore[override]
+        try:
+            key = event.key()
+        except Exception:
+            key = None
+        if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            project = getattr(self, '_project', None)
+            if self.pop_last_draft_point():
+                if project is not None:
+                    self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                event.accept(); return
+        if key == Qt.Key.Key_Return or key == Qt.Key.Key_Enter:
+            if self.finish_active_draft():
+                event.accept(); return
+        if key == Qt.Key.Key_Escape:
+            if self.corridor_drawing_enabled:
+                if self.corridor_callback:
+                    self.corridor_callback({"points": list(self.draft_corridor_points), "finish": False, "cancelled": True})
+                self.draft_corridor_points = []
+                self.draft_corridor_redo = []
+                self._draft_corridor_mouse = None
+                project = getattr(self, '_project', None)
+                if project is not None:
+                    self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                event.accept(); return
+            if self.line_drawing_enabled:
+                self.draft_line_points = []
+                self.draft_line_redo = []
+                self._draft_line_mouse = None
+                project = getattr(self, '_project', None)
+                if project is not None:
+                    self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                event.accept(); return
+        super().keyPressEvent(event)
+
     def mouseReleaseEvent(self, event):  # type: ignore[override]
+        if getattr(self, '_panning', False) and event.button() == Qt.MouseButton.MiddleButton:
+            self._panning = False
+            self._pan_start = None
+            # restore cursor based on active mode
+            if self.corridor_drawing_enabled or self.line_drawing_enabled or self.point_placement_enabled or self.text_placement_enabled:
+                self.setCursor(Qt.CursorShape.CrossCursor)
+            else:
+                self.unsetCursor()
+            event.accept()
+            return
         if self._drag_guide_index is not None:
             idx = self._drag_guide_index
             self._drag_guide_index = None
@@ -1218,6 +1352,13 @@ class ShajraCanvasView(QGraphicsView):
         super().contextMenuEvent(event)
 
     def mousePressEvent(self, event):  # type: ignore[override]
+        # Middle-button pan (works even while drawing).
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._panning = True
+            self._pan_start = event.position().toPoint()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
         super().mousePressEvent(event)
         if event.button() != Qt.MouseButton.LeftButton:
             return
@@ -1289,11 +1430,13 @@ class ShajraCanvasView(QGraphicsView):
                 return
             if event.button() == Qt.MouseButton.LeftButton:
                 self.draft_line_points.append(pt)
+                self.draft_line_redo = []
                 # Double-click finishes too
                 if event.type() == event.Type.MouseButtonDblClick and len(self.draft_line_points) >= 2:
                     if self.line_callback:
                         self.line_callback({"points": list(self.draft_line_points), "finish": True, "square": square_number, "killa": killa_number})
                     self.draft_line_points = []
+                    self._draft_line_mouse = None
                 self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
             return
 
@@ -1319,6 +1462,7 @@ class ShajraCanvasView(QGraphicsView):
                 return
             if event.button() == Qt.MouseButton.LeftButton:
                 self.draft_corridor_points.append(pt)
+                self.draft_corridor_redo = []
                 if event.type() == event.Type.MouseButtonDblClick and len(self.draft_corridor_points) >= 2:
                     if self.corridor_callback:
                         self.corridor_callback({"points": list(self.draft_corridor_points), "finish": True, "square": square_number, "killa": killa_number})
