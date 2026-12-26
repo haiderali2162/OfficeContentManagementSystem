@@ -129,6 +129,7 @@ class VillageSymbol:
     color: str = "#333333"
     notes: str = ""
     shape: str = "auto"  # auto|rectangle|circle|triangle|diamond|cross|line|star
+    layer_id: str = ""  # "" = default/legacy layer
 
 
 @dataclass(slots=True)
@@ -178,6 +179,7 @@ class MapLabel:
     locked: bool = False
     visible: bool = True
     layer_name: str = ""
+    layer_id: str = ""  # "" = default/legacy map layer
 
 
 @dataclass(slots=True)
@@ -186,6 +188,7 @@ class MapGuide:
 
     orientation: str = "vertical"  # "vertical" (X) or "horizontal" (Y)
     position_karam: Decimal = Decimal("0")
+    layer_id: str = ""  # "" = default/legacy layer
 
 
 @dataclass(slots=True)
@@ -211,6 +214,20 @@ class CorridorFeature:
     notes: str = ""
     active: bool = True
     storage_mode: str = "corridor"  # corridor|symbol (UI preference)
+    layer_id: str = ""  # "" = default/legacy layer
+
+
+@dataclass(slots=True)
+class MapLayer:
+    """A drawing layer for overlays and (optionally) base map elements."""
+
+    layer_id: str
+    name: str = "Layer"
+    visible: bool = True
+    locked: bool = False
+    opacity: int = 100  # 0-100
+    apply_to_base: bool = False  # when True, layer visibility/opacity also affects squares/killas/base grid
+    notes: str = ""
 
 
 @dataclass(slots=True)
@@ -224,3 +241,5 @@ class ShajraProject:
     labels: list[MapLabel] = field(default_factory=list)
     guides: list[MapGuide] = field(default_factory=list)
     corridors: list[CorridorFeature] = field(default_factory=list)
+    layers: list[MapLayer] = field(default_factory=list)
+    active_layer_id: str = ""

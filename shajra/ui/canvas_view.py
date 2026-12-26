@@ -276,6 +276,68 @@ class ShajraCanvasView(QGraphicsView):
             self.draft_line_points = []
         self._sync_drag_mode()
 
+    def _layer_by_id(self, project: ShajraProject, layer_id: str | None):
+        lid = str(layer_id or "")
+        if not lid:
+            return None
+        for layer in (getattr(project, 'layers', None) or []):
+            if str(getattr(layer, 'layer_id', '')) == lid:
+                return layer
+        return None
+
+    def _layer_is_visible(self, project: ShajraProject, layer_id: str | None) -> bool:
+        layer = self._layer_by_id(project, layer_id)
+        return True if layer is None else bool(getattr(layer, 'visible', True))
+
+    def _layer_is_locked(self, project: ShajraProject, layer_id: str | None) -> bool:
+        layer = self._layer_by_id(project, layer_id)
+        return False if layer is None else bool(getattr(layer, 'locked', False))
+
+    def _layer_opacity(self, project: ShajraProject, layer_id: str | None) -> float:
+        layer = self._layer_by_id(project, layer_id)
+        if layer is None:
+            return 1.0
+        try:
+            val = int(getattr(layer, 'opacity', 100))
+        except (TypeError, ValueError):
+            val = 100
+        val = max(0, min(100, val))
+        return val / 100.0
+
+    def _base_layer_visible(self, project: ShajraProject) -> bool:
+        for layer in (getattr(project, 'layers', None) or []):
+            if bool(getattr(layer, 'apply_to_base', False)) and not bool(getattr(layer, 'visible', True)):
+                return False
+        return True
+
+    def _base_layer_opacity(self, project: ShajraProject) -> float:
+        opacity = 1.0
+        for layer in (getattr(project, 'layers', None) or []):
+            if bool(getattr(layer, 'apply_to_base', False)):
+                try:
+                    val = int(getattr(layer, 'opacity', 100))
+                except (TypeError, ValueError):
+                    val = 100
+                opacity *= max(0, min(100, val)) / 100.0
+        return opacity
+
+    def _apply_item_layer_style(self, item, project: ShajraProject, layer_id: str | None) -> None:
+        opacity = self._layer_opacity(project, layer_id)
+        if opacity < 1.0:
+            item.setOpacity(opacity)
+
+    def _apply_layer_opacity_to_new_items(self, project: ShajraProject, layer_id: str | None, before_items: list) -> None:
+        opacity = self._layer_opacity(project, layer_id)
+        if opacity >= 1.0:
+            return
+        before = set(before_items)
+        for item in self._scene.items():
+            if item not in before:
+                try:
+                    item.setOpacity(opacity)
+                except Exception:
+                    pass
+
     def render_project(self, project: ShajraProject, measurement_unit: str = "karams", show_measurements: bool = True) -> None:
         self._project = project
         self._measurement_unit = measurement_unit
@@ -284,17 +346,25 @@ class ShajraCanvasView(QGraphicsView):
         self._snap_indicator = None
         self._label_handle_scene = {}
         grid = project.grid
-        for square in project.squares:
-            self._draw_square(square, grid, project, measurement_unit, show_measurements)
+        base_visible = self._base_layer_visible(project)
+        base_opacity = self._base_layer_opacity(project)
+        base_start = len(self._scene.items())
+        if base_visible:
+            for square in project.squares:
+                self._draw_square(square, grid, project, measurement_unit, show_measurements)
+            self._draw_border_units(project)
+            self._draw_meta_overlay(project)
+            if base_opacity < 1.0:
+                for item in list(self._scene.items()):
+                    item.setOpacity(base_opacity)
         self._draw_symbols(project)
         self._draw_corridors(project)
-        self._draw_border_units(project)
         self._draw_labels(project)
         self._draw_symbol_selection(project)
         self._draw_draft_line()
         self._draw_draft_corridor()
-        self._draw_selection(project)
-        self._draw_meta_overlay(project)
+        if base_visible:
+            self._draw_selection(project)
         self._scene.setSceneRect(self._scene.itemsBoundingRect().adjusted(-60, -80, 60, 100))
 
     def _draw_meta_overlay(self, project: ShajraProject) -> None:
@@ -350,11 +420,15 @@ class ShajraCanvasView(QGraphicsView):
         from shajra.services.corridor_service import corridor_from_symbol
         grid = project.grid
         for sym in project.symbols:
+            if not self._layer_is_visible(project, getattr(sym, 'layer_id', '')):
+                continue
+            before = list(self._scene.items())
             # Exact karam points take priority over square/killa placement.
             if getattr(sym, "points", None):
                 if (sym.shape or "").lower() == "polyline" and len(sym.points) >= 2:
                     if corridor_from_symbol(sym) is None:
                         self._draw_polyline_symbol(sym)
+                    self._apply_layer_opacity_to_new_items(project, getattr(sym, 'layer_id', ''), before)
                     continue
                 drawn = False
                 for point in sym.points:
@@ -372,6 +446,7 @@ class ShajraCanvasView(QGraphicsView):
                     self._draw_one_symbol(sym, float(px) - s / 2, float(py) - s / 2, s, s)
                     drawn = True
                 if drawn:
+                    self._apply_layer_opacity_to_new_items(project, getattr(sym, 'layer_id', ''), before)
                     continue
 
             x = y = w = h = None
@@ -398,6 +473,7 @@ class ShajraCanvasView(QGraphicsView):
                 y = (rect.y() if not rect.isNull() else 0)
                 w, h = 20, 20
             self._draw_one_symbol(sym, x, y, w, h)
+            self._apply_layer_opacity_to_new_items(project, getattr(sym, 'layer_id', ''), before)
 
     def _draw_edge_ruler(
         self,
@@ -494,9 +570,12 @@ class ShajraCanvasView(QGraphicsView):
         from shajra.ui.label_render import TextLabelItem
 
         for idx, lbl in enumerate(getattr(project, 'labels', None) or []):
+            if not self._layer_is_visible(project, getattr(lbl, 'layer_id', '')):
+                continue
             text = str(getattr(lbl, 'text', '') or '')
             if not text:
                 continue
+            before = list(self._scene.items())
             item = TextLabelItem(lbl)
             item.setVisible(bool(getattr(lbl, 'visible', True)))
             try:
@@ -543,6 +622,7 @@ class ShajraCanvasView(QGraphicsView):
                     self._scene.addItem(rs)
                 except Exception:
                     pass
+            self._apply_layer_opacity_to_new_items(project, getattr(lbl, 'layer_id', ''), before)
 
     def _hit_test_label_handle(self, scene_x: float, scene_y: float):
         # Returns ('resize'|'rotate', index) or None
@@ -563,6 +643,10 @@ class ShajraCanvasView(QGraphicsView):
         best_d = 6.0
         for idx, lbl in enumerate(getattr(project, 'labels', None) or []):
             if not bool(getattr(lbl, 'visible', True)):
+                continue
+            if not self._layer_is_visible(project, getattr(lbl, 'layer_id', '')):
+                continue
+            if self._layer_is_locked(project, getattr(lbl, 'layer_id', '')):
                 continue
             if not str(getattr(lbl, 'text', '') or '').strip():
                 continue
@@ -630,6 +714,9 @@ class ShajraCanvasView(QGraphicsView):
             if cf is not None:
                 corridors.append(cf)
         for c in corridors:
+            if not self._layer_is_visible(project, getattr(c, 'layer_id', '')):
+                continue
+            before = list(self._scene.items())
             pts = corridor_points_xy(c)
             if len(pts) < 2:
                 continue
@@ -1998,6 +2085,8 @@ class ShajraCanvasView(QGraphicsView):
             want_orient = 'vertical' if axis == 'x' else 'horizontal'
             best = None; best_d = tol
             for guide in getattr(project, 'guides', None) or []:
+                if not self._layer_is_visible(project, getattr(guide, 'layer_id', '')):
+                    continue
                 if str(getattr(guide, 'orientation', '')).lower() != want_orient:
                     continue
                 try:
@@ -2023,6 +2112,10 @@ class ShajraCanvasView(QGraphicsView):
         from PySide6.QtCore import QPointF
         best = None; best_d = 6.0
         for idx, guide in enumerate(getattr(project, 'guides', None) or []):
+            if not self._layer_is_visible(project, getattr(guide, 'layer_id', '')):
+                continue
+            if self._layer_is_locked(project, getattr(guide, 'layer_id', '')):
+                continue
             try:
                 pos = float(Decimal(str(guide.position_karam)))
             except Exception:

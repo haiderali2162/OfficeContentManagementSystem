@@ -56,6 +56,7 @@ LABEL_STYLE_DEFAULTS: dict[str, Any] = {
     "locked": False,
     "visible": True,
     "layer_name": "",
+    "layer_id": "",
 }
 
 
@@ -150,6 +151,7 @@ def normalize_label_style(values: dict[str, Any] | None) -> dict[str, Any]:
         "locked": _bool(src.get("locked"), False),
         "visible": _bool(src.get("visible"), True),
         "layer_name": str(src.get("layer_name") or ""),
+        "layer_id": str(src.get("layer_id") or ""),
     }
 
 

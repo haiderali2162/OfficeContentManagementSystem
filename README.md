@@ -71,6 +71,7 @@ python -m shajra
     - `Detailed strip cut (previous method)`: keeps every strip-segment cut piece (can create many sub-sections at sharp bends).
   - `Corridors` list selects a corridor, `Delete selected corridor` removes it. Also in top toolbar `Corridor`, canvas right-click -> `Tool` / `Corridor`, Command Palette, and `Settings -> Keyboard Shortcuts...`.
 - **Unsaved changes**: the window title shows `*` when the current document has unsaved edits. Closing the window, starting `New`, or `Open` prompts with **Save / Discard / Cancel** so work is not lost silently.
+- **File menu & recent documents**: `File` menu provides `New project`, `Open project`, `Save project`, `Save project as...`, `Recent Files` (up to 10 most recently opened/saved projects, missing files skipped), `Clear recent files`, and `Exit Shajra`. Recent paths are stored in `~/.land_office/shajra_recent.json`; existing toolbar buttons remain available as quick shortcuts.
 
 - **Killa names & Find**: Right dock `Properties / Palettes` -> `Split / Killa` (`Killa name`, `Set selected killa name`), `Scale / Display` (`Show killa names`), and Top toolbar `Find:` (Ctrl+F).
 - **Workspace**: Tools/Properties/Info docks are movable/detachable; save/load/reset workspace layout.

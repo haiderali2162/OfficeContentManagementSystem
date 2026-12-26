@@ -97,6 +97,7 @@ def corridor_from_symbol(sym) -> CorridorFeature | None:
         label_interval_karams=interval or Decimal('100'),
         points=pts,
         storage_mode='symbol',
+        layer_id=str(getattr(sym, 'layer_id', '') or ''),
     )
 
 

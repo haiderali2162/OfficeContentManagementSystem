@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -138,6 +139,8 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("open_project", "Open project", "open load json", "Ctrl+O"),
     ("save_project", "Save project", "save json", "Ctrl+S"),
     ("save_project_as", "Save project as...", "save as copy", "Ctrl+Shift+S"),
+    ("clear_recent_files", "Clear recent files", "recent files history clear", ""),
+    ("exit_app", "Exit Shajra", "quit close exit", ""),
     ("command_palette", "Command palette", "search commands tools palette double shift", "Ctrl+Shift+P"),
     ("settings_dialog", "Settings...", "settings preferences hover color", ""),
     ("keyboard_shortcuts", "Keyboard shortcuts...", "settings shortcuts configure key bindings", ""),
@@ -156,6 +159,11 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("section_title_footer", "Toggle section: Title / Footer", "view section title footer", ""),
     ("section_area_totals", "Toggle section: Area Totals", "view section area totals", ""),
     ("section_scale_display", "Toggle section: Scale / Display", "view section scale display rulers guides", ""),
+    ("section_map_layers", "Toggle section: Map Layers", "view section layers map drawing base grid", ""),
+    ("add_map_layer", "Add map layer", "layer add new drawing", ""),
+    ("rename_map_layer", "Rename map layer", "layer rename", ""),
+    ("delete_map_layer", "Delete map layer", "layer delete remove", ""),
+    ("set_active_map_layer", "Set active map layer", "layer active current", ""),
     ("section_symbols", "Toggle section: Symbols / Village Marks", "view section symbols village marks", ""),
     ("section_squares", "Toggle section: Squares / Placement", "view section squares placement", ""),
     ("section_selection_edit", "Toggle section: Selection / Edit", "view section selection edit", ""),
@@ -308,6 +316,48 @@ def _save_ui_settings(data: dict[str, object]) -> None:
     path = _settings_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _recent_config_path() -> Path:
+    return Path.home() / ".land_office" / "shajra_recent.json"
+
+
+MAX_RECENT_FILES = 10
+
+
+def _load_recent_files() -> list[str]:
+    """Return saved recent Shajra project paths (newest first)."""
+    try:
+        path = _recent_config_path()
+        if path.exists():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                return [str(item) for item in raw if isinstance(item, str) and item.strip()][:MAX_RECENT_FILES]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _save_recent_files(paths: list[str]) -> None:
+    path = _recent_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(paths[:MAX_RECENT_FILES], ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _remember_recent_file(file_path: str | Path) -> None:
+    """Move a successfully opened/saved project to the front of recent files."""
+    try:
+        resolved = str(Path(file_path).resolve())
+    except OSError:
+        resolved = str(file_path)
+    existing = _load_recent_files()
+    key = resolved.lower()
+    updated = [resolved] + [p for p in existing if str(Path(p)).lower() != key]
+    _save_recent_files(updated[:MAX_RECENT_FILES])
+
+
+def _clear_recent_files_history() -> None:
+    _save_recent_files([])
 
 
 def _shortcuts_config_path() -> Path:
@@ -563,6 +613,29 @@ class MainWindow(QMainWindow):
         self.tool_point_action.triggered.connect(lambda checked: self._set_active_tool('point' if checked else 'select'))
         self.tool_line_action.triggered.connect(lambda checked: self._set_active_tool('line' if checked else 'select'))
         self.tool_text_action.triggered.connect(lambda checked: self._set_active_tool('text' if checked else 'select'))
+
+        # Standard File menu (toolbar buttons remain as quick shortcuts).
+        file_menu = self.menuBar().addMenu("File")
+        self.file_new_action = file_menu.addAction(ACTION_LABELS["new_project"])
+        self.file_open_action = file_menu.addAction(ACTION_LABELS["open_project"])
+        self.file_save_action = file_menu.addAction(ACTION_LABELS["save_project"])
+        self.file_save_as_action = file_menu.addAction(ACTION_LABELS["save_project_as"])
+        for act, slot, key in (
+            (self.file_new_action, self._new_project, "new_project"),
+            (self.file_open_action, self._open_project, "open_project"),
+            (self.file_save_action, self._save_project, "save_project"),
+            (self.file_save_as_action, self._save_project_as, "save_project_as"),
+        ):
+            act.triggered.connect(slot)
+            act.setStatusTip(ACTION_KEYWORDS.get(key, ""))
+        file_menu.addSeparator()
+        self.recent_files_menu = file_menu.addMenu("Recent Files")
+        self.recent_files_menu.aboutToShow.connect(self._refresh_recent_files_menu)
+        self.clear_recent_action = file_menu.addAction(ACTION_LABELS["clear_recent_files"])
+        self.clear_recent_action.triggered.connect(self._clear_recent_files)
+        file_menu.addSeparator()
+        self.file_exit_action = file_menu.addAction(ACTION_LABELS["exit_app"])
+        self.file_exit_action.triggered.connect(self.close)
 
         export_menu = self.menuBar().addMenu("Export")
         export_svg = export_menu.addAction("Export SVG...")
@@ -842,6 +915,57 @@ class MainWindow(QMainWindow):
         scale_form.addRow("Guides", self.guides_list)
         scale_group.setContentLayout(scale_form)
         props_layout.addWidget(scale_group)
+
+        # ---------- Map Layers (overlays + optional base map) ----------
+        layers_group = CollapsibleSection("Map Layers")
+        layers_layout = QVBoxLayout()
+        layers_help = QLabel("Layers control visibility/lock/opacity of symbols, corridors, labels and guides. 'Apply to base' also affects squares/killas/base grid.")
+        layers_help.setWordWrap(True)
+        layers_help.setStyleSheet("color:#555; font-size:11px;")
+        layers_layout.addWidget(layers_help)
+        self.layers_list = QListWidget()
+        self.layers_list.setMaximumHeight(140)
+        self.layers_list.currentRowChanged.connect(self._on_layer_selected)
+        layers_layout.addWidget(self.layers_list)
+        layer_btns = QHBoxLayout()
+        add_layer_btn = QPushButton("Add")
+        rename_layer_btn = QPushButton("Rename")
+        del_layer_btn = QPushButton("Delete")
+        add_layer_btn.clicked.connect(self._add_map_layer)
+        rename_layer_btn.clicked.connect(self._rename_map_layer)
+        del_layer_btn.clicked.connect(self._delete_map_layer)
+        for b in (add_layer_btn, rename_layer_btn, del_layer_btn):
+            layer_btns.addWidget(b)
+        layer_btn_wrap = QWidget(); layer_btn_wrap.setLayout(layer_btns)
+        layers_layout.addWidget(layer_btn_wrap)
+        layer_opts = QHBoxLayout()
+        self.layer_visible_cb = QCheckBox("Visible")
+        self.layer_locked_cb = QCheckBox("Lock")
+        self.layer_apply_base_cb = QCheckBox("Apply to base")
+        self.layer_visible_cb.toggled.connect(self._apply_layer_fields)
+        self.layer_locked_cb.toggled.connect(self._apply_layer_fields)
+        self.layer_apply_base_cb.toggled.connect(self._apply_layer_fields)
+        for w in (self.layer_visible_cb, self.layer_locked_cb, self.layer_apply_base_cb):
+            layer_opts.addWidget(w)
+        layer_opts_wrap = QWidget(); layer_opts_wrap.setLayout(layer_opts)
+        layers_layout.addWidget(layer_opts_wrap)
+        layer_op_row = QHBoxLayout()
+        layer_op_row.addWidget(QLabel("Opacity %"))
+        self.layer_opacity_spin = QSpinBox()
+        self.layer_opacity_spin.setRange(0, 100)
+        self.layer_opacity_spin.setValue(100)
+        self.layer_opacity_spin.valueChanged.connect(self._apply_layer_fields)
+        layer_op_row.addWidget(self.layer_opacity_spin)
+        self.layer_active_btn = QPushButton("Set active")
+        self.layer_active_btn.clicked.connect(self._set_active_layer)
+        layer_op_row.addWidget(self.layer_active_btn)
+        layer_op_wrap = QWidget(); layer_op_wrap.setLayout(layer_op_row)
+        layers_layout.addWidget(layer_op_wrap)
+        self.layer_status_label = QLabel("Active layer: (default)")
+        self.layer_status_label.setWordWrap(True)
+        layers_layout.addWidget(self.layer_status_label)
+        layers_group.setContentLayout(layers_layout)
+        props_layout.addWidget(layers_group)
 
         symbols_group = CollapsibleSection("Symbols / Village Marks")
         symbols_layout = QVBoxLayout()
@@ -1553,6 +1677,7 @@ class MainWindow(QMainWindow):
             ("Title / Footer", footer_group),
             ("Area Totals", area_group),
             ("Scale / Display", scale_group),
+            ("Map Layers", layers_group),
             ("Symbols / Village Marks", symbols_group),
             ("Squares / Placement", squares_group),
             ("Selection / Edit", edit_group),
@@ -1632,6 +1757,7 @@ class MainWindow(QMainWindow):
         self._refresh_labels_list()
         self._refresh_guides_list()
         self._refresh_corridors_list()
+        self._refresh_layers_list()
 
     def _apply_settings(self) -> None:
         try:
@@ -2184,6 +2310,7 @@ class MainWindow(QMainWindow):
             points=list(points),
             color=color,
             shape='polyline',
+            layer_id=str(getattr(self._project, 'active_layer_id', '') or ''),
         ))
         self._refresh_symbols_list()
         self._refresh_canvas()
@@ -2287,6 +2414,7 @@ class MainWindow(QMainWindow):
                 color=vals['color'],
                 shape='polyline',
                 notes=f"width={vals['width']} karam; interval={vals['interval']} karam",
+                layer_id=str(getattr(self._project, 'active_layer_id', '') or ''),
             ))
             self._refresh_symbols_list()
         else:
@@ -2307,6 +2435,7 @@ class MainWindow(QMainWindow):
                 label_interval_karams=vals['interval'],
                 points=cpoints,
                 storage_mode='corridor',
+                layer_id=str(getattr(self._project, 'active_layer_id', '') or ''),
             ))
             self.corridor_number_input.setText(number)
             self._refresh_corridors_list()
@@ -2901,6 +3030,7 @@ class MainWindow(QMainWindow):
                 color=feat.color,
                 shape='polyline',
                 notes=f"width={feat.width_karam} karam; interval={feat.label_interval_karams} karam",
+                layer_id=str(getattr(feat, 'layer_id', '') or getattr(self._project, 'active_layer_id', '') or ''),
             ))
             self._refresh_symbols_list()
         else:
@@ -2915,6 +3045,7 @@ class MainWindow(QMainWindow):
                 points=[CorridorPoint(x_karam=p.x_karam, y_karam=p.y_karam, width_karam=p.width_karam) for p in feat.points],
                 notes=feat.notes,
                 storage_mode='corridor',
+                layer_id=str(getattr(feat, 'layer_id', '') or getattr(self._project, 'active_layer_id', '') or ''),
             ))
             self._refresh_symbols_list()
         self.selected_corridor_index = None
@@ -3009,6 +3140,7 @@ class MainWindow(QMainWindow):
                 killa_number=killa_no,
                 color=color,
                 shape=shape_val,
+                layer_id=str(getattr(self._project, 'active_layer_id', '') or ''),
             ))
         self._refresh_symbols_list()
         self._refresh_canvas()
@@ -3798,6 +3930,166 @@ class MainWindow(QMainWindow):
     def _toggle_snap_guides(self, checked: bool) -> None:
         self.canvas.snap_to_guides = bool(checked)
 
+    # ---------- Map layers ----------
+    def _ensure_default_layer(self) -> None:
+        if not self._project.layers:
+            # Keep legacy projects working without forcing a layer; default means no layer.
+            return
+
+    def _current_layer(self):
+        lid = str(getattr(self._project, 'active_layer_id', '') or '')
+        for layer in self._project.layers:
+            if layer.layer_id == lid:
+                return layer
+        if self._project.layers:
+            return self._project.layers[0]
+        return None
+
+    def _refresh_layers_list(self) -> None:
+        if not hasattr(self, 'layers_list'):
+            return
+        self.layers_list.blockSignals(True)
+        self.layers_list.clear()
+        active = str(getattr(self._project, 'active_layer_id', '') or '')
+        for layer in self._project.layers:
+            vis = '??' if layer.visible else '??'
+            lock = '??' if layer.locked else ''
+            base = '[BASE]' if getattr(layer, 'apply_to_base', False) else ''  # icon when applies to base grid/killas
+            active_mark = '?' if layer.layer_id == active else ' '
+            text = f"{active_mark} {vis}{lock}{base} {layer.name} ({layer.opacity}%)"
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, layer.layer_id)
+            item.setToolTip(f"Layer: {layer.name}\nID: {layer.layer_id}\nVisible: {layer.visible}\nLocked: {layer.locked}\nApply to base: {getattr(layer,'apply_to_base',False)}\nOpacity: {layer.opacity}%")
+            self.layers_list.addItem(item)
+        self.layers_list.blockSignals(False)
+        # restore selection
+        idx = 0
+        for i, layer in enumerate(self._project.layers):
+            if layer.layer_id == active:
+                idx = i
+                break
+        if self._project.layers:
+            self.layers_list.setCurrentRow(idx)
+        self._sync_layer_fields()
+        self._update_layer_status()
+
+    def _update_layer_status(self) -> None:
+        if not hasattr(self, 'layer_status_label'):
+            return
+        layer = self._current_layer()
+        if layer is None:
+            self.layer_status_label.setText("Active layer: (default / none)")
+        else:
+            flags = []
+            if getattr(layer, 'apply_to_base', False):
+                flags.append('applies to base grid/killas')
+            if layer.locked:
+                flags.append('locked')
+            if not layer.visible:
+                flags.append('hidden')
+            suffix = f" [{' ,'.join(flags)}]" if False else (f" [{', '.join(flags)}]" if flags else "")
+            self.layer_status_label.setText(f"Active layer: {layer.name}{suffix}")
+
+    def _sync_layer_fields(self) -> None:
+        layer = self._current_layer()
+        for w in (getattr(self, 'layer_visible_cb', None), getattr(self, 'layer_locked_cb', None), getattr(self, 'layer_apply_base_cb', None), getattr(self, 'layer_opacity_spin', None)):
+            if w is not None:
+                w.blockSignals(True)
+        try:
+            if layer is None:
+                if hasattr(self, 'layer_visible_cb'):
+                    self.layer_visible_cb.setChecked(True)
+                    self.layer_locked_cb.setChecked(False)
+                    self.layer_apply_base_cb.setChecked(False)
+                    self.layer_opacity_spin.setValue(100)
+            else:
+                self.layer_visible_cb.setChecked(bool(layer.visible))
+                self.layer_locked_cb.setChecked(bool(layer.locked))
+                self.layer_apply_base_cb.setChecked(bool(getattr(layer, 'apply_to_base', False)))
+                self.layer_opacity_spin.setValue(int(max(0, min(100, getattr(layer, 'opacity', 100)))))
+        finally:
+            for w in (getattr(self, 'layer_visible_cb', None), getattr(self, 'layer_locked_cb', None), getattr(self, 'layer_apply_base_cb', None), getattr(self, 'layer_opacity_spin', None)):
+                if w is not None:
+                    w.blockSignals(False)
+
+    def _on_layer_selected(self, _row: int) -> None:
+        self._sync_layer_fields()
+        self._update_layer_status()
+
+    def _selected_layer_id_from_list(self) -> str:
+        if not hasattr(self, 'layers_list'):
+            return ''
+        item = self.layers_list.currentItem()
+        if item is None:
+            return ''
+        return str(item.data(Qt.ItemDataRole.UserRole) or '')
+
+    def _set_active_layer(self) -> None:
+        lid = self._selected_layer_id_from_list()
+        if not lid:
+            self._project.active_layer_id = ''
+        else:
+            self._project.active_layer_id = lid
+        self._refresh_layers_list()
+        self._push_undo()
+
+    def _add_map_layer(self) -> None:
+        from uuid import uuid4
+        from shajra.models.project import MapLayer
+        name, ok = QInputDialog.getText(self, "Add map layer", "Layer name:", text=f"Layer {len(self._project.layers) + 1}")
+        if not ok:
+            return
+        layer = MapLayer(layer_id=uuid4().hex[:10], name=(name.strip() or f"Layer {len(self._project.layers) + 1}"))
+        self._project.layers.append(layer)
+        self._project.active_layer_id = layer.layer_id
+        self._refresh_layers_list()
+        self._push_undo()
+        self._refresh_canvas()
+
+    def _rename_map_layer(self) -> None:
+        lid = self._selected_layer_id_from_list()
+        layer = next((l for l in self._project.layers if l.layer_id == lid), None)
+        if layer is None:
+            return
+        name, ok = QInputDialog.getText(self, "Rename map layer", "Layer name:", text=layer.name)
+        if not ok:
+            return
+        layer.name = name.strip() or layer.name
+        self._refresh_layers_list()
+        self._push_undo()
+
+    def _delete_map_layer(self) -> None:
+        lid = self._selected_layer_id_from_list()
+        layer = next((l for l in self._project.layers if l.layer_id == lid), None)
+        if layer is None:
+            return
+        # Unassign objects from deleted layer (keeps them visible as default).
+        for seq_name in ('symbols', 'labels', 'corridors', 'guides'):
+            for obj in getattr(self._project, seq_name, []) or []:
+                if getattr(obj, 'layer_id', '') == lid:
+                    obj.layer_id = ''
+        self._project.layers = [l for l in self._project.layers if l.layer_id != lid]
+        if self._project.active_layer_id == lid:
+            self._project.active_layer_id = self._project.layers[-1].layer_id if self._project.layers else ''
+        self._refresh_layers_list()
+        self._push_undo()
+        self._refresh_canvas()
+
+    def _apply_layer_fields(self) -> None:
+        lid = self._selected_layer_id_from_list()
+        layer = next((l for l in self._project.layers if l.layer_id == lid), None)
+        if layer is None:
+            return
+        layer.visible = bool(self.layer_visible_cb.isChecked())
+        layer.locked = bool(self.layer_locked_cb.isChecked())
+        layer.apply_to_base = bool(self.layer_apply_base_cb.isChecked())
+        layer.opacity = int(self.layer_opacity_spin.value())
+        # Keep active in sync with selected row for convenience.
+        self._project.active_layer_id = layer.layer_id
+        self._refresh_layers_list()
+        self._push_undo()
+        self._refresh_canvas()
+
     def _refresh_guides_list(self) -> None:
         if not hasattr(self, 'guides_list'):
             return
@@ -3839,7 +4131,7 @@ class MainWindow(QMainWindow):
         from shajra.models.project import MapGuide
         orient = 'vertical' if str(orient).lower().startswith('v') else 'horizontal'
         self._push_undo()
-        guide = MapGuide(orientation=orient, position_karam=Decimal(str(position)))
+        guide = MapGuide(orientation=orient, position_karam=Decimal(str(position)), layer_id=str(getattr(self._project, 'active_layer_id', '') or ''))
         self._project.guides.append(guide)
         self.canvas.selected_guide_index = len(self._project.guides) - 1
         self._refresh_guides_list()
@@ -3968,6 +4260,8 @@ class MainWindow(QMainWindow):
             "open_project": self._open_project,
             "save_project": self._save_project,
             "save_project_as": self._save_project_as,
+            "clear_recent_files": self._clear_recent_files,
+            "exit_app": self.close,
             "command_palette": self._open_command_palette,
             "settings_dialog": self._open_settings_dialog,
             "keyboard_shortcuts": self._open_shortcuts_dialog,
@@ -3984,6 +4278,11 @@ class MainWindow(QMainWindow):
             "section_title_footer": trigger_section("Title / Footer"),
             "section_area_totals": trigger_section("Area Totals"),
             "section_scale_display": trigger_section("Scale / Display"),
+            "section_map_layers": trigger_section("Map Layers"),
+            "add_map_layer": self._add_map_layer,
+            "rename_map_layer": self._rename_map_layer,
+            "delete_map_layer": self._delete_map_layer,
+            "set_active_map_layer": self._set_active_layer,
             "section_symbols": trigger_section("Symbols / Village Marks"),
             "section_squares": trigger_section("Squares / Placement"),
             "section_selection_edit": trigger_section("Selection / Edit"),
@@ -4341,6 +4640,7 @@ class MainWindow(QMainWindow):
         for key, value in style.items():
             if key != 'text' and hasattr(lbl, key):
                 setattr(lbl, key, value)
+        lbl.layer_id = str(getattr(self._project, 'active_layer_id', '') or '')
         self._project.labels.append(lbl)
         self.canvas.selected_label_index = len(self._project.labels) - 1
         self._refresh_labels_list()
@@ -5081,6 +5381,51 @@ class MainWindow(QMainWindow):
     def _set_status(self, message: str) -> None:
         self.statusBar().showMessage(message)
 
+    def _refresh_recent_files_menu(self) -> None:
+        """Populate File -> Recent Files from persisted recent project paths."""
+        menu = getattr(self, 'recent_files_menu', None)
+        if menu is None:
+            return
+        menu.clear()
+        existing = [p for p in _load_recent_files() if Path(p).is_file()]
+        if not existing:
+            placeholder = menu.addAction("(No recent files)")
+            placeholder.setEnabled(False)
+            return
+        for item in existing[:MAX_RECENT_FILES]:
+            p = Path(item)
+            act = menu.addAction(p.name)
+            act.setToolTip(str(p))
+            act.setStatusTip(str(p))
+            act.triggered.connect(lambda _checked=False, path=item: self._open_recent_project(path))
+
+    def _clear_recent_files(self) -> None:
+        _clear_recent_files_history()
+        self._set_status("Recent files cleared")
+
+    def _open_recent_project(self, path: str) -> None:
+        if not Path(path).is_file():
+            QMessageBox.warning(self, "Recent file missing", f"Could not find:\n{path}")
+            return
+        self._load_project_file(path)
+
+    def _load_project_file(self, path: str) -> None:
+        if not self._confirm_discard_changes():
+            return
+        try:
+            project = load_project(path)
+        except ProjectStoreError as exc:
+            QMessageBox.warning(self, "Could not open project", str(exc))
+            return
+        self._project = project
+        self._current_path = Path(path)
+        self._load_project_to_form()
+        self._refresh_canvas()
+        self._mark_saved()
+        self.canvas.fit_project()
+        _remember_recent_file(path)
+        self._set_status(f"Opened {self._current_path.name}")
+
     def _open_project(self) -> None:
         if not self._confirm_discard_changes():
             return
@@ -5092,17 +5437,7 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        try:
-            self._project = load_project(path)
-        except ProjectStoreError as exc:
-            QMessageBox.warning(self, "Could not open project", str(exc))
-            return
-        self._current_path = Path(path)
-        self._load_project_to_form()
-        self._refresh_canvas()
-        self._mark_saved()
-        self.canvas.fit_project()
-        self._set_status(f"Opened {self._current_path.name}")
+        self._load_project_file(path)
 
     def _save_project(self) -> bool:
         if self._current_path is None:
@@ -5115,6 +5450,7 @@ class MainWindow(QMainWindow):
             return False
         self._refresh_canvas()
         self._mark_saved()
+        _remember_recent_file(self._current_path)
         self._set_status(f"Saved {self._current_path.name}")
         return True
 
@@ -5136,5 +5472,6 @@ class MainWindow(QMainWindow):
         self._current_path = saved
         self._refresh_canvas()
         self._mark_saved()
+        _remember_recent_file(saved)
         self._set_status(f"Saved {self._current_path.name}")
         return True

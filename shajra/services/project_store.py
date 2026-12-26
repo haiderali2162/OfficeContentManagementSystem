@@ -18,6 +18,7 @@ from shajra.models.project import (
     Killa,
     MapGuide,
     MapLabel,
+    MapLayer,
     SCHEMA_VERSION,
     ScaleSettings,
     ShajraProject,
@@ -168,6 +169,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
                 color=str(sym.get("color", "#333333") or "#333333"),
                 notes=str(sym.get("notes", "") or ""),
                 shape=str(sym.get("shape", "auto") or "auto"),
+                layer_id=str(sym.get("layer_id", "") or ""),
             )
         )
 
@@ -187,7 +189,11 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
         orient = str(gd_item.get("orientation", "vertical") or "vertical").lower()
         if orient not in ("vertical", "horizontal"):
             orient = "vertical"
-        guides.append(MapGuide(orientation=orient, position_karam=_dec(gd_item.get("position_karam"), Decimal("0"))))
+        guides.append(MapGuide(
+            orientation=orient,
+            position_karam=_dec(gd_item.get("position_karam"), Decimal("0")),
+            layer_id=str(gd_item.get("layer_id", "") or ""),
+        ))
 
     corridors: list[CorridorFeature] = []
     for c in data.get("corridors") or []:
@@ -214,7 +220,29 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             notes=str(c.get("notes", "") or ""),
             active=bool(c.get("active", True)),
             storage_mode=str(c.get("storage_mode", "corridor") or "corridor"),
+            layer_id=str(c.get("layer_id", "") or ""),
         ))
+
+    layers: list[MapLayer] = []
+    for layer in data.get("layers") or []:
+        if not isinstance(layer, dict):
+            continue
+        lid = str(layer.get("layer_id", "") or "").strip()
+        if not lid:
+            continue
+        layers.append(MapLayer(
+            layer_id=lid,
+            name=str(layer.get("name", "Layer") or "Layer"),
+            visible=bool(layer.get("visible", True)),
+            locked=bool(layer.get("locked", False)),
+            opacity=max(0, min(100, _int(layer.get("opacity", 100), 100))),
+            apply_to_base=bool(layer.get("apply_to_base", False)),
+            notes=str(layer.get("notes", "") or ""),
+        ))
+
+    active_layer_id = str(data.get("active_layer_id", "") or "")
+    if active_layer_id and all(l.layer_id != active_layer_id for l in layers):
+        active_layer_id = ""
 
     return ShajraProject(
         schema_version=version,
@@ -226,6 +254,8 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
         labels=labels,
         guides=guides,
         corridors=corridors,
+        layers=layers,
+        active_layer_id=active_layer_id,
     )
 
 
