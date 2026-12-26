@@ -8,6 +8,7 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
+    QGraphicsItem,
     QGraphicsLineItem,
     QGraphicsPathItem,
     QGraphicsPolygonItem,
@@ -38,6 +39,7 @@ class ShajraCanvasView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
         self.setBackgroundBrush(QColor("#FAFAF7"))
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._zoom = 1.0
         self.selection_callback = None  # callable(square_number, killa_number|None)
         self.mouse_move_callback = None  # callable(dict)
@@ -69,6 +71,10 @@ class ShajraCanvasView(QGraphicsView):
         self.cursor_scene_pos = None  # (x,y) in karams/scene units
         self._panning = False
         self._pan_start = None
+        self._pan_button = None
+        self._space_held = False
+        self.hand_tool_enabled = False
+        self._snap_indicator = None  # QGraphicsItem showing active snap point
         self.line_drawing_enabled = False
         self.draft_line_points: list[dict] = []
         self.draft_line_redo: list[dict] = []
@@ -105,6 +111,82 @@ class ShajraCanvasView(QGraphicsView):
             self.scale(factor, factor)
             self._zoom = new_zoom
 
+    def _any_placement_tool(self) -> bool:
+        return any((
+            self.point_placement_enabled,
+            self.line_drawing_enabled,
+            self.corridor_drawing_enabled,
+            self.text_placement_enabled,
+            self.vertex_insert_enabled,
+            self.vertex_delete_enabled,
+            self.symbol_move_enabled,
+            self.hand_tool_enabled,
+        ))
+
+    def _update_tool_cursor(self) -> None:
+        if self._panning:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif self._space_held or self.hand_tool_enabled:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        elif self.symbol_move_enabled:
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+        elif any((self.point_placement_enabled, self.line_drawing_enabled,
+                  self.corridor_drawing_enabled, self.text_placement_enabled,
+                  self.vertex_insert_enabled)):
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif self.vertex_delete_enabled:
+            self.setCursor(Qt.CursorShape.ForbiddenCursor)
+        else:
+            self.unsetCursor()
+
+    def _sync_drag_mode(self) -> None:
+        self.setDragMode(
+            QGraphicsView.DragMode.NoDrag if self._any_placement_tool()
+            else QGraphicsView.DragMode.ScrollHandDrag
+        )
+        if not self._any_placement_tool():
+            self.hand_tool_enabled = False
+        self._update_tool_cursor()
+        if not (self.snap_karams is not None and self._any_placement_tool() and not self.hand_tool_enabled):
+            self._clear_snap_indicator()
+
+    def set_hand_tool(self, enabled: bool) -> None:
+        """Explicit Hand/Pan tool (Photoshop-style H); left-drag pans without drawing."""
+        self.hand_tool_enabled = bool(enabled)
+        if self.hand_tool_enabled:
+            self.point_placement_enabled = False
+            self.line_drawing_enabled = False
+            self.corridor_drawing_enabled = False
+            self.text_placement_enabled = False
+            self.symbol_move_enabled = False
+            self.vertex_insert_enabled = False
+            self.vertex_delete_enabled = False
+        self._sync_drag_mode()
+
+    def _is_pan_gesture(self, event) -> bool:
+        """Middle-drag anywhere, or left-drag while Space is held / Hand tool active."""
+        button = event.button()
+        if button == Qt.MouseButton.MiddleButton:
+            return True
+        return button == Qt.MouseButton.LeftButton and (self._space_held or self.hand_tool_enabled)
+
+    def _begin_pan(self, event) -> bool:
+        if not self._is_pan_gesture(event):
+            return False
+        self._panning = True
+        self._pan_button = event.button()
+        self._pan_start = self._event_viewport_position(event).toPoint()
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self._clear_snap_indicator()
+        event.accept()
+        return True
+
+    def _end_pan(self, event=None) -> None:
+        self._panning = False
+        self._pan_start = None
+        self._pan_button = None
+        self._update_tool_cursor()
+
     def set_point_placement(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
         """Enable click-to-place marks at exact (snapped) karam coordinates."""
         self.point_placement_enabled = bool(enabled)
@@ -115,13 +197,10 @@ class ShajraCanvasView(QGraphicsView):
             self.vertex_insert_enabled = False
             self.vertex_delete_enabled = False
             self.corridor_drawing_enabled = False
+            self.hand_tool_enabled = False
             self.draft_corridor_points = []
             self.draft_line_points = []
-            self.setDragMode(QGraphicsView.DragMode.NoDrag)
-            self.setCursor(Qt.CursorShape.CrossCursor)
-        elif not self.line_drawing_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled and not self.corridor_drawing_enabled:
-            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-            self.unsetCursor()
+        self._sync_drag_mode()
 
     def set_line_drawing(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
         """Enable segmented boundary/line drawing by clicking points."""
@@ -133,16 +212,13 @@ class ShajraCanvasView(QGraphicsView):
             self.vertex_insert_enabled = False
             self.vertex_delete_enabled = False
             self.corridor_drawing_enabled = False
+            self.hand_tool_enabled = False
             self.draft_corridor_points = []
             self.draft_line_points = []
-            self.setDragMode(QGraphicsView.DragMode.NoDrag)
-            self.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.draft_line_points = []
             self._draft_line_mouse = None
-            if not self.point_placement_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled and not self.corridor_drawing_enabled:
-                self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-                self.unsetCursor()
+        self._sync_drag_mode()
 
     def set_corridor_drawing(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
         """Enable road/stream corridor drawing by clicking points."""
@@ -154,21 +230,17 @@ class ShajraCanvasView(QGraphicsView):
             self.vertex_insert_enabled = False
             self.vertex_delete_enabled = False
             self.line_drawing_enabled = False
+            self.hand_tool_enabled = False
             self.draft_line_points = []
-            self.setDragMode(QGraphicsView.DragMode.NoDrag)
-            self.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.draft_corridor_points = []
             self._draft_corridor_mouse = None
-            if not self.point_placement_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled and not self.line_drawing_enabled:
-                self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-                self.unsetCursor()
+        self._sync_drag_mode()
 
     def set_symbol_move(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
         """Enable drag-to-move for selected point/polyline symbol."""
         self.symbol_move_enabled = bool(enabled)
-        if snap_karams is not None:
-            self.snap_karams = snap_karams
+        self.snap_karams = snap_karams
         self._drag_symbol_index = None
         self._drag_last_scene = None
         self._drag_vertex_index = None
@@ -177,29 +249,21 @@ class ShajraCanvasView(QGraphicsView):
             self.line_drawing_enabled = False
             self.vertex_insert_enabled = False
             self.vertex_delete_enabled = False
+            self.hand_tool_enabled = False
             self.draft_line_points = []
-            self.setDragMode(QGraphicsView.DragMode.NoDrag)
-            self.setCursor(Qt.CursorShape.SizeAllCursor)
-        else:
-            if not self.point_placement_enabled and not self.line_drawing_enabled and not self.vertex_insert_enabled and not self.vertex_delete_enabled:
-                self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-                self.unsetCursor()
+        self._sync_drag_mode()
 
     def set_vertex_insert(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
         self.vertex_insert_enabled = bool(enabled)
-        if snap_karams is not None:
-            self.snap_karams = snap_karams
+        self.snap_karams = snap_karams
         if self.vertex_insert_enabled:
             self.point_placement_enabled = False
             self.line_drawing_enabled = False
             self.symbol_move_enabled = False
             self.vertex_delete_enabled = False
+            self.hand_tool_enabled = False
             self.draft_line_points = []
-            self.setDragMode(QGraphicsView.DragMode.NoDrag)
-            self.setCursor(Qt.CursorShape.CrossCursor)
-        elif not self.point_placement_enabled and not self.line_drawing_enabled and not self.symbol_move_enabled and not self.vertex_delete_enabled:
-            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-            self.unsetCursor()
+        self._sync_drag_mode()
 
     def set_vertex_delete(self, enabled: bool) -> None:
         self.vertex_delete_enabled = bool(enabled)
@@ -208,18 +272,16 @@ class ShajraCanvasView(QGraphicsView):
             self.line_drawing_enabled = False
             self.symbol_move_enabled = False
             self.vertex_insert_enabled = False
+            self.hand_tool_enabled = False
             self.draft_line_points = []
-            self.setDragMode(QGraphicsView.DragMode.NoDrag)
-            self.setCursor(Qt.CursorShape.ForbiddenCursor)
-        elif not self.point_placement_enabled and not self.line_drawing_enabled and not self.symbol_move_enabled and not self.vertex_insert_enabled:
-            self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-            self.unsetCursor()
+        self._sync_drag_mode()
 
     def render_project(self, project: ShajraProject, measurement_unit: str = "karams", show_measurements: bool = True) -> None:
         self._project = project
         self._measurement_unit = measurement_unit
         self._show_measurements = show_measurements
         self._scene.clear()
+        self._snap_indicator = None
         self._label_handle_scene = {}
         grid = project.grid
         for square in project.squares:
@@ -515,17 +577,16 @@ class ShajraCanvasView(QGraphicsView):
 
     def set_text_placement(self, enabled: bool, snap_karams: Decimal | None = None) -> None:
         self.text_placement_enabled = bool(enabled)
-        if snap_karams is not None:
-            self.snap_karams = snap_karams
+        self.snap_karams = snap_karams
         if self.text_placement_enabled:
             self.point_placement_enabled = False
             self.line_drawing_enabled = False
             self.symbol_move_enabled = False
             self.vertex_insert_enabled = False
             self.vertex_delete_enabled = False
+            self.hand_tool_enabled = False
             self.draft_line_points = []
-            self.setDragMode(QGraphicsView.DragMode.NoDrag)
-            self.setCursor(Qt.CursorShape.IBeamCursor)
+        self._sync_drag_mode()
 
     def _killa_is_cut(self, square, killa, grid) -> bool:
         cut_side = (getattr(square, 'cut_side', '') or '').lower()
@@ -968,12 +1029,15 @@ class ShajraCanvasView(QGraphicsView):
         return inverted.map(self._event_viewport_position(event))
 
     def mouseMoveEvent(self, event):  # type: ignore[override]
-        # Middle-mouse pan
+        # Pan (middle-drag anywhere, or Space+left-drag / Hand tool left-drag).
         if getattr(self, '_panning', False) and self._pan_start is not None:
-            delta = event.position().toPoint() - self._pan_start
-            self._pan_start = event.position().toPoint()
+            vp_now = self._event_viewport_position(event).toPoint()
+            delta = vp_now - self._pan_start
+            self._pan_start = vp_now
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
+            if getattr(self, 'show_rulers', False):
+                self.viewport().update()
             event.accept()
             return
         try:
@@ -992,6 +1056,7 @@ class ShajraCanvasView(QGraphicsView):
                 if self.line_drawing_enabled:
                     self._draft_line_mouse = (float(pos.x()), float(pos.y()))
                 self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+            self._update_snap_indicator(pos)
         except Exception:
             pass
         # Drag persistent guide line
@@ -1212,6 +1277,14 @@ class ShajraCanvasView(QGraphicsView):
             key = event.key()
         except Exception:
             key = None
+        if key == Qt.Key.Key_Space and not event.isAutoRepeat():
+            # Photoshop-style temporary Hand tool: hold Space + left-drag to pan
+            # while Line/Corridor/Point/Text tools stay active and retain draft points.
+            self._space_held = True
+            self._update_tool_cursor()
+            self._clear_snap_indicator()
+            event.accept()
+            return
         if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
             project = getattr(self, '_project', None)
             if self.pop_last_draft_point():
@@ -1242,15 +1315,21 @@ class ShajraCanvasView(QGraphicsView):
                 event.accept(); return
         super().keyPressEvent(event)
 
+    def keyReleaseEvent(self, event):  # type: ignore[override]
+        if event.key() == Qt.Key.Key_Space:
+            self._space_held = False
+            self._update_tool_cursor()
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
     def mouseReleaseEvent(self, event):  # type: ignore[override]
-        if getattr(self, '_panning', False) and event.button() == Qt.MouseButton.MiddleButton:
-            self._panning = False
-            self._pan_start = None
-            # restore cursor based on active mode
-            if self.corridor_drawing_enabled or self.line_drawing_enabled or self.point_placement_enabled or self.text_placement_enabled:
-                self.setCursor(Qt.CursorShape.CrossCursor)
-            else:
-                self.unsetCursor()
+        if self._panning and (
+            event.button() == Qt.MouseButton.MiddleButton
+            or event.button() == Qt.MouseButton.LeftButton
+            or self._pan_button is None
+        ):
+            self._end_pan()
             event.accept()
             return
         if self._drag_guide_index is not None:
@@ -1287,6 +1366,8 @@ class ShajraCanvasView(QGraphicsView):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):  # type: ignore[override]
+        if self._space_held or self.hand_tool_enabled or self._panning:
+            return
         super().mouseDoubleClickEvent(event)
         if not self.line_drawing_enabled or not self.line_callback:
             return
@@ -1315,7 +1396,10 @@ class ShajraCanvasView(QGraphicsView):
                 else:
                     orient, val = None, None
                 if orient is not None and self.guide_added_callback:
-                    self.guide_added_callback(orient, snap_karam(Decimal(str(val)), getattr(self, 'snap_karams', None)))
+                    guide_val = Decimal(str(val))
+                    if getattr(self, 'snap_karams', None) is not None:
+                        guide_val = snap_karam(guide_val, self.snap_karams)
+                    self.guide_added_callback(orient, guide_val)
                     event.accept()
                     return
         pos = self._event_scene_position(event)
@@ -1352,12 +1436,9 @@ class ShajraCanvasView(QGraphicsView):
         super().contextMenuEvent(event)
 
     def mousePressEvent(self, event):  # type: ignore[override]
-        # Middle-button pan (works even while drawing).
-        if event.button() == Qt.MouseButton.MiddleButton:
-            self._panning = True
-            self._pan_start = event.position().toPoint()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
+        # Photoshop-style pan: middle-drag anywhere, Space+left-drag or Hand tool
+        # left-drag while drawing (no draft points are added during a pan).
+        if self._begin_pan(event):
             return
         super().mousePressEvent(event)
         if event.button() != Qt.MouseButton.LeftButton:
@@ -1858,15 +1939,62 @@ class ShajraCanvasView(QGraphicsView):
         text.setPos(lx - 4, ly - 4)
         self._scene.addItem(text)
 
+    def _clear_snap_indicator(self) -> None:
+        item = getattr(self, '_snap_indicator', None)
+        if item is not None:
+            try:
+                self._scene.removeItem(item)
+            except RuntimeError:
+                pass
+            self._snap_indicator = None
+
+    def _update_snap_indicator(self, scene_pos: QPointF) -> None:
+        """Show a small green cross at the exact snapped point while placing points."""
+        from PySide6.QtGui import QPen, QColor
+        step = getattr(self, 'snap_karams', None)
+        active = any((
+            self.point_placement_enabled,
+            self.line_drawing_enabled,
+            self.corridor_drawing_enabled,
+            self.text_placement_enabled,
+            self.vertex_insert_enabled,
+        )) and not self._panning and not self._space_held and not self.hand_tool_enabled
+        if step is None or step <= 0 or not active:
+            self._clear_snap_indicator()
+            return
+        sx = self._snap_axis(Decimal(str(scene_pos.x())), 'x')
+        sy = self._snap_axis(Decimal(str(scene_pos.y())), 'y')
+        item = getattr(self, '_snap_indicator', None)
+        if item is None:
+            from PySide6.QtWidgets import QGraphicsPathItem
+            from PySide6.QtGui import QPainterPath
+            path = QPainterPath()
+            path.moveTo(-5, 0); path.lineTo(5, 0)
+            path.moveTo(0, -5); path.lineTo(0, 5)
+            path.addRect(-2, -2, 4, 4)
+            item = QGraphicsPathItem(path)
+            pen = QPen(QColor("#059669"))
+            pen.setWidthF(1.5)
+            item.setPen(pen)
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            item.setZValue(10000)
+            self._scene.addItem(item)
+            self._snap_indicator = item
+        item.setPos(float(sx), float(sy))
+        item.setVisible(True)
+
     def _snap_axis(self, value: Decimal, axis: str) -> Decimal:
         # Snap on X/Y axis, preferring persistent guides when enabled.
+        # Snap disabled (None) means completely free placement, including guides.
+        step = getattr(self, 'snap_karams', None)
+        if step is None or step <= 0:
+            return Decimal(value)
         axis = (axis or 'x').lower()
         use_guides = bool(getattr(self, 'show_guides', True) and getattr(self, 'snap_to_guides', True))
         project = getattr(self, '_project', None)
         if use_guides and project is not None:
             tol = getattr(self, 'guide_snap_tolerance_karams', Decimal('1.5'))
-            if getattr(self, 'snap_karams', None) is not None and self.snap_karams > 0:
-                tol = min(Decimal('5'), max(tol, self.snap_karams / 2))
+            tol = min(Decimal('5'), max(tol, step / 2))
             want_orient = 'vertical' if axis == 'x' else 'horizontal'
             best = None; best_d = tol
             for guide in getattr(project, 'guides', None) or []:
@@ -1881,7 +2009,10 @@ class ShajraCanvasView(QGraphicsView):
                     continue
             if best is not None:
                 return best
-        return snap_karam(value, getattr(self, 'snap_karams', None))
+        snapped = snap_karam(value, step)
+        if snapped == snapped.to_integral_value():
+            return snapped.quantize(Decimal('1'))
+        return snapped.normalize()
 
     def _hit_test_guide_viewport(self, vx: float, vy: float) -> int | None:
         if not getattr(self, 'show_guides', True):

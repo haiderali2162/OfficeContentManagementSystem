@@ -95,6 +95,40 @@ from shajra.services.undo_service import UndoRedoStack
 from shajra.ui.canvas_view import ShajraCanvasView
 
 
+def _clean_decimal(value: Decimal) -> Decimal:
+    """Trim trailing decimal zeros without switching to scientific notation for integers."""
+    if value == value.to_integral_value():
+        return value.quantize(Decimal("1"))
+    return value.normalize()
+
+
+def _is_right_shift_event(event) -> bool:
+    """Distinguish right Shift from left Shift for the double-tap palette gesture.
+
+    On Windows Qt reports both Shift keys as ``Qt.Key.Key_Shift``; the physical
+    key must be identified from the native virtual key, scan code, or Qt's
+    native modifier bits. Returns False when no right-Shift evidence exists.
+    """
+    if getattr(event, 'key', lambda: None)() != Qt.Key.Key_Shift:
+        return False
+    vk = int(getattr(event, 'nativeVirtualKey', lambda: 0)() or 0)
+    scan = int(getattr(event, 'nativeScanCode', lambda: 0)() or 0)
+    native_mods = int(getattr(event, 'nativeModifiers', lambda: 0)() or 0)
+    if vk in (0xA1, 161):  # VK_RSHIFT
+        return True
+    if vk in (0xA0, 160):  # VK_LSHIFT
+        return False
+    if scan == 54:  # PS/2 right Shift scan code
+        return True
+    if scan == 42:  # PS/2 left Shift scan code
+        return False
+    if native_mods & 0x02000000:  # Qt RK_RSHIFT
+        return True
+    if native_mods & 0x01000000:  # Qt RK_LSHIFT
+        return False
+    return False
+
+
 # Central registry of every user-facing Shajra action.
 # (key, display label, search keywords, default Qt shortcut)
 # Every entry is listed in the Command Palette and editable in Keyboard Shortcuts.
@@ -134,6 +168,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
 
     # Tools (top toolbar)
     ("tool_select", "Select tool", "select tool cursor pan", "Ctrl+1"),
+    ("tool_hand", "Hand / Pan tool", "hand pan move canvas space photoshop", "H"),
     ("tool_move", "Move tool (drag symbol/vertex)", "move tool cursor drag", "Ctrl+2"),
     ("tool_point", "Point tool", "point tool cursor mark", "Ctrl+3"),
     ("tool_line", "Line tool", "line tool cursor draw", "Ctrl+4"),
@@ -162,6 +197,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("toggle_rulers", "Rulers / crosshair ON/OFF", "ruler on off show hide crosshair", "Ctrl+R"),
     ("toggle_guides", "Guide lines ON/OFF", "guide lines on off show hide", "Ctrl+G"),
     ("toggle_snap_guides", "Snap to guides ON/OFF", "snap guides toggle", ""),
+    ("toggle_snap_enabled", "Snap ON/OFF (toolbar)", "snap point grid snapping enable disable toggle", "Ctrl+Shift+X"),
     ("add_guide", "Add guide (from form)", "guide add orientation position", ""),
     ("add_vertical_guide", "Add vertical guide", "guide vertical ruler add", ""),
     ("add_horizontal_guide", "Add horizontal guide", "guide horizontal ruler add", ""),
@@ -361,6 +397,7 @@ class MainWindow(QMainWindow):
         self._project = ShajraProject()
         self._current_path: Path | None = None
         self._undo = UndoRedoStack()
+        self._saved_snapshot = self._project_snapshot()
 
         self.canvas = ShajraCanvasView(self)
         self.canvas.selection_callback = self._on_canvas_select
@@ -404,6 +441,10 @@ class MainWindow(QMainWindow):
         self.action_fit = toolbar.addAction("Fit View")
         self.action_palette = toolbar.addAction("Command Palette")
         self.action_tool_info = toolbar.addAction("Info")
+        self.action_snap = toolbar.addAction("Snap")
+        self.action_snap.setCheckable(True)
+        self.action_snap.setChecked(True)
+        self.action_snap.setToolTip("Enable/disable point snapping (grid/guides). Shortcut-friendly: also available in Symbols panel.")
 
         self.action_new.triggered.connect(self._new_project)
         self.action_open.triggered.connect(self._open_project)
@@ -413,6 +454,7 @@ class MainWindow(QMainWindow):
         self.action_palette.triggered.connect(self._open_command_palette)
         self.action_tool_info.setToolTip("Show info for current tool/control usage")
         self.action_tool_info.triggered.connect(self._show_tool_info)
+        self.action_snap.toggled.connect(self._toggle_snap_enabled)
 
         toolbar.addSeparator()
         toolbar.addWidget(QLabel("Find:"))
@@ -463,12 +505,22 @@ class MainWindow(QMainWindow):
             elif kind == 'text':
                 p.setFont(QFont('Arial', 12, QFont.Bold))
                 p.drawText(QPointF(3, 17), 'T')
+            elif kind == 'hand':
+                # open-hand pan icon
+                p.setBrush(QColor('#e5e7eb'))
+                poly = QPolygonF([QPointF(6,13), QPointF(6,9), QPointF(8,9), QPointF(8,11),
+                                  QPointF(9,11), QPointF(9,6), QPointF(11,6), QPointF(11,10),
+                                  QPointF(12,10), QPointF(12,5), QPointF(14,5), QPointF(14,10),
+                                  QPointF(15,10), QPointF(15,7), QPointF(17,7), QPointF(17,14),
+                                  QPointF(15,19), QPointF(9,19), QPointF(6,16)])
+                p.drawPolygon(poly)
             else:
                 p.drawRect(4,4,16,16)
             p.end()
             return QIcon(pm)
 
         self.tool_select_action = toolbar.addAction(_icon('select'), "Select")
+        self.tool_hand_action = toolbar.addAction(_icon('hand'), "Hand")
         self.tool_move_action = toolbar.addAction(_icon('move'), "Move")
         self.tool_insert_vertex_action = toolbar.addAction(_icon('insert_vertex'), "Insert Vertex")
         self.tool_delete_vertex_action = toolbar.addAction(_icon('delete_vertex'), "Delete Vertex")
@@ -477,6 +529,7 @@ class MainWindow(QMainWindow):
         self.tool_text_action = toolbar.addAction(_icon('text'), "Text")
         self._tool_actions = {
             'select': self.tool_select_action,
+            'hand': self.tool_hand_action,
             'move': self.tool_move_action,
             'insert_vertex': self.tool_insert_vertex_action,
             'delete_vertex': self.tool_delete_vertex_action,
@@ -486,6 +539,7 @@ class MainWindow(QMainWindow):
         }
         tool_tips = {
             'select': 'Select (V) - pan/select objects',
+            'hand': 'Hand / Pan (H) - drag to pan; or hold Space + drag with any tool (Photoshop-style)',
             'move': 'Move (Ctrl+2) - drag selected symbol/vertex',
             'insert_vertex': 'Insert Vertex (Ctrl+5) - click polyline segment to add vertex',
             'delete_vertex': 'Delete Vertex (Ctrl+6) - click polyline vertex to remove',
@@ -502,6 +556,7 @@ class MainWindow(QMainWindow):
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
 
         self.tool_select_action.triggered.connect(lambda checked: self._set_active_tool('select'))
+        self.tool_hand_action.triggered.connect(lambda checked: self._set_active_tool('hand' if checked else 'select'))
         self.tool_move_action.triggered.connect(lambda checked: self._set_active_tool('move' if checked else 'select'))
         self.tool_insert_vertex_action.triggered.connect(lambda checked: self._set_active_tool('insert_vertex' if checked else 'select'))
         self.tool_delete_vertex_action.triggered.connect(lambda checked: self._set_active_tool('delete_vertex' if checked else 'select'))
@@ -806,6 +861,7 @@ class MainWindow(QMainWindow):
         self.snap_step_input = QLineEdit("1")
         self.snap_step_input.setPlaceholderText("e.g. 1")
         self.snap_step_input.editingFinished.connect(self._on_snap_changed)
+        self.snap_step_input.textChanged.connect(lambda _v: self._on_snap_changed())
         self.snap_unit_input = QComboBox()
         self.snap_unit_input.addItems(["Karam", "Foot", "Meter"])
         self.snap_unit_input.currentTextChanged.connect(self._on_snap_changed)
@@ -813,6 +869,7 @@ class MainWindow(QMainWindow):
         self.feet_per_karam_input.setPlaceholderText("5.5")
         self.feet_per_karam_input.setToolTip("Conversion factor used when snapping in Foot/Meter. Default 5.5 ft per karam (adjust if your local convention differs).")
         self.feet_per_karam_input.editingFinished.connect(self._on_snap_changed)
+        self.feet_per_karam_input.textChanged.connect(lambda _v: self._on_snap_changed())
         snap_row = QHBoxLayout()
         snap_row.addWidget(self.snap_enabled_input)
         snap_row.addWidget(QLabel("Step"))
@@ -831,6 +888,7 @@ class MainWindow(QMainWindow):
         sym_form.addRow(self._label_with_info("Feet per karam (for Foot/Meter snap)", "Feet per karam", "Conversion used for Foot/Meter snap.\nExample: 5.5 ft per karam."), self.feet_per_karam_input)
         sym_form.addRow(self._label_with_info("Point symbol size (karams)", "Point symbol size", "Size of point symbols in karams.\nExample: 20."), self.symbol_size_input)
         symbols_layout.addLayout(sym_form)
+        self._on_snap_changed()  # sync canvas + toolbar snap state with defaults
         hint = QLabel(
             "Tip: select killa(s) on canvas (Ctrl+click for multiple). Add uses selected killa(s); "
             "manual square/killa is fallback. For exact marks, enable point placement and click the map."
@@ -1068,6 +1126,19 @@ class MainWindow(QMainWindow):
             w.currentIndexChanged.connect(lambda *_: self._update_corner_offset_preview()) if hasattr(w, 'currentIndexChanged') else w.textChanged.connect(lambda *_: self._update_corner_offset_preview())
         self._on_corridor_step_mode_changed()
 
+        self.corridor_cut_method_input = QComboBox()
+        self.corridor_cut_method_input.addItems([
+            "Centerline split (2 sides, recommended)",
+            "Merged strip cleanup",
+            "Detailed strip cut (previous method)",
+        ])
+        self.corridor_cut_method_input.setToolTip("Choose how corridor cuts split killas into sub-sections.")
+        c_layout.addWidget(self._wrap_with_info(self.corridor_cut_method_input, "Killa cut method",
+            "Select how corridor cut creates killa sub-sections.\n"
+            "Centerline split (2 sides, recommended): cuts along the road centerline entry->exit chord; a normal road crossing gives exactly 2 clean parts and ignores corner touches.\n"
+            "Merged strip cleanup: clips by corridor strip, drops tiny slivers and merges adjacent remaining pieces.\n"
+            "Detailed strip cut (previous method): keeps every strip-segment cut piece (can create many sub-sections at sharp road bends)."))
+
         cact_row = QHBoxLayout()
         preview_btn = QPushButton("Show remaining karams")
         preview_btn.setToolTip("Preview how much area/karams remain after corridor passes through killas.")
@@ -1078,7 +1149,7 @@ class MainWindow(QMainWindow):
         for b in (preview_btn, apply_btn):
             cact_row.addWidget(b)
         cact_wrap = QWidget(); cact_wrap.setLayout(cact_row)
-        c_layout.addWidget(self._wrap_with_info(cact_wrap, "Corridor impact actions", "Preview remaining karams or apply actual corridor cut.\nExample: click Show remaining karams to see affected killas, then Apply corridor cut to killas if you want real splits."))
+        c_layout.addWidget(self._wrap_with_info(cact_wrap, "Corridor impact actions", "Preview remaining karams or apply actual corridor cut.\nExample: choose cut method, click Show remaining karams, then Apply corridor cut to killas if you want real splits."))
 
         self.corridors_list = QComboBox()
         self.corridors_list.setPlaceholderText("No corridors yet")
@@ -1519,6 +1590,8 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.status_cursor)
 
     def _new_project(self) -> None:
+        if not self._confirm_discard_changes():
+            return
         self._project = ShajraProject()
         self._current_path = None
         self._undo = UndoRedoStack()
@@ -1526,6 +1599,7 @@ class MainWindow(QMainWindow):
         self.canvas.selected_killa = None
         self._load_project_to_form()
         self._refresh_canvas()
+        self._mark_saved()
         self._update_selection_label()
         self._apply_hover_styles()
         self._set_status("New project")
@@ -2004,7 +2078,7 @@ class MainWindow(QMainWindow):
             return None
         unit = self.snap_unit_input.currentText().strip().lower() if hasattr(self, 'snap_unit_input') else 'karam'
         if unit.startswith('karam'):
-            return step
+            return _clean_decimal(step)
         # Foot/Meter conversion to karams (explicit factor; default 5.5 ft per karam).
         try:
             feet_per_karam = Decimal(str(self.feet_per_karam_input.text()).strip() or '5.5')
@@ -2013,11 +2087,11 @@ class MainWindow(QMainWindow):
         if feet_per_karam <= 0:
             feet_per_karam = Decimal('5.5')
         if unit.startswith('foot') or unit.startswith('feet') or unit == 'ft':
-            return step / feet_per_karam
+            return _clean_decimal((step / feet_per_karam).quantize(Decimal('0.0001')))
         if unit.startswith('meter'):
             feet = step * Decimal('3.280839895')
-            return feet / feet_per_karam
-        return step
+            return _clean_decimal((feet / feet_per_karam).quantize(Decimal('0.0001')))
+        return _clean_decimal(step)
 
     def _toggle_point_placement(self, checked: bool) -> None:
         self._set_active_tool('point' if checked else 'select')
@@ -2025,9 +2099,27 @@ class MainWindow(QMainWindow):
     def _toggle_point_placement_from_shortcut(self) -> None:
         self.point_placement_btn.setChecked(not self.point_placement_btn.isChecked())
 
+    def _toggle_snap_enabled(self, checked: bool) -> None:
+        """Toolbar toggle for snap on/off (keeps Symbols panel in sync)."""
+        if hasattr(self, 'snap_enabled_input'):
+            self.snap_enabled_input.blockSignals(True)
+            self.snap_enabled_input.setChecked(bool(checked))
+            self.snap_enabled_input.blockSignals(False)
+        if hasattr(self, 'action_snap'):
+            self.action_snap.blockSignals(True)
+            self.action_snap.setChecked(bool(checked))
+            self.action_snap.blockSignals(False)
+        self._on_snap_changed()
+
     def _on_snap_changed(self, *_args) -> None:
         snap = self._snap_step()
         self.canvas.snap_karams = snap
+        # Keep toolbar snap action in sync with panel checkbox.
+        if hasattr(self, 'action_snap') and hasattr(self, 'snap_enabled_input'):
+            want = bool(self.snap_enabled_input.isChecked())
+            self.action_snap.blockSignals(True)
+            self.action_snap.setChecked(want)
+            self.action_snap.blockSignals(False)
         if self.canvas.point_placement_enabled:
             self.canvas.set_point_placement(True, snap)
         if self.canvas.line_drawing_enabled:
@@ -2036,6 +2128,18 @@ class MainWindow(QMainWindow):
             self.canvas.set_symbol_move(True, snap)
         if getattr(self.canvas, 'vertex_insert_enabled', False):
             self.canvas.set_vertex_insert(True, snap)
+        if getattr(self.canvas, 'text_placement_enabled', False):
+            self.canvas.set_text_placement(True, snap)
+        if getattr(self.canvas, 'corridor_drawing_enabled', False):
+            self.canvas.set_corridor_drawing(True, snap)
+        if hasattr(self, 'action_snap') and hasattr(self, 'snap_enabled_input'):
+            if not self.snap_enabled_input.isChecked():
+                self._set_status("Snap OFF (free placement; toolbar 'Snap' to re-enable)")
+            elif snap is None:
+                self._set_status("Snap ON but step invalid - enter a positive Snap step in Symbols panel")
+            else:
+                unit = self.snap_unit_input.currentText() if hasattr(self, 'snap_unit_input') else 'Karam'
+                self._set_status(f"Snap ON: {snap} karam step ({self.snap_step_input.text() or '?'} {unit})")
 
     def _toggle_line_drawing(self, checked: bool) -> None:
         self._set_active_tool('line' if checked else 'select')
@@ -2498,6 +2602,14 @@ class MainWindow(QMainWindow):
         self._refresh_canvas()
         self._set_status(f"Added corridor point: {desc}")
 
+    def _corridor_cut_method(self) -> str:
+        txt = self.corridor_cut_method_input.currentText() if hasattr(self, "corridor_cut_method_input") else "Centerline"
+        if txt.lower().startswith("detailed"):
+            return "detailed"
+        if txt.lower().startswith("merged"):
+            return "merged"
+        return "centerline"
+
     def _corridor_active_feature(self):
         entry = self._corridor_selected_entry()
         return None if entry is None else self._corridor_feature_from_entry(entry)
@@ -2543,7 +2655,7 @@ class MainWindow(QMainWindow):
         if c is None:
             QMessageBox.information(self, "Corridor remaining karams", "Draw or select a corridor first.")
             return
-        impacts = compute_corridor_impacts(self._project, c)
+        impacts = compute_corridor_impacts(self._project, c, cut_method=self._corridor_cut_method())
         area_text = self._format_corridor_area(c)
         lines = [f"Corridor {c.name or c.corridor_type} {c.number}: width {c.width_karam} karam | total area {area_text}"]
         overlays = []
@@ -2571,8 +2683,8 @@ class MainWindow(QMainWindow):
         if c is None:
             QMessageBox.information(self, "Apply corridor cut", "Draw or select a corridor first.")
             return
-        impacts = compute_corridor_impacts(self._project, c)
-        if not any(imp.corridor_parts for imp in impacts):
+        impacts = compute_corridor_impacts(self._project, c, cut_method=self._corridor_cut_method())
+        if not impacts:
             QMessageBox.information(self, "Apply corridor cut", "This corridor does not intersect any killa.")
             return
         applied = 0
@@ -2581,7 +2693,7 @@ class MainWindow(QMainWindow):
         corridor_label = f"{c.name or c.corridor_type} {c.number}".strip()
         from shajra.models.project import Killa
         for imp in impacts:
-            if not imp.corridor_parts:
+            if not imp.remaining_parts and not imp.corridor_parts:
                 continue
             sq = next((s for s in self._project.squares if str(s.number) == str(imp.square_number)), None)
             if sq is None:
@@ -2918,6 +3030,16 @@ class MainWindow(QMainWindow):
         xk = info.get('x_karam'); yk = info.get('y_karam')
         sq = info.get('square'); k = info.get('killa')
         parts = [f"Cursor: {xk:.2f}, {yk:.2f} karams" if xk is not None else "Cursor: -"]
+        step = getattr(self.canvas, 'snap_karams', None)
+        if (step is not None and step > 0 and self.action_snap.isChecked()
+                and any((getattr(self.canvas, a, False) for a in (
+                    'point_placement_enabled', 'line_drawing_enabled',
+                    'corridor_drawing_enabled', 'text_placement_enabled',
+                    'vertex_insert_enabled')))):
+            sx = self.canvas._snap_axis(Decimal(str(xk)), 'x') if xk is not None else None
+            sy = self.canvas._snap_axis(Decimal(str(yk)), 'y') if yk is not None else None
+            if sx is not None and sy is not None:
+                parts.append(f"Snap: {sx}, {sy} karams (step {step})")
         if sq is not None:
             parts.append(f"sq {sq}")
         if k is not None:
@@ -3796,21 +3918,37 @@ class MainWindow(QMainWindow):
         return line, wrap
 
     def eventFilter(self, obj, event):  # type: ignore[override]
-        # Command palette opens only on two standalone Shift presses within
-        # 1500 ms with no other key pressed in between.
+        # Command palette opens only on two standalone RIGHT Shift presses
+        # within 1500 ms with no other key pressed in between.
         if event.type() in (event.Type.KeyPress, event.Type.KeyRelease):
             key = getattr(event, 'key', lambda: None)()
             mods = getattr(event, 'modifiers', lambda: Qt.KeyboardModifier.NoModifier)()
             other_mods = mods & ~(Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.KeypadModifier)
             is_auto_repeat = bool(getattr(event, 'isAutoRepeat', lambda: False)())
-            if key == Qt.Key.Key_Shift and not is_auto_repeat and not other_mods:
+            is_right_shift = _is_right_shift_event(event)
+            # Always clear temporary Space pan if focus leaves the canvas mid-drag.
+            if event.type() == event.Type.KeyRelease and key == Qt.Key.Key_Space:
+                self.canvas._space_held = False
+                self.canvas._update_tool_cursor()
+            if is_right_shift and not is_auto_repeat and not other_mods:
                 if event.type() == event.Type.KeyPress:
                     if self._last_shift_press.isValid() and self._last_shift_press.elapsed() <= 1500:
                         self._last_shift_press.invalidate()
-                        self._open_command_palette()
+                        from PySide6.QtWidgets import QApplication
+                        if QApplication.activeModalWidget() is None:
+                            self._open_command_palette()
                         return True
                     self._last_shift_press.restart()
+            elif key == Qt.Key.Key_Shift and event.type() == event.Type.KeyRelease and not other_mods and not is_auto_repeat:
+                vk = int(getattr(event, 'nativeVirtualKey', lambda: 0)() or 0)
+                scan = int(getattr(event, 'nativeScanCode', lambda: 0)() or 0)
+                native_mods = int(getattr(event, 'nativeModifiers', lambda: 0)() or 0)
+                is_left_shift = vk in (0xA0, 160) or scan == 42 or bool(native_mods & 0x01000000)
+                # Generic Shift release without side info must not disarm the right-Shift press.
+                if is_left_shift:
+                    self._last_shift_press.invalidate()
             else:
+                # Single left shift or any other key cancels the gesture.
                 self._last_shift_press.invalidate()
         return super().eventFilter(obj, event)
 
@@ -3856,6 +3994,7 @@ class MainWindow(QMainWindow):
             "load_workspace_layout": self._load_workspace_layout,
             "reset_workspace_layout": self._reset_workspace_layout,
             "tool_select": lambda: self._set_active_tool('select'),
+            "tool_hand": lambda: self._set_active_tool('hand'),
             "tool_move": lambda: self._set_active_tool('move'),
             "tool_point": lambda: self._set_active_tool('point'),
             "tool_line": lambda: self._set_active_tool('line'),
@@ -3880,6 +4019,7 @@ class MainWindow(QMainWindow):
             "toggle_rulers": toggle_checkbox("show_rulers_cb"),
             "toggle_guides": toggle_checkbox("show_guides_cb"),
             "toggle_snap_guides": toggle_checkbox("snap_guides_cb"),
+            "toggle_snap_enabled": lambda: self._toggle_snap_enabled(not self.snap_enabled_input.isChecked()),
             "add_guide": self._add_guide_from_form,
             "add_vertical_guide": lambda: (self.guide_orientation_input.setCurrentIndex(0), self._add_guide_from_form()),
             "add_horizontal_guide": lambda: (self.guide_orientation_input.setCurrentIndex(1), self._add_guide_from_form()),
@@ -3980,6 +4120,7 @@ class MainWindow(QMainWindow):
         tool = getattr(self.canvas, 'active_tool', 'select')
         info = {
             'select': "Select tool: click a killa to select it. Drag empty space to pan.\nExample: click killa 5 to select, then split or rename it.",
+            'hand': "Hand / Pan tool: left-drag to pan the canvas without drawing. Hold Space + left-drag with any tool for the same temporary Hand pan (Photoshop-style).\nExample: with Line tool active, hold Space and drag to re-center the map, release Space and continue clicking points.",
             'move': "Move/Pan tool: drag to pan the canvas. Use mouse wheel to zoom.\nExample: drag map to view another square.",
             'killa': "Insert Killa: click an empty grid slot to add a killa (uses Killa Width/Height settings).\nExample: set width 20, height 36, click an empty slot.",
             'text': "Text tool: click map to place text at that point.\nExample: click near a killa and type its label.",
@@ -4430,6 +4571,7 @@ class MainWindow(QMainWindow):
 
     def _set_active_tool(self, tool: str) -> None:
         tool = (tool or 'select').lower()
+        self.canvas.active_tool = tool
         # sync toolbar buttons
         mapping = getattr(self, '_tool_actions', {
             'select': self.tool_select_action, 'move': self.tool_move_action,
@@ -4459,8 +4601,10 @@ class MainWindow(QMainWindow):
         self.canvas.set_vertex_delete(tool == 'delete_vertex')
         self.canvas.set_text_placement(tool == 'text', snap)
         self.canvas.set_corridor_drawing(tool == 'corridor', snap)
+        self.canvas.set_hand_tool(tool == 'hand')
         labels = {
             'select': 'Select tool',
+            'hand': 'Hand / Pan tool (left-drag to pan; hold Space + drag with any tool)',
             'move': 'Move tool (drag symbol/vertex/text)',
             'insert_vertex': 'Insert Vertex tool (click polyline segment)',
             'delete_vertex': 'Delete Vertex tool (click polyline vertex)',
@@ -4889,15 +5033,57 @@ class MainWindow(QMainWindow):
             f"Squares: {len(p.squares)} | Scale: {p.scale.karams_per_inch} karam/inch | "
             f"Karam: {p.scale.karam_feet} ft | Killa: {p.grid.killa_size_karams}x{p.grid.killa_size_karams} karams"
         )
+        self._update_window_title()
+
+    def _project_snapshot(self) -> str:
+        import json
+        from shajra.services.project_store import project_to_dict
+        return json.dumps(project_to_dict(self._project), sort_keys=True, ensure_ascii=False, default=str)
+
+    def _is_dirty(self) -> bool:
+        return self._saved_snapshot is None or self._project_snapshot() != self._saved_snapshot
+
+    def _mark_saved(self) -> None:
+        self._saved_snapshot = self._project_snapshot()
+        self._update_window_title()
+
+    def _update_window_title(self) -> None:
         title = "Aks Masavi Shajra"
         if self._current_path:
             title += f" - {self._current_path.name}"
+        if self._is_dirty():
+            title += " *"
         self.setWindowTitle(title)
+
+    def _confirm_discard_changes(self) -> bool:
+        """Ask to save/discard/cancel before closing or replacing the document."""
+        if not self._is_dirty():
+            return True
+        result = QMessageBox.warning(
+            self,
+            "Unsaved changes",
+            "This document has unsaved changes. Do you want to save them before continuing?",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if result == QMessageBox.StandardButton.Save:
+            return bool(self._save_project())
+        return result == QMessageBox.StandardButton.Discard
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        if self._confirm_discard_changes():
+            event.accept()
+        else:
+            event.ignore()
 
     def _set_status(self, message: str) -> None:
         self.statusBar().showMessage(message)
 
     def _open_project(self) -> None:
+        if not self._confirm_discard_changes():
+            return
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Open Shajra Project",
@@ -4914,23 +5100,25 @@ class MainWindow(QMainWindow):
         self._current_path = Path(path)
         self._load_project_to_form()
         self._refresh_canvas()
+        self._mark_saved()
         self.canvas.fit_project()
         self._set_status(f"Opened {self._current_path.name}")
 
-    def _save_project(self) -> None:
+    def _save_project(self) -> bool:
         if self._current_path is None:
-            self._save_project_as()
-            return
+            return self._save_project_as()
         self._apply_settings()
         try:
             save_project(self._project, self._current_path)
         except ProjectStoreError as exc:
             QMessageBox.warning(self, "Could not save project", str(exc))
-            return
+            return False
         self._refresh_canvas()
+        self._mark_saved()
         self._set_status(f"Saved {self._current_path.name}")
+        return True
 
-    def _save_project_as(self) -> None:
+    def _save_project_as(self) -> bool:
         self._apply_settings()
         path, _ = QFileDialog.getSaveFileName(
             self,
@@ -4939,12 +5127,14 @@ class MainWindow(QMainWindow):
             "Shajra JSON (*.json);;All Files (*)",
         )
         if not path:
-            return
+            return False
         try:
             saved = save_project(self._project, path)
         except ProjectStoreError as exc:
             QMessageBox.warning(self, "Could not save project", str(exc))
-            return
+            return False
         self._current_path = saved
         self._refresh_canvas()
+        self._mark_saved()
         self._set_status(f"Saved {self._current_path.name}")
+        return True

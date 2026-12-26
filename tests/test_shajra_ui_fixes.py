@@ -90,8 +90,9 @@ def test_double_shift_requires_two_clean_presses_within_1500ms(window, monkeypat
         calls.clear()
         window._last_shift_press.invalidate()
 
-    def shift_press(mods=Qt.KeyboardModifier.ShiftModifier):
-        return QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Shift, mods)
+    def shift_press(mods=Qt.KeyboardModifier.ShiftModifier, right=True):
+        scan, vk, native_mods = (54, 0xA1, 0x02000000) if right else (42, 0xA0, 0x01000000)
+        return QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Shift, mods, scan, vk, native_mods)
 
     def key_press(key, mods=Qt.KeyboardModifier.NoModifier):
         return QKeyEvent(QEvent.Type.KeyPress, key, mods)
@@ -105,13 +106,20 @@ def test_double_shift_requires_two_clean_presses_within_1500ms(window, monkeypat
         window.eventFilter(app, shift_press())
         window.eventFilter(app, key_release(Qt.Key.Key_Shift))
 
-    # A single Shift press does not open the palette.
+    # A single right Shift press does not open the palette.
     reset()
     window.eventFilter(app, shift_press())
     window.eventFilter(app, key_release(Qt.Key.Key_Shift))
     assert not calls
 
-    # Two clean Shift presses open the palette once.
+    # Two left Shifts never open the palette.
+    reset()
+    for _ in range(2):
+        window.eventFilter(app, shift_press(right=False))
+        window.eventFilter(app, key_release(Qt.Key.Key_Shift))
+    assert not calls
+
+    # Two clean right Shift presses open the palette once.
     reset()
     clean_double_shift()
     assert calls == [1]

@@ -366,7 +366,193 @@ def _format_karam(v: Decimal) -> str:
     return format(q.normalize(), "f")
 
 
-def compute_corridor_impacts(project: ShajraProject, corridor: CorridorFeature) -> list[CorridorImpact]:
+def _norm_pt(p: Point) -> tuple[float, float]:
+    return (round(float(p[0]), 5), round(float(p[1]), 5))
+
+
+def _dedupe_poly(poly: Polygon) -> Polygon:
+    out: Polygon = []
+    for p in poly:
+        if not out or _norm_pt(out[-1]) != _norm_pt(p):
+            out.append((_d(p[0]), _d(p[1])))
+    if len(out) > 1 and _norm_pt(out[0]) == _norm_pt(out[-1]):
+        out.pop()
+    # remove collinear-ish duplicates in a simple pass
+    cleaned: Polygon = []
+    n = len(out)
+    for i in range(n):
+        a, b, c = out[(i - 1) % n], out[i], out[(i + 1) % n]
+        cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+        if abs(float(cross)) > 1e-6 or n <= 3:
+            cleaned.append(b)
+    return cleaned if len(cleaned) >= 3 else out
+
+
+def _try_merge_two_polygons(a: Polygon, b: Polygon) -> Polygon | None:
+    """Merge two polygons sharing a common boundary edge (opposite directions)."""
+    a = _dedupe_poly(a)
+    b = _dedupe_poly(b)
+    if len(a) < 3 or len(b) < 3:
+        return None
+    # Find a shared directed edge a[i]->a[i+1] == b[j+1]->b[j]
+    for i in range(len(a)):
+        a1, a2 = _norm_pt(a[i]), _norm_pt(a[(i + 1) % len(a)])
+        for j in range(len(b)):
+            b1, b2 = _norm_pt(b[j]), _norm_pt(b[(j + 1) % len(b)])
+            if a1 == b2 and a2 == b1:
+                # Walk a, skipping the shared edge a[i]->a[i+1], and insert
+                # the opposite path from b (from j+1 around to j).
+                merged: Polygon = []
+                for idx in range(len(a)):
+                    if idx == i:
+                        m = (j + 1) % len(b)
+                        for _ in range(len(b) - 1):
+                            merged.append(b[m])
+                            m = (m + 1) % len(b)
+                    else:
+                        merged.append(a[idx])
+                merged = _dedupe_poly(merged)
+                if len(merged) >= 3 and polygon_area(merged) > _EPS:
+                    return merged
+    return None
+
+
+def _merge_adjacent_polygons(parts: list[Polygon]) -> list[Polygon]:
+    parts = [_dedupe_poly(p) for p in parts if len(p) >= 3 and polygon_area(p) > _EPS]
+    changed = True
+    while changed:
+        changed = False
+        out: list[Polygon] = []
+        used = [False] * len(parts)
+        for i in range(len(parts)):
+            if used[i]:
+                continue
+            current = parts[i]
+            merged_any = True
+            while merged_any:
+                merged_any = False
+                for j in range(len(parts)):
+                    if i == j or used[j]:
+                        continue
+                    m = _try_merge_two_polygons(current, parts[j])
+                    if m is not None:
+                        current = m
+                        used[j] = True
+                        merged_any = True
+                        changed = True
+            used[i] = True
+            out.append(current)
+        parts = out
+    return parts
+
+
+def _cleanup_remaining_parts(parts: list[Polygon], min_area_sqk: Decimal = Decimal("0.25")) -> list[Polygon]:
+    cleaned = []
+    for p in parts:
+        p2 = _dedupe_poly(p)
+        if len(p2) < 3:
+            continue
+        area = polygon_area(p2)
+        if area <= _EPS or area < min_area_sqk:
+            continue
+        cleaned.append(p2)
+    return _merge_adjacent_polygons(cleaned)
+
+
+def _segment_intersection_point(p1: Point, p2: Point, q1: Point, q2: Point) -> Point | None:
+    """Intersection of two finite segments (shared endpoints included)."""
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = q1
+    x4, y4 = q2
+    den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+    if den == 0:
+        return None
+    px = ((x1 * y2 - y1 * x2) * (x3 - x4) - (x1 - x2) * (x3 * y4 - y3 * x4)) / den
+    py = ((x1 * y2 - y1 * x2) * (y3 - y4) - (y1 - y2) * (x3 * y4 - y3 * x4)) / den
+    eps = Decimal("0.000001")
+    if (
+        min(x1, x2) - eps <= px <= max(x1, x2) + eps
+        and min(y1, y2) - eps <= py <= max(y1, y2) + eps
+        and min(x3, x4) - eps <= px <= max(x3, x4) + eps
+        and min(y3, y4) - eps <= py <= max(y3, y4) + eps
+    ):
+        return (px, py)
+    return None
+
+
+def _polyline_crossing_events(poly: Polygon, pts: list[Point]) -> list[tuple[Decimal, Point]]:
+    """Ordered boundary/endpoint crossing events of ``pts`` against ``poly``."""
+    from shajra.services.geometry_service import point_in_polygon
+
+    cum = [Decimal("0")]
+    for a, b in zip(pts, pts[1:]):
+        cum.append(cum[-1] + ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2).sqrt())
+    eps = Decimal("0.000001")
+    events: list[tuple[Decimal, Point]] = []
+    for i, (a, b) in enumerate(zip(pts, pts[1:])):
+        t0, t1 = cum[i], cum[i + 1]
+        denom = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2
+        local: list[tuple[Decimal, Point]] = [(t0, a)]
+        for j in range(len(poly)):
+            ip = _segment_intersection_point(a, b, poly[j], poly[(j + 1) % len(poly)])
+            if ip is not None and denom > 0:
+                u = ((ip[0] - a[0]) * (b[0] - a[0]) + (ip[1] - a[1]) * (b[1] - a[1])) / denom
+                t = t0 + (t1 - t0) * max(Decimal("0"), min(Decimal("1"), u))
+                local.append((t, ip))
+        local.append((t1, b))
+        local.sort(key=lambda e: e[0])
+        for t, p in local:
+            if not events or abs(t - events[-1][0]) > eps or abs(p[0] - events[-1][1][0]) > eps or abs(p[1] - events[-1][1][1]) > eps:
+                events.append((t, p))
+    # Verify which intervals lie inside the polygon (removes outside-only segments).
+    interior: list[tuple[Decimal, Point]] = []
+    for (t0, p0), (t1, p1) in zip(events, events[1:]):
+        mid = ((p0[0] + p1[0]) / Decimal("2"), (p0[1] + p1[1]) / Decimal("2"))
+        if point_in_polygon(mid, poly):
+            if not interior:
+                interior.append((t0, p0))
+            interior.append((t1, p1))
+    return interior
+
+
+def _split_polygon_by_centerline(
+    poly_abs: Polygon, pts: list[Point], *, min_area_sqk: Decimal = Decimal("0.25")
+) -> list[Polygon]:
+    """Split a killa polygon into clean sides using the corridor centerline.
+
+    Each continuous interior pass of the centerline through the polygon creates
+    one chord (entry -> exit). This avoids fragmenting a killa at sharp turns of
+    a multi-segment road while ignoring corner touches that do not cross it.
+    """
+    from shajra.services.geometry_service import split_polygon_by_line
+
+    events = _polyline_crossing_events(poly_abs, pts)
+    if len(events) < 2:
+        return []
+    a, b = events[0][1], events[-1][1]
+    if ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2).sqrt() <= Decimal("0.5"):
+        return []
+    parts: list[Polygon] = [poly_abs]
+    for a, b in [(a, b)]:
+        new_parts: list[Polygon] = []
+        for part in parts:
+            sp = split_polygon_by_line(part, a, b)
+            if sp is None:
+                new_parts.append(part)
+                continue
+            kept = [q for q in sp if polygon_area(_dedupe_poly(q)) >= min_area_sqk]
+            if len(kept) >= 2:
+                new_parts.extend(_dedupe_poly(q) for q in kept)
+            else:
+                new_parts.append(part)
+        parts = new_parts
+    if len(parts) < 2:
+        return []
+    return parts
+
+
+def compute_corridor_impacts(project: ShajraProject, corridor: CorridorFeature, *, cut_method: str = "detailed") -> list[CorridorImpact]:
     pts = corridor_points_xy(corridor)
     if len(pts) < 2:
         return []
@@ -383,17 +569,33 @@ def compute_corridor_impacts(project: ShajraProject, corridor: CorridorFeature) 
             max_half = max((_d(p.width_karam) / Decimal("2") if p.width_karam not in (None, "") else _d(corridor.width_karam) / Decimal("2") for p in corridor.points), default=_d(corridor.width_karam) / Decimal("2"))
             if not polyline_hits_polygon(pts, abs_poly, max_half):
                 continue
-            remaining: list[Polygon] = [poly]
-            corridor_parts: list[Polygon] = []
-            for strip_abs in strips_abs:
-                strip = [(p[0] - x0, p[1] - y0) for p in strip_abs]
-                ref = _centroid(strip)
-                inside, outside = _clip_to_convex(remaining, strip, ref)
-                if inside:
-                    corridor_parts.extend(inside)
-                    remaining = outside
-                if not remaining:
-                    break
+            method = str(cut_method or "detailed").strip().lower()
+            if method == "centerline":
+                # New method: cut killa into clean sides along the road centerline.
+                abs_parts = _split_polygon_by_centerline(abs_poly, pts)
+                if len(abs_parts) < 2:
+                    continue
+                remaining = [[(p[0] - x0, p[1] - y0) for p in part] for part in abs_parts]
+                corridor_parts = []
+            else:
+                remaining: list[Polygon] = [poly]
+                corridor_parts: list[Polygon] = []
+                for strip_abs in strips_abs:
+                    strip = [(p[0] - x0, p[1] - y0) for p in strip_abs]
+                    ref = _centroid(strip)
+                    inside, outside = _clip_to_convex(remaining, strip, ref)
+                    if inside:
+                        corridor_parts.extend(inside)
+                        remaining = outside
+                    if not remaining:
+                        break
+                if method != "detailed":
+                    # Merged/fewer-parts: drop tiny slivers and merge adjacent remainder polygons.
+                    remaining = _cleanup_remaining_parts(remaining, min_area_sqk=Decimal("0.25"))
+                else:
+                    remaining = [p for p in [_dedupe_poly(pp) for pp in remaining] if len(p) >= 3 and polygon_area(p) > _EPS]
+                corridor_parts = [p for p in [_dedupe_poly(pp) for pp in corridor_parts] if len(p) >= 3 and polygon_area(p) > _EPS]
+
             ox0 = min(float(p[0]) for p in poly)
             oy0 = min(float(p[1]) for p in poly)
             ox1 = max(float(p[0]) for p in poly)
