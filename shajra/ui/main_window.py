@@ -164,6 +164,11 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("rename_map_layer", "Rename map layer", "layer rename", ""),
     ("delete_map_layer", "Delete map layer", "layer delete remove", ""),
     ("set_active_map_layer", "Set active map layer", "layer active current", ""),
+    ("section_ghost_map", "Toggle section: Ghost Map / Offset Copy", "ghost offset copy whole map square killa corridor", ""),
+    ("add_ghost_overlay", "Add ghost map overlay", "ghost whole map square killa corridor symbol offset", ""),
+    ("delete_ghost_overlay", "Delete selected ghost overlay", "ghost remove delete", ""),
+    ("set_ghost_draw_target", "Use ghost as drawing offset target", "ghost draw offset layer option c", ""),
+    ("clear_ghost_draw_target", "Clear ghost drawing offset target", "ghost draw offset clear", ""),
     ("section_symbols", "Toggle section: Symbols / Village Marks", "view section symbols village marks", ""),
     ("section_squares", "Toggle section: Squares / Placement", "view section squares placement", ""),
     ("section_selection_edit", "Toggle section: Selection / Edit", "view section selection edit", ""),
@@ -967,6 +972,52 @@ class MainWindow(QMainWindow):
         layers_group.setContentLayout(layers_layout)
         props_layout.addWidget(layers_group)
 
+        # ---------- Ghost Map / Offset Copy ----------
+        ghost_group = CollapsibleSection("Ghost Map / Offset Copy")
+        ghost_layout = QVBoxLayout()
+        ghost_help = QLabel("Create dotted ghost copies (whole map / square / killa / corridor / symbol) or an offset drawing target. Direction uses N/S/E/W + distance.")
+        ghost_help.setWordWrap(True)
+        ghost_help.setStyleSheet("color:#555; font-size:11px;")
+        ghost_layout.addWidget(ghost_help)
+        ghost_form = QFormLayout()
+        self.ghost_name_input = QLineEdit()
+        self.ghost_name_input.setPlaceholderText("e.g. Ghost road")
+        self.ghost_source_combo = QComboBox()
+        self.ghost_source_combo.addItems(["Whole map", "Selected square", "Selected killa", "Selected corridor", "Selected symbol", "Offset drawing layer (new objects)"])
+        self.ghost_direction_combo = QComboBox(); self.ghost_direction_combo.addItems(["E", "W", "N", "S"])
+        self.ghost_distance_input = QLineEdit("0")
+        self.ghost_unit_combo = QComboBox(); self.ghost_unit_combo.addItems(["karam", "foot", "meter"])
+        self.ghost_color_input, ghost_color_wrap = self._make_color_field("#6B7280")
+        self.ghost_dotted_cb = QCheckBox("Dotted lines (default)"); self.ghost_dotted_cb.setChecked(True)
+        self.ghost_label_cb = QCheckBox("Show distance/details label"); self.ghost_label_cb.setChecked(True)
+        ghost_form.addRow("Name", self.ghost_name_input)
+        ghost_form.addRow("Source", self.ghost_source_combo)
+        ghost_form.addRow("Direction", self.ghost_direction_combo)
+        ghost_form.addRow("Distance", self.ghost_distance_input)
+        ghost_form.addRow("Unit", self.ghost_unit_combo)
+        ghost_form.addRow("Color", ghost_color_wrap)
+        ghost_form.addRow(self.ghost_dotted_cb)
+        ghost_form.addRow(self.ghost_label_cb)
+        ghost_form_wrap = QWidget(); ghost_form_wrap.setLayout(ghost_form)
+        ghost_layout.addWidget(ghost_form_wrap)
+        ghost_btns = QHBoxLayout()
+        add_ghost_btn = QPushButton("Add ghost")
+        del_ghost_btn = QPushButton("Delete")
+        target_ghost_btn = QPushButton("Use as draw offset")
+        clear_target_btn = QPushButton("Clear draw offset")
+        add_ghost_btn.clicked.connect(self._add_ghost_overlay)
+        del_ghost_btn.clicked.connect(self._delete_ghost_overlay)
+        target_ghost_btn.clicked.connect(self._set_ghost_draw_target)
+        clear_target_btn.clicked.connect(self._clear_ghost_draw_target)
+        for b in (add_ghost_btn, del_ghost_btn, target_ghost_btn, clear_target_btn):
+            ghost_btns.addWidget(b)
+        ghost_btn_wrap = QWidget(); ghost_btn_wrap.setLayout(ghost_btns)
+        ghost_layout.addWidget(ghost_btn_wrap)
+        self.ghost_list = QListWidget(); self.ghost_list.setMaximumHeight(120)
+        ghost_layout.addWidget(self.ghost_list)
+        ghost_group.setContentLayout(ghost_layout)
+        props_layout.addWidget(ghost_group)
+
         symbols_group = CollapsibleSection("Symbols / Village Marks")
         symbols_layout = QVBoxLayout()
         sym_form = QFormLayout()
@@ -1678,6 +1729,7 @@ class MainWindow(QMainWindow):
             ("Area Totals", area_group),
             ("Scale / Display", scale_group),
             ("Map Layers", layers_group),
+            ("Ghost Map / Offset Copy", ghost_group),
             ("Symbols / Village Marks", symbols_group),
             ("Squares / Placement", squares_group),
             ("Selection / Edit", edit_group),
@@ -1758,6 +1810,7 @@ class MainWindow(QMainWindow):
         self._refresh_guides_list()
         self._refresh_corridors_list()
         self._refresh_layers_list()
+        self._refresh_ghost_list()
 
     def _apply_settings(self) -> None:
         try:
@@ -2299,6 +2352,17 @@ class MainWindow(QMainWindow):
         if len(points) < 2:
             self._set_status("Line needs at least 2 points")
             return
+        shifted = []
+        for p in points:
+            if isinstance(p, dict):
+                x, y = self._apply_ghost_draw_offset(p.get('x_karam', 0), p.get('y_karam', 0))
+                q = dict(p)
+                q['x_karam'] = str(x)
+                q['y_karam'] = str(y)
+                shifted.append(q)
+            else:
+                shifted.append(p)
+        points = shifted
         sym_type, label, khasra, color, _shape_val, _size = self._symbol_form_values()
         self._push_undo()
         self._project.symbols.append(VillageSymbol(
@@ -2401,6 +2465,17 @@ class MainWindow(QMainWindow):
         if len(pts) < 2:
             self._set_status("Corridor needs at least 2 points")
             return
+        shifted_pts = []
+        for p in pts:
+            if isinstance(p, dict):
+                x, y = self._apply_ghost_draw_offset(p.get('x_karam', 0), p.get('y_karam', 0))
+                q = dict(p)
+                q['x_karam'] = str(x)
+                q['y_karam'] = str(y)
+                shifted_pts.append(q)
+            else:
+                shifted_pts.append(p)
+        pts = shifted_pts
         vals = self._corridor_form_values()
         number = vals['number'] or self._next_corridor_number()
         label = f"{vals['name'] or vals['corridor_type']} {number}".strip()
@@ -3078,6 +3153,7 @@ class MainWindow(QMainWindow):
         y_karam = info.get("y_karam")
         if x_karam is None or y_karam is None:
             return
+        x_karam, y_karam = self._apply_ghost_draw_offset(x_karam, y_karam)
         sym_type, label, khasra, color, shape_val, size = self._symbol_form_values()
         step = self._snap_step()
         point = {
@@ -4090,6 +4166,103 @@ class MainWindow(QMainWindow):
         self._push_undo()
         self._refresh_canvas()
 
+    # ---------- Ghost map / offset copy ----------
+    def _refresh_ghost_list(self) -> None:
+        if not hasattr(self, 'ghost_list'):
+            return
+        self.ghost_list.blockSignals(True)
+        self.ghost_list.clear()
+        for g in getattr(self._project, 'ghost_overlays', []) or []:
+            mark = '[DRAW]' if bool(getattr(g, 'draw_target', False)) else ''
+            vis = '??' if bool(getattr(g, 'visible', True)) else '??'
+            txt = f"{vis}{mark} {getattr(g,'name','Ghost')} [{getattr(g,'source_type','')}] {getattr(g,'direction','E')} {getattr(g,'distance_karams','0')} {getattr(g,'unit','karam')}"
+            item = QListWidgetItem(txt)
+            item.setData(Qt.ItemDataRole.UserRole, str(getattr(g, 'ghost_id', '')))
+            item.setToolTip(txt)
+            self.ghost_list.addItem(item)
+        self.ghost_list.blockSignals(False)
+
+    def _selected_ghost(self):
+        if not hasattr(self, 'ghost_list'):
+            return None
+        item = self.ghost_list.currentItem()
+        if item is None:
+            return None
+        gid = str(item.data(Qt.ItemDataRole.UserRole) or '')
+        for g in getattr(self._project, 'ghost_overlays', []) or []:
+            if str(getattr(g, 'ghost_id', '')) == gid:
+                return g
+        return None
+
+    def _add_ghost_overlay(self) -> None:
+        from uuid import uuid4
+        from decimal import Decimal
+        from shajra.models.project import GhostOverlay
+        src_label = self.ghost_source_combo.currentText() if hasattr(self, 'ghost_source_combo') else 'Whole map'
+        source_type = {
+            'Whole map': 'whole_map',
+            'Selected square': 'square',
+            'Selected killa': 'killa',
+            'Selected corridor': 'corridor',
+            'Selected symbol': 'symbol',
+            'Offset drawing layer (new objects)': 'offset_layer',
+        }.get(src_label, 'whole_map')
+        name = (self.ghost_name_input.text().strip() if hasattr(self, 'ghost_name_input') else '') or f"Ghost {len(getattr(self._project,'ghost_overlays',[]))+1}"
+        try:
+            dist = Decimal((self.ghost_distance_input.text() or '0').strip())
+        except Exception:
+            dist = Decimal('0')
+        ghost = GhostOverlay(
+            ghost_id=uuid4().hex[:10],
+            name=name,
+            source_type=source_type,
+            source_square=getattr(self.canvas, 'selected_square', None),
+            source_killa=str(getattr(self.canvas, 'selected_killa', '') or ''),
+            source_corridor_index=self._selected_corridor_index() if hasattr(self, '_selected_corridor_index') else getattr(self, 'selected_corridor_index', None),
+            source_symbol_index=getattr(self, 'selected_symbol_index', None),
+            direction=(self.ghost_direction_combo.currentText() if hasattr(self, 'ghost_direction_combo') else 'E'),
+            distance_karams=dist,
+            unit=(self.ghost_unit_combo.currentText() if hasattr(self, 'ghost_unit_combo') else 'karam'),
+            visible=True,
+            dotted=bool(self.ghost_dotted_cb.isChecked()) if hasattr(self, 'ghost_dotted_cb') else True,
+            color=(self.ghost_color_input.text().strip() if hasattr(self, 'ghost_color_input') else '#6B7280') or '#6B7280',
+            show_distance_label=bool(self.ghost_label_cb.isChecked()) if hasattr(self, 'ghost_label_cb') else True,
+            draw_target=(source_type == 'offset_layer'),
+        )
+        self._project.ghost_overlays.append(ghost)
+        self._refresh_ghost_list()
+        self._push_undo()
+        self._refresh_canvas()
+        self._set_status(f"Added ghost: {ghost.name} ({source_type})")
+
+    def _delete_ghost_overlay(self) -> None:
+        g = self._selected_ghost()
+        if g is None:
+            return
+        self._project.ghost_overlays = [x for x in self._project.ghost_overlays if x.ghost_id != g.ghost_id]
+        self._refresh_ghost_list()
+        self._push_undo()
+        self._refresh_canvas()
+
+    def _set_ghost_draw_target(self) -> None:
+        g = self._selected_ghost()
+        if g is None:
+            return
+        for x in self._project.ghost_overlays:
+            x.draw_target = (x.ghost_id == g.ghost_id)
+        self._refresh_ghost_list()
+        self._push_undo()
+        self._refresh_canvas()
+        self._set_status(f"Ghost draw offset target: {g.name} ({g.direction} {g.distance_karams} {g.unit})")
+
+    def _clear_ghost_draw_target(self) -> None:
+        for x in getattr(self._project, 'ghost_overlays', []) or []:
+            x.draw_target = False
+        self._refresh_ghost_list()
+        self._push_undo()
+        self._refresh_canvas()
+        self._set_status("Ghost draw offset cleared")
+
     def _refresh_guides_list(self) -> None:
         if not hasattr(self, 'guides_list'):
             return
@@ -4283,6 +4456,11 @@ class MainWindow(QMainWindow):
             "rename_map_layer": self._rename_map_layer,
             "delete_map_layer": self._delete_map_layer,
             "set_active_map_layer": self._set_active_layer,
+            "section_ghost_map": trigger_section("Ghost Map / Offset Copy"),
+            "add_ghost_overlay": self._add_ghost_overlay,
+            "delete_ghost_overlay": self._delete_ghost_overlay,
+            "set_ghost_draw_target": self._set_ghost_draw_target,
+            "clear_ghost_draw_target": self._clear_ghost_draw_target,
             "section_symbols": trigger_section("Symbols / Village Marks"),
             "section_squares": trigger_section("Squares / Placement"),
             "section_selection_edit": trigger_section("Selection / Edit"),
@@ -4633,6 +4811,7 @@ class MainWindow(QMainWindow):
         if not style['text'].strip():
             QMessageBox.warning(self, "Empty text", "Enter text in 'Text / Labels' -> Text first.")
             return
+        x_karam, y_karam = self._apply_ghost_draw_offset(x_karam, y_karam)
         self._push_undo()
         lbl = MapLabel(
             text=style['text'], x_karam=Decimal(str(x_karam)), y_karam=Decimal(str(y_karam)),
@@ -5377,6 +5556,34 @@ class MainWindow(QMainWindow):
             event.accept()
         else:
             event.ignore()
+
+    def _active_ghost_draw_offset(self) -> tuple[Decimal, Decimal, str]:
+        """Return (dx,dy in karams, label) for the active ghost draw target (option C)."""
+        for g in getattr(self._project, 'ghost_overlays', []) or []:
+            if not bool(getattr(g, 'draw_target', False)) or not bool(getattr(g, 'visible', True)):
+                continue
+            try:
+                dist = Decimal(str(getattr(g, 'distance_karams', '0') or '0'))
+            except Exception:
+                dist = Decimal('0')
+            unit = str(getattr(g, 'unit', 'karam') or 'karam').lower()
+            feet_per_karam = Decimal(str(getattr(self._project.scale, 'karam_feet', Decimal('5.5')) or '5.5'))
+            if unit == 'foot':
+                dist_k = dist / feet_per_karam if feet_per_karam else dist
+            elif unit == 'meter':
+                dist_k = (dist * Decimal('3.280839895')) / feet_per_karam if feet_per_karam else dist
+            else:
+                dist_k = dist
+            direction = str(getattr(g, 'direction', 'E') or 'E').upper()
+            dx = dist_k if direction == 'E' else (-dist_k if direction == 'W' else Decimal('0'))
+            dy = -dist_k if direction == 'N' else (dist_k if direction == 'S' else Decimal('0'))
+            name = str(getattr(g, 'name', 'Ghost') or 'Ghost')
+            return dx, dy, name
+        return Decimal('0'), Decimal('0'), ''
+
+    def _apply_ghost_draw_offset(self, x_karam, y_karam):
+        dx, dy, _name = self._active_ghost_draw_offset()
+        return Decimal(str(x_karam)) + dx, Decimal(str(y_karam)) + dy
 
     def _set_status(self, message: str) -> None:
         self.statusBar().showMessage(message)

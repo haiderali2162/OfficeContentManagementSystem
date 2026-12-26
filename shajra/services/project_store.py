@@ -14,6 +14,7 @@ from typing import Any
 from shajra.models.project import (
     CorridorFeature,
     CorridorPoint,
+    GhostOverlay,
     GridSettings,
     Killa,
     MapGuide,
@@ -244,6 +245,35 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
     if active_layer_id and all(l.layer_id != active_layer_id for l in layers):
         active_layer_id = ""
 
+    ghost_overlays: list[GhostOverlay] = []
+    for g in data.get("ghost_overlays") or []:
+        if not isinstance(g, dict):
+            continue
+        gid = str(g.get("ghost_id", "") or "").strip()
+        if not gid:
+            continue
+        sq = g.get("source_square", None)
+        ci = g.get("source_corridor_index", None)
+        si = g.get("source_symbol_index", None)
+        ghost_overlays.append(GhostOverlay(
+            ghost_id=gid,
+            name=str(g.get("name", "Ghost") or "Ghost"),
+            source_type=str(g.get("source_type", "whole_map") or "whole_map"),
+            source_square=(None if sq in (None, "") else _int(sq, 0)),
+            source_killa=str(g.get("source_killa", "") or ""),
+            source_corridor_index=(None if ci in (None, "") else _int(ci, 0)),
+            source_symbol_index=(None if si in (None, "") else _int(si, 0)),
+            direction=str(g.get("direction", "E") or "E").upper(),
+            distance_karams=_dec(g.get("distance_karams", "0"), Decimal("0")),
+            unit=str(g.get("unit", "karam") or "karam").lower(),
+            visible=bool(g.get("visible", True)),
+            dotted=bool(g.get("dotted", True)),
+            color=str(g.get("color", "#6B7280") or "#6B7280"),
+            show_distance_label=bool(g.get("show_distance_label", True)),
+            draw_target=bool(g.get("draw_target", False)),
+            notes=str(g.get("notes", "") or ""),
+        ))
+
     return ShajraProject(
         schema_version=version,
         metadata=metadata,
@@ -256,6 +286,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
         corridors=corridors,
         layers=layers,
         active_layer_id=active_layer_id,
+        ghost_overlays=ghost_overlays,
     )
 
 

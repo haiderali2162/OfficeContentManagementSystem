@@ -231,6 +231,28 @@ class MapLayer:
 
 
 @dataclass(slots=True)
+class GhostOverlay:
+    """A ghost/offset copy of map geometry or an offset drawing target."""
+
+    ghost_id: str
+    name: str = "Ghost"
+    source_type: str = "whole_map"  # whole_map|square|killa|corridor|symbol|offset_layer
+    source_square: int | None = None
+    source_killa: str = ""
+    source_corridor_index: int | None = None
+    source_symbol_index: int | None = None
+    direction: str = "E"  # N,S,E,W
+    distance_karams: Decimal = Decimal("0")
+    unit: str = "karam"  # karam|foot|meter (distance converted to karams)
+    visible: bool = True
+    dotted: bool = True
+    color: str = "#6B7280"
+    show_distance_label: bool = True
+    draw_target: bool = False  # option c: use as offset drawing target
+    notes: str = ""
+
+
+@dataclass(slots=True)
 class ShajraProject:
     schema_version: int = SCHEMA_VERSION
     metadata: VillageMetadata = field(default_factory=VillageMetadata)
@@ -243,3 +265,4 @@ class ShajraProject:
     corridors: list[CorridorFeature] = field(default_factory=list)
     layers: list[MapLayer] = field(default_factory=list)
     active_layer_id: str = ""
+    ghost_overlays: list[GhostOverlay] = field(default_factory=list)

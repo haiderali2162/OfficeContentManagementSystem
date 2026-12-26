@@ -338,6 +338,26 @@ class ShajraCanvasView(QGraphicsView):
                 except Exception:
                     pass
 
+    def _ghost_offset_karams(self, project: ShajraProject, ghost) -> tuple[float, float, float]:
+        """Return (dx, dy, distance_in_karams) for a ghost overlay."""
+        try:
+            dist = Decimal(str(getattr(ghost, 'distance_karams', '0') or '0'))
+        except Exception:
+            dist = Decimal('0')
+        unit = str(getattr(ghost, 'unit', 'karam') or 'karam').lower()
+        feet_per_karam = Decimal(str(getattr(getattr(project, 'scale', None), 'karam_feet', Decimal('5.5')) or '5.5'))
+        if unit == 'foot':
+            dist_k = dist / feet_per_karam if feet_per_karam else dist
+        elif unit == 'meter':
+            dist_k = (dist * Decimal('3.280839895')) / feet_per_karam if feet_per_karam else dist
+        else:
+            dist_k = dist
+        d = float(dist_k)
+        direction = str(getattr(ghost, 'direction', 'E') or 'E').upper()
+        dx = d if direction == 'E' else (-d if direction == 'W' else 0.0)
+        dy = -d if direction == 'N' else (d if direction == 'S' else 0.0)
+        return dx, dy, d
+
     def render_project(self, project: ShajraProject, measurement_unit: str = "karams", show_measurements: bool = True) -> None:
         self._project = project
         self._measurement_unit = measurement_unit
@@ -357,6 +377,7 @@ class ShajraCanvasView(QGraphicsView):
             if base_opacity < 1.0:
                 for item in list(self._scene.items()):
                     item.setOpacity(base_opacity)
+        self._draw_ghost_overlays(project)
         self._draw_symbols(project)
         self._draw_corridors(project)
         self._draw_labels(project)
@@ -415,6 +436,150 @@ class ShajraCanvasView(QGraphicsView):
             totals_item.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
             totals_item.setPos(x, bottom + 14)
             self._scene.addItem(totals_item)
+
+    def _draw_ghost_overlays(self, project: ShajraProject) -> None:
+        from shajra.services.corridor_service import corridor_points_xy, corridor_strip_polygons
+        overlays = list(getattr(project, 'ghost_overlays', None) or [])
+        if not overlays:
+            return
+        grid = project.grid
+        for ghost in overlays:
+            if not bool(getattr(ghost, 'visible', True)):
+                continue
+            dx, dy, dist_k = self._ghost_offset_karams(project, ghost)
+            color = QColor(getattr(ghost, 'color', '#6B7280') or '#6B7280')
+            if not color.isValid():
+                color = QColor('#6B7280')
+            pen = QPen(color, 1.2)
+            pen.setCosmetic(True)
+            if bool(getattr(ghost, 'dotted', True)):
+                pen.setStyle(Qt.PenStyle.DotLine)
+            brush = QBrush(QColor(color.red(), color.green(), color.blue(), 30))
+            source_type = str(getattr(ghost, 'source_type', 'whole_map') or 'whole_map').lower()
+            label_parts = [str(getattr(ghost, 'name', 'Ghost') or 'Ghost')]
+            if bool(getattr(ghost, 'show_distance_label', True)):
+                unit = str(getattr(ghost, 'unit', 'karam') or 'karam')
+                label_parts.append(f"{getattr(ghost,'direction','E')} {getattr(ghost,'distance_karams','0')} {unit}")
+            label_text = " | ".join(label_parts)
+
+            def add_label(x, y):
+                if not label_text:
+                    return
+                t = QGraphicsSimpleTextItem(label_text)
+                t.setBrush(color)
+                f = QFont(); f.setPointSizeF(7); t.setFont(f)
+                t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+                t.setPos(x + dx, y + dy - 10)
+                self._scene.addItem(t)
+
+            def draw_poly(points, close=True):
+                if len(points) < 2:
+                    return
+                qpts = [QPointF(float(p[0]) + dx, float(p[1]) + dy) for p in points]
+                if close and len(qpts) >= 3:
+                    poly = QGraphicsPolygonItem(QPolygonF(qpts))
+                    poly.setPen(pen); poly.setBrush(brush)
+                    self._scene.addItem(poly)
+                else:
+                    for a,b in zip(qpts, qpts[1:]):
+                        line = QGraphicsLineItem(a.x(), a.y(), b.x(), b.y())
+                        line.setPen(pen)
+                        self._scene.addItem(line)
+
+            def draw_rect(x, y, w, h):
+                item = QGraphicsRectItem(float(x)+dx, float(y)+dy, float(w), float(h))
+                item.setPen(pen); item.setBrush(brush)
+                self._scene.addItem(item)
+
+            if source_type == 'offset_layer':
+                # Option C: no source geometry copy; show a small marker at map origin offset.
+                add_label(0, 0)
+                marker = QGraphicsEllipseItem(-2+dx, -2+dy, 4, 4)
+                marker.setPen(pen); marker.setBrush(brush)
+                self._scene.addItem(marker)
+                continue
+
+            if source_type == 'whole_map':
+                for sq in project.squares:
+                    sx = float(sq.grid_col) * float(grid.square_width_karams)
+                    sy = float(sq.grid_row) * float(grid.square_height_karams)
+                    sw = float(grid.square_width_karams)
+                    sh = float(grid.square_height_karams)
+                    draw_rect(sx, sy, sw, sh)
+                    for k in sq.killas:
+                        ox, oy = killa_origin_karams(k, grid)
+                        pts = killa_polygon_points(k, grid)
+                        if pts and len(pts) >= 3:
+                            draw_poly([(sx+float(p[0]), sy+float(p[1])) for p in pts], close=True)
+                        else:
+                            draw_rect(sx+float(ox), sy+float(oy), float(k.width_karams), float(k.height_karams))
+                add_label(0, 0)
+                continue
+
+            if source_type in ('square', 'killa'):
+                sq_no = getattr(ghost, 'source_square', None)
+                sq = next((s for s in project.squares if str(s.number) == str(sq_no)), None)
+                if sq is None:
+                    continue
+                sx = float(sq.grid_col) * float(grid.square_width_karams)
+                sy = float(sq.grid_row) * float(grid.square_height_karams)
+                if source_type == 'square':
+                    draw_rect(sx, sy, float(grid.square_width_karams), float(grid.square_height_karams))
+                    for k in sq.killas:
+                        ox, oy = killa_origin_karams(k, grid)
+                        pts = killa_polygon_points(k, grid)
+                        if pts and len(pts) >= 3:
+                            draw_poly([(sx+float(p[0]), sy+float(p[1])) for p in pts], close=True)
+                        else:
+                            draw_rect(sx+float(ox), sy+float(oy), float(k.width_karams), float(k.height_karams))
+                    add_label(sx, sy)
+                else:
+                    k_no = str(getattr(ghost, 'source_killa', '') or '')
+                    k = next((kk for kk in sq.killas if str(kk.number) == k_no), None)
+                    if k is None:
+                        continue
+                    ox, oy = killa_origin_karams(k, grid)
+                    pts = killa_polygon_points(k, grid)
+                    if pts and len(pts) >= 3:
+                        draw_poly([(sx+float(p[0]), sy+float(p[1])) for p in pts], close=True)
+                    else:
+                        draw_rect(sx+float(ox), sy+float(oy), float(k.width_karams), float(k.height_karams))
+                    add_label(sx+float(ox), sy+float(oy))
+                continue
+
+            if source_type == 'corridor':
+                idx = getattr(ghost, 'source_corridor_index', None)
+                corridors = list(getattr(project, 'corridors', None) or [])
+                if idx is None or not (0 <= int(idx) < len(corridors)):
+                    continue
+                c = corridors[int(idx)]
+                pts = corridor_points_xy(c)
+                if len(pts) >= 2:
+                    for strip in corridor_strip_polygons(c):
+                        draw_poly([(float(p[0]), float(p[1])) for p in strip], close=True)
+                    draw_poly([(float(p[0]), float(p[1])) for p in pts], close=False)
+                    add_label(pts[0][0], pts[0][1])
+                continue
+
+            if source_type == 'symbol':
+                idx = getattr(ghost, 'source_symbol_index', None)
+                syms = list(getattr(project, 'symbols', None) or [])
+                if idx is None or not (0 <= int(idx) < len(syms)):
+                    continue
+                sym = syms[int(idx)]
+                points = list(getattr(sym, 'points', None) or [])
+                if points and len(points) >= 2 and str(getattr(sym, 'shape', '')).lower() == 'polyline':
+                    draw_poly([(float(p.get('x_karam',0)), float(p.get('y_karam',0))) for p in points if isinstance(p, dict)], close=False)
+                    if points:
+                        add_label(float(points[0].get('x_karam',0)), float(points[0].get('y_karam',0)))
+                elif points:
+                    p0 = points[0]
+                    if isinstance(p0, dict):
+                        x = float(p0.get('x_karam', 0)); y = float(p0.get('y_karam', 0))
+                        s = float(p0.get('size_karams', 10) or 10)
+                        draw_rect(x-s/2, y-s/2, s, s)
+                        add_label(x, y)
+                continue
 
     def _draw_symbols(self, project: ShajraProject) -> None:
         from shajra.services.corridor_service import corridor_from_symbol
