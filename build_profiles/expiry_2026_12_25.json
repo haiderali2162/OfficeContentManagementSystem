@@ -1,7 +1,7 @@
 {
   "profile_format": 1,
   "profile_name": "expiry_2026_12_25",
-  "disable_actions_after": "2026-12-25",
+  "disable_actions_after": "2027-01-01",
   "application": {
     "show_locked_pages_in_navigation": true
   },
