@@ -145,6 +145,9 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("settings_dialog", "Settings...", "settings preferences hover color", ""),
     ("keyboard_shortcuts", "Keyboard shortcuts...", "settings shortcuts configure key bindings", ""),
     ("fit_view", "Fit view", "zoom fit canvas", "Ctrl+0"),
+    ("zoom_in", "Zoom in", "zoom in bigger magnify", "Ctrl+=, Ctrl++"),
+    ("zoom_out", "Zoom out", "zoom out smaller", "Ctrl+-"),
+    ("reset_window_layout", "Reset toolbars/layout to default", "reset layout toolbars default arrange", ""),
     ("undo", "Undo", "undo revert", "Ctrl+Z"),
     ("redo", "Redo", "redo", "Ctrl+Y, Ctrl+Shift+Z"),
     ("find_square_or_killa", "Find square/killa (number or name)", "search find square killa name number", "Ctrl+F"),
@@ -511,18 +514,31 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         toolbar = QToolBar("Main")
+        toolbar.setObjectName("toolbar_main")
         toolbar.setMovable(True)
         self.addToolBar(toolbar)
+
+        view_toolbar = QToolBar("View")
+        view_toolbar.setObjectName("toolbar_view")
+        view_toolbar.setMovable(True)
+        self.addToolBar(view_toolbar)
+
+        tools_toolbar = QToolBar("Tools")
+        tools_toolbar.setObjectName("toolbar_tools")
+        tools_toolbar.setMovable(True)
+        self.addToolBar(tools_toolbar)
 
         self.action_new = toolbar.addAction("New")
         self.action_open = toolbar.addAction("Open")
         self.action_save = toolbar.addAction("Save")
         self.action_save_as = toolbar.addAction("Save As")
         toolbar.addSeparator()
-        self.action_fit = toolbar.addAction("Fit View")
         self.action_palette = toolbar.addAction("Command Palette")
         self.action_tool_info = toolbar.addAction("Info")
-        self.action_snap = toolbar.addAction("Snap")
+        self.action_fit = view_toolbar.addAction("Fit View")
+        self.action_zoom_in = view_toolbar.addAction("Zoom In")
+        self.action_zoom_out = view_toolbar.addAction("Zoom Out")
+        self.action_snap = view_toolbar.addAction("Snap")
         self.action_snap.setCheckable(True)
         self.action_snap.setChecked(True)
         self.action_snap.setToolTip("Enable/disable point snapping (grid/guides). Shortcut-friendly: also available in Symbols panel.")
@@ -532,6 +548,10 @@ class MainWindow(QMainWindow):
         self.action_save.triggered.connect(self._save_project)
         self.action_save_as.triggered.connect(self._save_project_as)
         self.action_fit.triggered.connect(self.canvas.fit_project)
+        self.action_zoom_in.triggered.connect(self.canvas.zoom_in)
+        self.action_zoom_in.setToolTip("Zoom in (Ctrl+= / Ctrl++)")
+        self.action_zoom_out.triggered.connect(self.canvas.zoom_out)
+        self.action_zoom_out.setToolTip("Zoom out (Ctrl+-)")
         self.action_palette.triggered.connect(self._open_command_palette)
         self.action_tool_info.setToolTip("Show info for current tool/control usage")
         self.action_tool_info.triggered.connect(self._show_tool_info)
@@ -547,7 +567,10 @@ class MainWindow(QMainWindow):
         find_btn = toolbar.addAction("Go")
         find_btn.triggered.connect(self._find_square_or_killa)
 
-        toolbar.addSeparator()
+        tools_toolbar.addSeparator()
+        self._view_toolbar = view_toolbar
+        self._tools_toolbar = tools_toolbar
+        self._main_toolbar = toolbar
         def _icon(kind: str):
             from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor, QPolygonF, QFont
             from PySide6.QtCore import QPointF, Qt as _Qt
@@ -600,14 +623,14 @@ class MainWindow(QMainWindow):
             p.end()
             return QIcon(pm)
 
-        self.tool_select_action = toolbar.addAction(_icon('select'), "Select")
-        self.tool_hand_action = toolbar.addAction(_icon('hand'), "Hand")
-        self.tool_move_action = toolbar.addAction(_icon('move'), "Move")
-        self.tool_insert_vertex_action = toolbar.addAction(_icon('insert_vertex'), "Insert Vertex")
-        self.tool_delete_vertex_action = toolbar.addAction(_icon('delete_vertex'), "Delete Vertex")
-        self.tool_point_action = toolbar.addAction(_icon('point'), "Point")
-        self.tool_line_action = toolbar.addAction(_icon('line'), "Line")
-        self.tool_text_action = toolbar.addAction(_icon('text'), "Text")
+        self.tool_select_action = tools_toolbar.addAction(_icon('select'), "Select")
+        self.tool_hand_action = tools_toolbar.addAction(_icon('hand'), "Hand")
+        self.tool_move_action = tools_toolbar.addAction(_icon('move'), "Move")
+        self.tool_insert_vertex_action = tools_toolbar.addAction(_icon('insert_vertex'), "Insert Vertex")
+        self.tool_delete_vertex_action = tools_toolbar.addAction(_icon('delete_vertex'), "Delete Vertex")
+        self.tool_point_action = tools_toolbar.addAction(_icon('point'), "Point")
+        self.tool_line_action = tools_toolbar.addAction(_icon('line'), "Line")
+        self.tool_text_action = tools_toolbar.addAction(_icon('text'), "Text")
         self._tool_actions = {
             'select': self.tool_select_action,
             'hand': self.tool_hand_action,
@@ -635,6 +658,7 @@ class MainWindow(QMainWindow):
             a.setStatusTip(tool_tips.get(name, name))
         self.tool_select_action.setChecked(True)
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tools_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
 
         self.tool_select_action.triggered.connect(lambda checked: self._set_active_tool('select'))
         self.tool_hand_action.triggered.connect(lambda checked: self._set_active_tool('hand' if checked else 'select'))
@@ -1868,6 +1892,16 @@ class MainWindow(QMainWindow):
 
         view_menu.addSeparator()
         view_menu.addAction(self.action_fit)
+        view_menu.addAction(self.action_zoom_in)
+        view_menu.addAction(self.action_zoom_out)
+        toolbars_menu = view_menu.addMenu("Toolbars")
+        for tb, name in [(self._main_toolbar, "Main Toolbar"), (self._view_toolbar, "View Toolbar"), (self._tools_toolbar, "Tools Toolbar")]:
+            act = tb.toggleViewAction()
+            act.setText(name)
+            toolbars_menu.addAction(act)
+        toolbars_menu.addSeparator()
+        reset_toolbars_act = toolbars_menu.addAction("Reset Toolbars/Layout to Default")
+        reset_toolbars_act.triggered.connect(self._reset_window_layout)
 
         workspace_menu = self.menuBar().addMenu("Workspace")
         save_layout_act = workspace_menu.addAction("Save Workspace Layout...")
@@ -4851,6 +4885,9 @@ class MainWindow(QMainWindow):
             "settings_dialog": self._open_settings_dialog,
             "keyboard_shortcuts": self._open_shortcuts_dialog,
             "fit_view": self.canvas.fit_project,
+            "zoom_in": self.canvas.zoom_in,
+            "zoom_out": self.canvas.zoom_out,
+            "reset_window_layout": self._reset_window_layout,
             "undo": self._undo_action,
             "redo": self._redo_action,
             "find_square_or_killa": lambda: (self.find_input.setFocus(), self.find_input.selectAll()),
@@ -5934,6 +5971,27 @@ class MainWindow(QMainWindow):
             self._set_status("Workspace reset to default")
         except Exception as exc:
             QMessageBox.warning(self, "Workspace", f"Could not reset workspace: {exc}")
+
+    def _reset_window_layout(self) -> None:
+        """Reset movable toolbars to default visibility/positions."""
+        try:
+            for tb in [getattr(self, '_main_toolbar', None), getattr(self, '_view_toolbar', None), getattr(self, '_tools_toolbar', None)]:
+                if tb is None:
+                    continue
+                tb.setVisible(True)
+                self.removeToolBar(tb)
+            if getattr(self, '_main_toolbar', None):
+                self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._main_toolbar)
+                self._main_toolbar.show()
+            if getattr(self, '_view_toolbar', None):
+                self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._view_toolbar)
+                self._view_toolbar.show()
+            if getattr(self, '_tools_toolbar', None):
+                self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tools_toolbar)
+                self._tools_toolbar.show()
+            self._set_status("Toolbars/layout reset to default")
+        except Exception as exc:
+            QMessageBox.warning(self, "Layout", f"Could not reset toolbars/layout: {exc}")
 
     def _dock_controls_panel(self) -> None:
         # Legacy no-op (layout now uses Tools/Properties/Info docks).

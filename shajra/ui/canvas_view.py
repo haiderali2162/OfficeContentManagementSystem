@@ -114,10 +114,19 @@ class ShajraCanvasView(QGraphicsView):
         if delta == 0:
             return
         factor = 1.15 if delta > 0 else 1 / 1.15
+        self._apply_zoom_factor(factor)
+
+    def _apply_zoom_factor(self, factor: float) -> None:
         new_zoom = self._zoom * factor
         if 0.05 <= new_zoom <= 40.0:
             self.scale(factor, factor)
             self._zoom = new_zoom
+
+    def zoom_in(self) -> None:
+        self._apply_zoom_factor(1.2)
+
+    def zoom_out(self) -> None:
+        self._apply_zoom_factor(1 / 1.2)
 
     def _any_placement_tool(self) -> bool:
         return any((
@@ -370,6 +379,9 @@ class ShajraCanvasView(QGraphicsView):
         self._project = project
         self._measurement_unit = measurement_unit
         self._show_measurements = show_measurements
+        h_val = self.horizontalScrollBar().value()
+        v_val = self.verticalScrollBar().value()
+        had_items = bool(self._scene.items())
         self._scene.clear()
         self._snap_indicator = None
         self._label_handle_scene = {}
@@ -397,6 +409,10 @@ class ShajraCanvasView(QGraphicsView):
         if base_visible:
             self._draw_selection(project)
         self._scene.setSceneRect(self._scene.itemsBoundingRect().adjusted(-60, -80, 60, 100))
+        # Preserve view position on re-render (e.g. clicking empty canvas) so drawing doesn't "jump".
+        if had_items:
+            self.horizontalScrollBar().setValue(h_val)
+            self.verticalScrollBar().setValue(v_val)
 
     def _draw_meta_overlay(self, project: ShajraProject) -> None:
         rect = self._scene.itemsBoundingRect()
@@ -1060,7 +1076,8 @@ class ShajraCanvasView(QGraphicsView):
         else:
             map_bottom = float(grid.square_height_karams)
         start_x = map_left
-        start_y = map_bottom + 20.0
+        # Leave room for footer/totals drawn by meta overlay.
+        start_y = map_bottom + 36.0
         margin = 10.0
         block_gap = 14.0
         x = start_x
