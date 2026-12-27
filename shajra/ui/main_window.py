@@ -1054,19 +1054,28 @@ class MainWindow(QMainWindow):
         division_layout.addLayout(division_source_row)
         self.division_saved_widget = QWidget()
         saved_layout = QVBoxLayout()
-        saved_filter_row = QHBoxLayout()
-        self.jeem_khewat_no_input = QLineEdit()
-        self.jeem_khewat_no_input.setPlaceholderText("Filter khewat no.")
-        self.jeem_mauza_input = QLineEdit()
-        self.jeem_mauza_input.setPlaceholderText("Filter mauza")
-        load_khewats_btn = QPushButton("Load saved khewats")
+        load_khewats_btn = QPushButton("Load saved khewats / mauzas")
         load_khewats_btn.clicked.connect(self._load_saved_khewats)
-        saved_filter_row.addWidget(self.jeem_khewat_no_input)
-        saved_filter_row.addWidget(self.jeem_mauza_input)
-        saved_layout.addLayout(saved_filter_row)
         saved_layout.addWidget(load_khewats_btn)
-        self.jeem_saved_khewat_combo = QComboBox()
-        saved_layout.addWidget(self.jeem_saved_khewat_combo)
+        self.jeem_mauza_combo = QComboBox()
+        self.jeem_mauza_combo.addItem("All mauzas", "")
+        self.jeem_mauza_combo.currentIndexChanged.connect(self._refresh_saved_khewat_list)
+        saved_layout.addWidget(QLabel("Mauza:"))
+        saved_layout.addWidget(self.jeem_mauza_combo)
+        self.jeem_khewat_search_input = QLineEdit()
+        self.jeem_khewat_search_input.setPlaceholderText("Search khewat / mauza...")
+        self.jeem_khewat_search_input.textChanged.connect(self._refresh_saved_khewat_list)
+        saved_layout.addWidget(self.jeem_khewat_search_input)
+        self.jeem_saved_khewat_list = QListWidget()
+        self.jeem_saved_khewat_list.setMaximumHeight(140)
+        self.jeem_saved_khewat_list.currentRowChanged.connect(lambda _r: self._load_selected_saved_khewat())
+        saved_layout.addWidget(QLabel("Saved khewats (select to load):"))
+        saved_layout.addWidget(self.jeem_saved_khewat_list)
+        # Compatibility aliases for existing code/tests.
+        self.jeem_khewat_no_input = self.jeem_khewat_search_input
+        self.jeem_mauza_input = self.jeem_khewat_search_input
+        self.jeem_saved_khewat_combo = self.jeem_mauza_combo
+        self._saved_khewat_records: list[dict] = []
         self.division_saved_widget.setLayout(saved_layout)
         division_layout.addWidget(self.division_saved_widget)
         self.division_excel_widget = QWidget()
@@ -4453,25 +4462,62 @@ class MainWindow(QMainWindow):
     def _load_saved_khewats(self) -> None:
         from shajra.services import jeem_source_service
         try:
-            records = jeem_source_service.list_saved_khewats(
-                khewat_no=self.jeem_khewat_no_input.text().strip(),
-                mauza=self.jeem_mauza_input.text().strip(),
-            )
+            records = jeem_source_service.list_saved_khewats()
         except jeem_source_service.JeemSourceError as exc:
             QMessageBox.warning(self, "Saved khewats", str(exc))
             return
-        self.jeem_saved_khewat_combo.blockSignals(True)
-        self.jeem_saved_khewat_combo.clear()
-        for r in records:
-            self.jeem_saved_khewat_combo.addItem(r['label'], r['id'])
-        self.jeem_saved_khewat_combo.blockSignals(False)
+        self._saved_khewat_records = records
+        mauzas = sorted({str(r.get("mauza") or "").strip() for r in records if str(r.get("mauza") or "").strip()})
+        current = self.jeem_mauza_combo.currentData() if hasattr(self, "jeem_mauza_combo") else ""
+        self.jeem_mauza_combo.blockSignals(True)
+        self.jeem_mauza_combo.clear()
+        self.jeem_mauza_combo.addItem("All mauzas", "")
+        for mauza in mauzas:
+            self.jeem_mauza_combo.addItem(mauza, mauza)
+        idx = self.jeem_mauza_combo.findData(current or "")
+        self.jeem_mauza_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.jeem_mauza_combo.blockSignals(False)
+        self._refresh_saved_khewat_list()
         if not records:
-            self._set_status("No saved khewats matched the filter.")
+            self._set_status("No saved khewats found in the local Naqsha database.")
+        else:
+            self._set_status(f"Loaded {len(records)} saved khewat(s) from {len(mauzas)} mauza(s).")
+
+    def _refresh_saved_khewat_list(self, *_args) -> None:
+        lst = getattr(self, "jeem_saved_khewat_list", None)
+        if lst is None:
             return
-        self._load_selected_saved_khewat()
+        mauza = str(self.jeem_mauza_combo.currentData() or "").strip().lower() if hasattr(self, "jeem_mauza_combo") else ""
+        query = str(self.jeem_khewat_search_input.text() or "").strip().lower() if hasattr(self, "jeem_khewat_search_input") else ""
+        lst.blockSignals(True)
+        lst.clear()
+        for r in getattr(self, "_saved_khewat_records", []) or []:
+            rec_mauza = str(r.get("mauza") or "").strip()
+            label = str(r.get("label") or "")
+            hay = " ".join([
+                label, rec_mauza,
+                str(r.get("khewat_no") or ""),
+                str(r.get("khatoni_no") or ""),
+                str(r.get("qanoongoi") or ""),
+            ]).lower()
+            if mauza and rec_mauza.lower() != mauza:
+                continue
+            if query and query not in hay:
+                continue
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, r.get("id"))
+            item.setToolTip(f"Mauza: {rec_mauza or '-'} | Khewat: {r.get('khewat_no') or '-'}")
+            lst.addItem(item)
+        lst.blockSignals(False)
 
     def _load_selected_saved_khewat(self) -> None:
-        rid = self.jeem_saved_khewat_combo.currentData()
+        lst = getattr(self, "jeem_saved_khewat_list", None)
+        if lst is None:
+            return
+        item = lst.currentItem()
+        if item is None:
+            return
+        rid = item.data(Qt.ItemDataRole.UserRole)
         if rid is None:
             return
         from shajra.services import jeem_source_service

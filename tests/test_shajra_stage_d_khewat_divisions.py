@@ -209,6 +209,42 @@ def test_canvas_draws_before_and_after_division_labels(window):
     assert any("W1:10/1" in t for t in before_off)
 
 
+def test_canvas_draws_schematic_even_without_base_square(window):
+    # No base squares/killas in project: schematic should still be drawn.
+    div = KhewatDivisionOverlay(
+        division_id="d2", name="Khewat 1",
+        before_land=[DivisionLandRow(square_no="5", killa_no="1", area_text="8-0-0")],
+        wanda_parts=[DivisionWandaPart(wanda_no="1", square_no="5", killa_no="1/1", before_killa_no="1", area_text="4-0-0")],
+    )
+    window._project.khewat_divisions = [div]
+    window._refresh_canvas()
+    all_text = [i.text() for i in window.canvas._scene.items() if hasattr(i, 'text')]
+    assert any("Square 5 - Before" in t for t in all_text)
+    assert any("Square 5 - After (Wanda)" in t for t in all_text)
+    assert any(t.strip() == "1" for t in all_text)
+    assert any("W1:1/1" in t for t in all_text)
+
+
+def test_saved_khewat_list_filters_by_mauza_and_search(window, monkeypatch):
+    records = [
+        {"id": 1, "mauza": "Alpha", "khewat_no": "10", "khatoni_no": "1", "qanoongoi": "Q", "label": "#1 | Alpha / Khewat 10"},
+        {"id": 2, "mauza": "Beta", "khewat_no": "20", "khatoni_no": "2", "qanoongoi": "Q", "label": "#2 | Beta / Khewat 20"},
+    ]
+    monkeypatch.setattr(src, "list_saved_khewats", lambda **kwargs: records)
+    window._load_saved_khewats()
+    assert window.jeem_mauza_combo.count() == 3  # All + Alpha + Beta
+    assert window.jeem_saved_khewat_list.count() == 2
+
+    window.jeem_mauza_combo.setCurrentIndex(window.jeem_mauza_combo.findData("Beta"))
+    assert window.jeem_saved_khewat_list.count() == 1
+    assert window.jeem_saved_khewat_list.item(0).text().startswith("#2")
+
+    window.jeem_mauza_combo.setCurrentIndex(0)
+    window.jeem_khewat_search_input.setText("Alpha")
+    assert window.jeem_saved_khewat_list.count() == 1
+    assert window.jeem_saved_khewat_list.item(0).text().startswith("#1")
+
+
 def test_ui_adds_division_from_excel_source(window):
     data = src.parse_jeem_excel(_sample_jeem_workbook())
     window._set_division_data(data)

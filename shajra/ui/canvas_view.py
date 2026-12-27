@@ -950,8 +950,11 @@ class ShajraCanvasView(QGraphicsView):
         return by_key, by_killa_only
 
     def _draw_khewat_divisions(self, project: ShajraProject) -> None:
-        """Draw before/after division labels and Wanda numbers on base killas."""
-        divisions = list(getattr(project, 'khewat_divisions', None) or [])
+        """Draw before/after division as actual square/killa schematics.
+
+        Also annotates matching killas already present on the base map.
+        """
+        divisions = [d for d in (getattr(project, 'khewat_divisions', None) or []) if bool(getattr(d, 'visible', True))]
         if not divisions:
             return
         by_key, by_killa_only = self._khewat_killa_lookup(project)
@@ -965,50 +968,46 @@ class ShajraCanvasView(QGraphicsView):
                 candidates = list(by_killa_only.get(key[1].split('/')[0], []))
             return candidates[0] if len(candidates) == 1 else None
 
-        def add_outline(outline, color: QColor, dashed: bool, width: float):
+        def add_outline(outline, color: QColor, dashed: bool, width: float, alpha: int = 28):
             pen = QPen(color, width)
             pen.setCosmetic(True)
             if dashed:
                 pen.setStyle(Qt.PenStyle.DashLine)
-            fill = QBrush(QColor(color.red(), color.green(), color.blue(), 28))
+            fill = QBrush(QColor(color.red(), color.green(), color.blue(), alpha))
             item = QGraphicsPolygonItem(QPolygonF([QPointF(x, y) for x, y in outline]))
             item.setPen(pen)
             item.setBrush(fill)
             self._scene.addItem(item)
 
-        def add_text(x: float, y: float, text: str, color: QColor, size: float = 6.0):
+        def add_text(x: float, y: float, text: str, color: QColor, size: float = 6.0, bold: bool = True, cosmetic: bool = True):
             t = QGraphicsSimpleTextItem(text)
             t.setBrush(color)
             f = QFont()
             f.setPointSizeF(size)
-            f.setBold(True)
+            f.setBold(bold)
             t.setFont(f)
-            t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, cosmetic)
             t.setPos(x, y)
             self._scene.addItem(t)
 
+        # Annotate existing base-map killas when they are present.
         for div in divisions:
-            if not bool(getattr(div, 'visible', True)):
-                continue
             color_before = QColor(getattr(div, 'color_before', '#2563EB') or '#2563EB')
             color_after = QColor(getattr(div, 'color_after', '#059669') or '#059669')
             if not color_before.isValid():
                 color_before = QColor('#2563EB')
             if not color_after.isValid():
                 color_after = QColor('#059669')
-            unmatched: list[str] = []
             if bool(getattr(div, 'show_before', True)):
                 for row in getattr(div, 'before_land', []) or []:
                     sq = str(getattr(row, 'square_no', '') or '')
                     kn = str(getattr(row, 'killa_no', '') or '')
                     hit = locate(sq, kn)
                     if hit is None:
-                        unmatched.append(f"Before {sq}/{kn}")
                         continue
                     cx, cy, outline = hit
-                    add_outline(outline, color_before, True, 1.4)
-                    area = str(getattr(row, 'area_text', '') or '')
-                    add_text(cx - 8, cy - 4, f"B:{kn}" + (f" ({area})" if area else ""), color_before)
+                    add_outline(outline, color_before, True, 1.2, 18)
+                    add_text(cx - 8, cy - 5, f"B:{kn}", color_before)
             if bool(getattr(div, 'show_after', True)):
                 offsets: dict[tuple[float, float], int] = {}
                 for part in getattr(div, 'wanda_parts', []) or []:
@@ -1019,22 +1018,160 @@ class ShajraCanvasView(QGraphicsView):
                     if hit is None and '/' in new_kn:
                         hit = locate(sq, new_kn.split('/')[0])
                     if hit is None:
-                        unmatched.append(f"W{getattr(part, 'wanda_no', '')} {sq}/{new_kn}")
                         continue
                     cx, cy, outline = hit
-                    add_outline(outline, color_after, False, 1.8)
+                    add_outline(outline, color_after, False, 1.4, 18)
                     n = offsets.get((cx, cy), 0)
                     offsets[(cx, cy)] = n + 1
                     wanda_no = str(getattr(part, 'wanda_no', '') or '')
                     add_text(cx - 12, cy + 2 + n * 8, f"W{wanda_no}:{new_kn}", color_after)
-            if unmatched:
-                rect = self._scene.itemsBoundingRect()
-                x = rect.left() + 6.0
-                y = rect.top() + 6.0
-                add_text(x, y, f"{getattr(div, 'name', 'Division')} — {len(unmatched)} unmatched killa(s):", color_after, 6.0)
-                for line in unmatched[:10]:
-                    y += 7.0
-                    add_text(x, y, line, color_after, 5.0)
+
+        self._draw_khewat_division_schematics(project, divisions)
+
+    def _draw_khewat_division_schematics(self, project: ShajraProject, divisions: list) -> None:
+        """Draw before/after schematic squares for division-specific killas."""
+        from shajra.services.geometry_service import generate_killas_for_square
+
+        grid = project.grid
+        template = generate_killas_for_square(0, grid)
+        pos_by_number: dict[str, tuple[int, int, Decimal, Decimal]] = {}
+        for k in template:
+            pos_by_number[str(k.number)] = (int(k.row), int(k.col), Decimal(str(k.width_karams)), Decimal(str(k.height_karams)))
+        cell_w = float(grid.killa_size_karams)
+        cell_h = float(grid.killa_size_karams)
+        sq_w = float(grid.square_width_karams)
+        sq_h = float(grid.square_height_karams)
+
+        rect = self._scene.itemsBoundingRect()
+        start_x = float(rect.left())
+        start_y = float(rect.bottom()) + 18.0
+        margin = 10.0
+        block_gap = 14.0
+        x = start_x
+
+        def add_text(xv: float, yv: float, text: str, color: QColor, size: float = 6.0, bold: bool = True, cosmetic: bool = True):
+            t = QGraphicsSimpleTextItem(text)
+            t.setBrush(color)
+            f = QFont(); f.setPointSizeF(size); f.setBold(bold); t.setFont(f)
+            t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, cosmetic)
+            t.setPos(xv, yv)
+            self._scene.addItem(t)
+
+        def add_outline(outline, color: QColor, dashed: bool, width: float, alpha: int = 28):
+            pen = QPen(color, width)
+            pen.setCosmetic(True)
+            if dashed:
+                pen.setStyle(Qt.PenStyle.DashLine)
+            fill = QBrush(QColor(color.red(), color.green(), color.blue(), alpha))
+            item = QGraphicsPolygonItem(QPolygonF([QPointF(xv, yv) for xv, yv in outline]))
+            item.setPen(pen)
+            item.setBrush(fill)
+            self._scene.addItem(item)
+
+        def cell_rect(killa_no: str, fallback_index: int):
+            base = str(killa_no or '').split('/')[0].strip()
+            if base in pos_by_number:
+                row, col, w, h = pos_by_number[base]
+                return float(col) * cell_w, float(row) * cell_h, float(w), float(h), row, col
+            # Non-standard number: place in reading order after known cells.
+            cols = max(1, int(grid.square_cols))
+            row = fallback_index // cols
+            col = fallback_index % cols
+            return float(col) * cell_w, float(row) * cell_h, cell_w, cell_h, row, col
+
+        def draw_square_frame(ox: float, oy: float, sq_no: str, title: str, color: QColor):
+            pen = QPen(color, 1.2); pen.setCosmetic(True)
+            self._scene.addRect(ox, oy, sq_w, sq_h, pen, QBrush(Qt.BrushStyle.NoBrush))
+            add_text(ox, oy - 9.0, f"Square {sq_no} - {title}", color, 6.5, True)
+            # light grid
+            light = QPen(QColor('#CBD5E1'), 0.6); light.setCosmetic(True)
+            for r in range(int(grid.square_rows) + 1):
+                yy = oy + r * cell_h
+                self._scene.addLine(ox, yy, ox + sq_w, yy, light)
+            for c in range(int(grid.square_cols) + 1):
+                xx = ox + c * cell_w
+                self._scene.addLine(xx, oy, xx, oy + sq_h, light)
+
+        for div in divisions:
+            color_before = QColor(getattr(div, 'color_before', '#2563EB') or '#2563EB')
+            color_after = QColor(getattr(div, 'color_after', '#059669') or '#059669')
+            if not color_before.isValid():
+                color_before = QColor('#2563EB')
+            if not color_after.isValid():
+                color_after = QColor('#059669')
+
+            before_by_sq: dict[str, list] = {}
+            for row in getattr(div, 'before_land', []) or []:
+                sq = str(getattr(row, 'square_no', '') or '?')
+                before_by_sq.setdefault(sq, []).append(row)
+            after_by_sq: dict[str, list] = {}
+            for part in getattr(div, 'wanda_parts', []) or []:
+                sq = str(getattr(part, 'square_no', '') or '?')
+                after_by_sq.setdefault(sq, []).append(part)
+            square_nos = list(dict.fromkeys([*before_by_sq.keys(), *after_by_sq.keys()]))
+            if not square_nos:
+                continue
+
+            add_text(x, start_y - 12.0, f"{getattr(div, 'name', 'Division')} ({getattr(div, 'source_label', '')})", QColor('#111827'), 7.0, True)
+            block_y = start_y
+            max_block_h = sq_h + 18.0
+            for sq_no in square_nos:
+                show_before = bool(getattr(div, 'show_before', True))
+                show_after = bool(getattr(div, 'show_after', True))
+                cur_x = x
+                if show_before:
+                    ox = cur_x
+                    draw_square_frame(ox, block_y, sq_no, 'Before', color_before)
+                    for idx, row in enumerate(before_by_sq.get(sq_no, [])):
+                        kn = str(getattr(row, 'killa_no', '') or '')
+                        rx, ry, rw, rh, _r, _c = cell_rect(kn, idx)
+                        outline = [(ox + rx, block_y + ry), (ox + rx + rw, block_y + ry), (ox + rx + rw, block_y + ry + rh), (ox + rx, block_y + ry + rh)]
+                        add_outline(outline, color_before, False, 1.1, 35)
+                        area = str(getattr(row, 'area_text', '') or '')
+                        add_text(ox + rx + 1.0, block_y + ry + 1.0, str(kn), color_before, 5.8, True)
+                        if area:
+                            add_text(ox + rx + 1.0, block_y + ry + 8.0, area, QColor('#374151'), 4.4, False)
+                    cur_x += sq_w + margin
+
+                if show_after:
+                    ox = cur_x
+                    draw_square_frame(ox, block_y, sq_no, 'After (Wanda)', color_after)
+                    groups: dict[str, list] = {}
+                    order: list[str] = []
+                    for idx, part in enumerate(after_by_sq.get(sq_no, [])):
+                        base = str(getattr(part, 'before_killa_no', '') or '').strip()
+                        new_kn = str(getattr(part, 'killa_no', '') or '').strip()
+                        key = base or (new_kn.split('/')[0] if '/' in new_kn else new_kn) or f"__{idx}"
+                        if key not in groups:
+                            groups[key] = []
+                            order.append(key)
+                        groups[key].append(part)
+                    for gidx, key in enumerate(order):
+                        parts = groups[key]
+                        ref_kn = key if key and not key.startswith('__') else str(getattr(parts[0], 'killa_no', '') or '')
+                        rx, ry, rw, rh, _r, _c = cell_rect(ref_kn, gidx)
+                        n = max(1, len(parts))
+                        for i, part in enumerate(parts):
+                            sub_h = rh / n
+                            sy0 = block_y + ry + i * sub_h
+                            outline = [(ox + rx, sy0), (ox + rx + rw, sy0), (ox + rx + rw, sy0 + sub_h), (ox + rx, sy0 + sub_h)]
+                            add_outline(outline, color_after, False, 1.0, 30)
+                            wanda_no = str(getattr(part, 'wanda_no', '') or '')
+                            new_kn = str(getattr(part, 'killa_no', '') or '')
+                            label = f"W{wanda_no}:{new_kn}" if wanda_no else new_kn
+                            add_text(ox + rx + 1.0, sy0 + 0.8, label, color_after, 5.0, True)
+                            area = str(getattr(part, 'area_text', '') or '')
+                            if area and sub_h > 6:
+                                add_text(ox + rx + 1.0, sy0 + 7.0, area, QColor('#374151'), 4.0, False)
+                    cur_x += sq_w + margin
+
+                x = cur_x + block_gap
+                if x > start_x + (sq_w * 4 + margin * 6):
+                    x = start_x
+                    block_y += max_block_h + block_gap
+            start_y = block_y + max_block_h + block_gap
+            x = start_x
+
 
     def _draw_selected_corridor_highlight(self, project: ShajraProject) -> None:
         """Highlight the currently selected corridor on the canvas."""
