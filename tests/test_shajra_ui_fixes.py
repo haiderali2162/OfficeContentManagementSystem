@@ -35,7 +35,16 @@ def test_hover_settings_toggle_color_and_persistence(window, monkeypatch, tmp_pa
     monkeypatch.setattr(mw, "_settings_config_path", lambda: path)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
 
-    assert mw._load_ui_settings() == {"hover_enabled": True, "hover_color": "#E8F0FE"}
+    defaults = {
+        "hover_enabled": True,
+        "hover_color": "#E8F0FE",
+        "killa_number_size": 7.0,
+        "square_number_size": 9.0,
+        "numbers_fixed_screen_size": True,
+        "hide_empty_killas": False,
+        "square_no_on_each_killa": False,
+    }
+    assert mw._load_ui_settings() == defaults
     orig_exec = QDialog.exec
     monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
     try:
@@ -43,17 +52,17 @@ def test_hover_settings_toggle_color_and_persistence(window, monkeypatch, tmp_pa
     finally:
         monkeypatch.setattr(QDialog, "exec", orig_exec)
 
-    assert window._ui_settings == {"hover_enabled": True, "hover_color": "#E8F0FE"}
+    assert window._ui_settings == defaults
     assert "#E8F0FE" in window.styleSheet()
 
-    window._ui_settings = {"hover_enabled": False, "hover_color": "#FF0000"}
+    window._ui_settings = {**defaults, "hover_enabled": False, "hover_color": "#FF0000"}
     mw._save_ui_settings(window._ui_settings)
     assert mw._load_ui_settings() == window._ui_settings
 
     window._apply_hover_styles()
     assert window.styleSheet() == ""
 
-    window._ui_settings = {"hover_enabled": True, "hover_color": "#FF0000"}
+    window._ui_settings = {**defaults, "hover_enabled": True, "hover_color": "#FF0000"}
     window._apply_hover_styles()
     assert "#FF0000" in window.styleSheet()
     assert window.styleSheet().count("#FF0000") >= 2

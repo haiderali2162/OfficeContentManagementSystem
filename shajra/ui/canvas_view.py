@@ -89,6 +89,12 @@ class ShajraCanvasView(QGraphicsView):
         self.corridor_impact_overlays: list[tuple[float, float, str]] = []
         self.selected_symbol_index: int | None = None
         self.symbol_callback = None  # callable(int|None)
+        # Display options (configurable via Settings dialog).
+        self.square_number_font_size: float = 9.0
+        self.killa_number_font_size: float = 7.0
+        self.numbers_fixed_screen_size: bool = True
+        self.hide_empty_killas: bool = False
+        self.square_no_on_each_killa: bool = False
         self.symbol_move_enabled = False
         self._drag_symbol_index: int | None = None
         self._drag_last_scene = None
@@ -1042,9 +1048,19 @@ class ShajraCanvasView(QGraphicsView):
         sq_w = float(grid.square_width_karams)
         sq_h = float(grid.square_height_karams)
 
-        rect = self._scene.itemsBoundingRect()
-        start_x = float(rect.left())
-        start_y = float(rect.bottom()) + 18.0
+        # Anchor schematics below the actual map (stable across re-renders/clicks).
+        map_bottom = 0.0
+        map_left = 0.0
+        if project.squares:
+            for sq in project.squares:
+                x0 = float(sq.grid_col) * float(grid.square_width_karams)
+                y0 = float(sq.grid_row) * float(grid.square_height_karams)
+                map_left = min(map_left, x0)
+                map_bottom = max(map_bottom, y0 + float(grid.square_height_karams))
+        else:
+            map_bottom = float(grid.square_height_karams)
+        start_x = map_left
+        start_y = map_bottom + 20.0
         margin = 10.0
         block_gap = 14.0
         x = start_x
@@ -2390,6 +2406,32 @@ class ShajraCanvasView(QGraphicsView):
         self._zoom = 1.0
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
 
+    def _killa_has_content(self, project: ShajraProject, square: Square, killa: Killa) -> bool:
+        sq_no = str(square.number)
+        k_no = str(killa.number)
+        if str(getattr(killa, "name", "") or "").strip():
+            return True
+        for sym in getattr(project, "symbols", []) or []:
+            if str(getattr(sym, "square_number", "")) == sq_no and str(getattr(sym, "killa_number", "")) == k_no:
+                return True
+        for lbl in getattr(project, "labels", []) or []:
+            if str(getattr(lbl, "square_number", "")) == sq_no and str(getattr(lbl, "killa_number", "")) == k_no:
+                return True
+        for div in getattr(project, "khewat_divisions", []) or []:
+            if not bool(getattr(div, "visible", True)):
+                continue
+            for row in getattr(div, "before_land", []) or []:
+                if str(getattr(row, "square_no", "")) == sq_no and str(getattr(row, "killa_no", "")) == k_no:
+                    return True
+            for part in getattr(div, "wanda_parts", []) or []:
+                if str(getattr(part, "square_no", "")) != sq_no:
+                    continue
+                for candidate in (getattr(part, "killa_no", ""), getattr(part, "before_killa_no", "")):
+                    c = str(candidate or "")
+                    if c == k_no or c.split('/')[0] == k_no:
+                        return True
+        return False
+
     def _draw_square(self, square: Square, grid: GridSettings, project: ShajraProject, measurement_unit: str, show_measurements: bool) -> None:
         x0 = float(square.grid_col) * float(grid.square_width_karams)
         y0 = float(square.grid_row) * float(grid.square_height_karams)
@@ -2403,11 +2445,17 @@ class ShajraCanvasView(QGraphicsView):
         square_pen.setWidthF(1.4)
         square_pen.setCosmetic(True)
 
+        hide_empty = bool(getattr(self, 'hide_empty_killas', False))
+        visible_killas = []
         # Draw killas (if any). For partial/empty squares, just draw outline.
         for killa in square.killas:
             if self._killa_is_cut(square, killa, grid):
                 continue
+            if hide_empty and not self._killa_has_content(project, square, killa):
+                continue
+            visible_killas.append(killa)
             self._draw_killa(square, killa, grid, x0, y0, killa_pen, project, measurement_unit, show_measurements)
+        self._visible_killas_for_square = visible_killas
 
         # Square outline on top.
         self._scene.addRect(x0, y0, w, h, square_pen)
@@ -2452,36 +2500,65 @@ class ShajraCanvasView(QGraphicsView):
                     self._scene.addLine(x, y0, x, y0 + h, cpen)
 
         # Square number label: place in killa 13 (center) when present.
-        target_killa = None
-        for k in square.killas:
-            if str(k.number) == "13":
-                target_killa = k
-                break
-        if target_killa is None and square.killas:
-            # Fallback: middle by row/col.
-            mid_row = grid.square_rows // 2
-            mid_col = grid.square_cols // 2
-            for k in square.killas:
-                if k.row == mid_row and k.col == mid_col:
-                    target_killa = k
+        hide_empty = bool(getattr(self, 'hide_empty_killas', False))
+        show_sq_each = bool(getattr(self, 'square_no_on_each_killa', False))
+        candidate_killas = list(getattr(self, '_visible_killas_for_square', []) or [])
+        if not candidate_killas:
+            candidate_killas = list(square.killas)
+        target_killas: list[Killa] = []
+        if hide_empty and show_sq_each and candidate_killas:
+            target_killas = candidate_killas
+        else:
+            preferred = None
+            for k in candidate_killas:
+                if str(k.number) == "13":
+                    preferred = k
                     break
-        if target_killa is not None:
-            ox, oy = killa_origin_karams(target_killa, grid)
-            lx = x0 + float(ox) + float(target_killa.width_karams) / 2 - 4
-            ly = y0 + float(oy) + float(target_killa.height_karams) / 2 - 10
+            if preferred is None and candidate_killas:
+                mid_row = grid.square_rows // 2
+                mid_col = grid.square_cols // 2
+                for k in candidate_killas:
+                    if k.row == mid_row and k.col == mid_col:
+                        preferred = k
+                        break
+            if preferred is None and candidate_killas:
+                preferred = candidate_killas[0]
+            if preferred is not None:
+                target_killas = [preferred]
+        if target_killas:
+            for idx, target_killa in enumerate(target_killas):
+                ox, oy = killa_origin_karams(target_killa, grid)
+                lx = x0 + float(ox) + float(target_killa.width_karams) / 2 - 4
+                ly = y0 + float(oy) + float(target_killa.height_karams) / 2 - 10
+                if hide_empty and show_sq_each and len(target_killas) > 1:
+                    ly = y0 + float(oy) + 2
+                label = QGraphicsSimpleTextItem(str(square.number))
+                label.setBrush(QColor(grid.square_line_color))
+                font = QFont()
+                font.setPointSizeF(float(getattr(self, 'square_number_font_size', 9.0)))
+                font.setBold(True)
+                label.setFont(font)
+                label.setPos(lx, ly)
+                label.setFlag(
+                    QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations,
+                    bool(getattr(self, 'numbers_fixed_screen_size', True)),
+                )
+                self._scene.addItem(label)
         else:
             lx = x0 + (w / 2) - 4
             ly = y0 + (h / 2) - 10
-
-        label = QGraphicsSimpleTextItem(str(square.number))
-        label.setBrush(QColor(grid.square_line_color))
-        font = QFont()
-        font.setPointSizeF(9)
-        font.setBold(True)
-        label.setFont(font)
-        label.setPos(lx, ly)
-        label.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
-        self._scene.addItem(label)
+            label = QGraphicsSimpleTextItem(str(square.number))
+            label.setBrush(QColor(grid.square_line_color))
+            font = QFont()
+            font.setPointSizeF(float(getattr(self, 'square_number_font_size', 9.0)))
+            font.setBold(True)
+            label.setFont(font)
+            label.setPos(lx, ly)
+            label.setFlag(
+                QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations,
+                bool(getattr(self, 'numbers_fixed_screen_size', True)),
+            )
+            self._scene.addItem(label)
 
     def _draw_killa(
         self,
@@ -2537,9 +2614,12 @@ class ShajraCanvasView(QGraphicsView):
         text = QGraphicsSimpleTextItem(label)
         text.setBrush(QColor("#333333"))
         font = QFont()
-        font.setPointSizeF(7)
+        font.setPointSizeF(float(getattr(self, 'killa_number_font_size', 7.0)))
         text.setFont(font)
-        text.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        text.setFlag(
+            QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations,
+            bool(getattr(self, 'numbers_fixed_screen_size', True)),
+        )
         text.setPos(lx - 4, ly - 4)
         self._scene.addItem(text)
 

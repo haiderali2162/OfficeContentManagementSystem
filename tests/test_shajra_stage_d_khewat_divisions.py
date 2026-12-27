@@ -225,6 +225,40 @@ def test_canvas_draws_schematic_even_without_base_square(window):
     assert any("W1:1/1" in t for t in all_text)
 
 
+def test_hide_empty_killas_and_number_size_options(window):
+    window._project.squares = [Square(
+        number=1, grid_row=0, grid_col=0,
+        killas=[
+            Killa(number="1", row=0, col=0, width_karams=Decimal("40"), height_karams=Decimal("40")),
+            Killa(number="2", row=0, col=1, width_karams=Decimal("40"), height_karams=Decimal("40")),
+        ],
+    )]
+    # Mark only killa 1 as having content via division reference.
+    window._project.khewat_divisions = [KhewatDivisionOverlay(
+        division_id="d", name="D",
+        before_land=[DivisionLandRow(square_no="1", killa_no="1", area_text="1-0-0")],
+    )]
+
+    window.canvas.hide_empty_killas = True
+    window.canvas.square_no_on_each_killa = False
+    window.canvas.killa_number_font_size = 11.0
+    window.canvas.square_number_font_size = 13.0
+    window.canvas.numbers_fixed_screen_size = False
+    window._refresh_canvas()
+    texts = [i.text() for i in window.canvas._scene.items() if hasattr(i, 'text')]
+    assert "1" in texts  # visible killa/content number
+    assert "2" not in [t for t in texts if t.strip() == "2"]  # hidden empty killa number
+    assert "Sq 1" not in texts  # we show square number as "1"
+    # square number is still shown
+    assert any(t.strip() == "1" for t in texts)
+
+    window.canvas.square_no_on_each_killa = True
+    window._refresh_canvas()
+    # still renders without error; with only one visible killa, one square number label exists
+    texts2 = [i.text() for i in window.canvas._scene.items() if hasattr(i, 'text')]
+    assert any(t.strip() == "1" for t in texts2)
+
+
 def test_saved_khewat_list_filters_by_mauza_and_search(window, monkeypatch):
     records = [
         {"id": 1, "mauza": "Alpha", "khewat_no": "10", "khatoni_no": "1", "qanoongoi": "Q", "label": "#1 | Alpha / Khewat 10"},

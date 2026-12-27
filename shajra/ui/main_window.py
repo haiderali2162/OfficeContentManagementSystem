@@ -307,7 +307,15 @@ def _settings_config_path() -> Path:
 
 
 def _load_ui_settings() -> dict[str, object]:
-    defaults: dict[str, object] = {"hover_enabled": True, "hover_color": "#E8F0FE"}
+    defaults: dict[str, object] = {
+        "hover_enabled": True,
+        "hover_color": "#E8F0FE",
+        "killa_number_size": 7.0,
+        "square_number_size": 9.0,
+        "numbers_fixed_screen_size": True,
+        "hide_empty_killas": False,
+        "square_no_on_each_killa": False,
+    }
     try:
         path = _settings_config_path()
         if path.exists():
@@ -317,6 +325,17 @@ def _load_ui_settings() -> dict[str, object]:
                     defaults["hover_enabled"] = bool(raw["hover_enabled"])
                 if "hover_color" in raw and QColor(str(raw["hover_color"])).isValid():
                     defaults["hover_color"] = str(raw["hover_color"]).upper()
+                for key in ("killa_number_size", "square_number_size"):
+                    if key in raw:
+                        try:
+                            val = float(raw[key])
+                            if 2.0 <= val <= 48.0:
+                                defaults[key] = val
+                        except Exception:
+                            pass
+                for key in ("numbers_fixed_screen_size", "hide_empty_killas", "square_no_on_each_killa"):
+                    if key in raw:
+                        defaults[key] = bool(raw[key])
     except Exception:
         pass
     return defaults
@@ -1883,6 +1902,7 @@ class MainWindow(QMainWindow):
         self._mark_saved()
         self._update_selection_label()
         self._apply_hover_styles()
+        self._apply_canvas_display_settings()
         self._set_status("New project")
 
     def _load_project_to_form(self) -> None:
@@ -5603,6 +5623,15 @@ class MainWindow(QMainWindow):
                 b.clicked.connect(restore)
         dlg.exec()
 
+    def _apply_canvas_display_settings(self) -> None:
+        settings = getattr(self, "_ui_settings", None) or _load_ui_settings()
+        c = self.canvas
+        c.square_number_font_size = float(settings.get("square_number_size", 9.0))
+        c.killa_number_font_size = float(settings.get("killa_number_size", 7.0))
+        c.numbers_fixed_screen_size = bool(settings.get("numbers_fixed_screen_size", True))
+        c.hide_empty_killas = bool(settings.get("hide_empty_killas", False))
+        c.square_no_on_each_killa = bool(settings.get("square_no_on_each_killa", False))
+
     def _apply_hover_styles(self) -> None:
         settings = getattr(self, "_ui_settings", None) or _load_ui_settings()
         if not bool(settings.get("hover_enabled", True)):
@@ -5631,7 +5660,7 @@ class MainWindow(QMainWindow):
         """Settings dialog for hover color and other UI preferences."""
         dlg = QDialog(self)
         dlg.setWindowTitle("Settings")
-        dlg.resize(420, 220)
+        dlg.resize(460, 320)
         layout = QVBoxLayout(dlg)
         form = QFormLayout()
         self._settings_hover_cb = QCheckBox("Enable hover color")
@@ -5643,8 +5672,28 @@ class MainWindow(QMainWindow):
             color_wrap.setEnabled(self._settings_hover_cb.isChecked())
         form.addRow("", self._settings_hover_cb)
         form.addRow("Hover color", color_wrap)
+
+        self._settings_square_no_size = QDoubleSpinBox()
+        self._settings_square_no_size.setRange(2.0, 48.0)
+        self._settings_square_no_size.setDecimals(1)
+        self._settings_square_no_size.setValue(float(self._ui_settings.get("square_number_size", 9.0)))
+        self._settings_killa_no_size = QDoubleSpinBox()
+        self._settings_killa_no_size.setRange(2.0, 48.0)
+        self._settings_killa_no_size.setDecimals(1)
+        self._settings_killa_no_size.setValue(float(self._ui_settings.get("killa_number_size", 7.0)))
+        self._settings_numbers_fixed = QCheckBox("Keep square/killa numbers fixed screen size while zooming")
+        self._settings_numbers_fixed.setChecked(bool(self._ui_settings.get("numbers_fixed_screen_size", True)))
+        self._settings_hide_empty_killas = QCheckBox("Hide empty/unused killas in a square")
+        self._settings_hide_empty_killas.setChecked(bool(self._ui_settings.get("hide_empty_killas", False)))
+        self._settings_square_no_each_killa = QCheckBox("When empty killas are hidden, show square no. in each visible killa")
+        self._settings_square_no_each_killa.setChecked(bool(self._ui_settings.get("square_no_on_each_killa", False)))
+        form.addRow("Square no. text size", self._settings_square_no_size)
+        form.addRow("Killa no. text size", self._settings_killa_no_size)
+        form.addRow("", self._settings_numbers_fixed)
+        form.addRow("", self._settings_hide_empty_killas)
+        form.addRow("", self._settings_square_no_each_killa)
         layout.addLayout(form)
-        hint = QLabel("Changes apply to Shajra controls after saving.")
+        hint = QLabel("Text size applies to square/killa numbers on the map. Fixed-screen-size keeps numbers readable while zooming.")
         hint.setStyleSheet("color:#555;")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -5661,6 +5710,11 @@ class MainWindow(QMainWindow):
         self._ui_settings = {
             "hover_enabled": bool(self._settings_hover_cb.isChecked()),
             "hover_color": color_text,
+            "square_number_size": float(self._settings_square_no_size.value()),
+            "killa_number_size": float(self._settings_killa_no_size.value()),
+            "numbers_fixed_screen_size": bool(self._settings_numbers_fixed.isChecked()),
+            "hide_empty_killas": bool(self._settings_hide_empty_killas.isChecked()),
+            "square_no_on_each_killa": bool(self._settings_square_no_each_killa.isChecked()),
         }
         try:
             _save_ui_settings(self._ui_settings)
@@ -5668,6 +5722,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Settings", f"Could not save settings: {exc}")
             return
         self._apply_hover_styles()
+        self._apply_canvas_display_settings()
+        self._refresh_canvas()
         self._set_status("Settings updated")
 
     def _export_image(self, fmt: str) -> None:
