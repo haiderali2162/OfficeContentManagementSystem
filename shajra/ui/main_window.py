@@ -169,6 +169,11 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("delete_ghost_overlay", "Delete selected ghost overlay", "ghost remove delete", ""),
     ("set_ghost_draw_target", "Use ghost as drawing offset target", "ghost draw offset layer option c", ""),
     ("clear_ghost_draw_target", "Clear ghost drawing offset target", "ghost draw offset clear", ""),
+    ("section_khewat_divisions", "Toggle section: Khewat / Wanda (Before-After)", "khewat wanda division before after alif bay jeem", ""),
+    ("load_saved_khewats", "Load saved khewats (Alif/Bay/Jeem)", "load saved khewat database naqsha alif bay jeem", ""),
+    ("import_jeem_excel", "Upload Jeem Excel", "upload import jeem excel naqsha before after", ""),
+    ("add_khewat_division", "Add khewat division to map", "khewat wanda add division before after draw", ""),
+    ("delete_khewat_division", "Delete selected khewat division", "khewat wanda division delete remove", ""),
     ("section_symbols", "Toggle section: Symbols / Village Marks", "view section symbols village marks", ""),
     ("section_squares", "Toggle section: Squares / Placement", "view section squares placement", ""),
     ("section_selection_edit", "Toggle section: Selection / Edit", "view section selection edit", ""),
@@ -453,6 +458,7 @@ class MainWindow(QMainWindow):
         self._current_path: Path | None = None
         self._undo = UndoRedoStack()
         self._saved_snapshot = self._project_snapshot()
+        self.selected_corridor_index: int | None = None
 
         self.canvas = ShajraCanvasView(self)
         self.canvas.selection_callback = self._on_canvas_select
@@ -466,6 +472,7 @@ class MainWindow(QMainWindow):
         self.canvas.point_callback = self._on_canvas_point
         self.canvas.line_callback = self._on_canvas_line
         self.canvas.corridor_callback = self._on_corridor_canvas_points
+        self.canvas.corridor_selection_callback = self._on_canvas_corridor_selected
         self.canvas.symbol_callback = self._on_canvas_symbol
         self.canvas.symbol_drag_start_callback = self._on_symbol_drag_start
         self.canvas.symbol_drag_end_callback = self._on_symbol_drag_end
@@ -984,6 +991,17 @@ class MainWindow(QMainWindow):
         self.ghost_name_input.setPlaceholderText("e.g. Ghost road")
         self.ghost_source_combo = QComboBox()
         self.ghost_source_combo.addItems(["Whole map", "Selected square", "Selected killa", "Selected corridor", "Selected symbol", "Offset drawing layer (new objects)"])
+        self.ghost_source_combo.currentIndexChanged.connect(self._on_ghost_source_changed)
+        self.ghost_corridor_list = QListWidget()
+        self.ghost_corridor_list.setMaximumHeight(110)
+        self.ghost_corridor_list.setToolTip("All drawn corridors: select one to highlight it and use as the ghost source.")
+        self.ghost_corridor_list.currentRowChanged.connect(self._on_ghost_corridor_selected)
+        self.ghost_corridor_list_label = QLabel("Drawn corridors (select to highlight):")
+        self.ghost_corridor_list_label.setStyleSheet("color:#555; font-size:11px;")
+        self.ghost_corridor_list_label.setVisible(False)
+        self.ghost_corridor_list.setVisible(False)
+        ghost_layout.addWidget(self.ghost_corridor_list_label)
+        ghost_layout.addWidget(self.ghost_corridor_list)
         self.ghost_direction_combo = QComboBox(); self.ghost_direction_combo.addItems(["E", "W", "N", "S"])
         self.ghost_distance_input = QLineEdit("0")
         self.ghost_unit_combo = QComboBox(); self.ghost_unit_combo.addItems(["karam", "foot", "meter"])
@@ -1017,6 +1035,82 @@ class MainWindow(QMainWindow):
         ghost_layout.addWidget(self.ghost_list)
         ghost_group.setContentLayout(ghost_layout)
         props_layout.addWidget(ghost_group)
+
+        # ---------- Khewat / Wanda (Before-After) ----------
+        division_group = CollapsibleSection("Khewat / Wanda (Before-After)")
+        division_layout = QVBoxLayout()
+        division_help = QLabel(
+            "Load previous/current state from a saved khewat (Alif/Bay/Jeem) or an "
+            "exact Jeem-kind Excel workbook, then draw before/after division with "
+            "Wanda no. and new killa numbers on the map."
+        )
+        division_help.setWordWrap(True)
+        division_help.setStyleSheet("color:#555; font-size:11px;")
+        division_layout.addWidget(division_help)
+        division_source_row = QHBoxLayout()
+        self.division_source_combo = QComboBox()
+        self.division_source_combo.addItems(["Saved khewat (Alif/Bay/Jeem)", "Jeem Excel upload"])
+        division_source_row.addWidget(self.division_source_combo)
+        division_layout.addLayout(division_source_row)
+        self.division_saved_widget = QWidget()
+        saved_layout = QVBoxLayout()
+        saved_filter_row = QHBoxLayout()
+        self.jeem_khewat_no_input = QLineEdit()
+        self.jeem_khewat_no_input.setPlaceholderText("Filter khewat no.")
+        self.jeem_mauza_input = QLineEdit()
+        self.jeem_mauza_input.setPlaceholderText("Filter mauza")
+        load_khewats_btn = QPushButton("Load saved khewats")
+        load_khewats_btn.clicked.connect(self._load_saved_khewats)
+        saved_filter_row.addWidget(self.jeem_khewat_no_input)
+        saved_filter_row.addWidget(self.jeem_mauza_input)
+        saved_layout.addLayout(saved_filter_row)
+        saved_layout.addWidget(load_khewats_btn)
+        self.jeem_saved_khewat_combo = QComboBox()
+        saved_layout.addWidget(self.jeem_saved_khewat_combo)
+        self.division_saved_widget.setLayout(saved_layout)
+        division_layout.addWidget(self.division_saved_widget)
+        self.division_excel_widget = QWidget()
+        excel_layout = QVBoxLayout()
+        upload_jeem_btn = QPushButton("Upload Jeem Excel...")
+        upload_jeem_btn.clicked.connect(self._import_jeem_excel)
+        excel_layout.addWidget(upload_jeem_btn)
+        self.division_excel_widget.setLayout(excel_layout)
+        self.division_excel_widget.setVisible(False)
+        division_layout.addWidget(self.division_excel_widget)
+        self.division_source_combo.currentIndexChanged.connect(self._on_division_source_changed)
+        self.division_preview_label = QLabel("No source loaded.")
+        self.division_preview_label.setWordWrap(True)
+        self.division_preview_label.setStyleSheet("color:#555; font-size:11px;")
+        division_layout.addWidget(self.division_preview_label)
+        division_name_row = QHBoxLayout()
+        self.division_name_input = QLineEdit()
+        self.division_name_input.setPlaceholderText("Division name (optional)")
+        add_division_btn = QPushButton("Add to map")
+        add_division_btn.clicked.connect(self._add_khewat_division)
+        division_name_row.addWidget(self.division_name_input)
+        division_name_row.addWidget(add_division_btn)
+        division_layout.addLayout(division_name_row)
+        division_opts_row = QHBoxLayout()
+        self.division_show_before_cb = QCheckBox("Show before")
+        self.division_show_before_cb.setChecked(True)
+        self.division_show_after_cb = QCheckBox("Show after")
+        self.division_show_after_cb.setChecked(True)
+        del_division_btn = QPushButton("Delete selected")
+        del_division_btn.clicked.connect(self._delete_khewat_division)
+        division_opts_row.addWidget(self.division_show_before_cb)
+        division_opts_row.addWidget(self.division_show_after_cb)
+        division_opts_row.addWidget(del_division_btn)
+        division_layout.addLayout(division_opts_row)
+        self.divisions_list = QListWidget()
+        self.divisions_list.setMaximumHeight(110)
+        self.divisions_list.currentRowChanged.connect(self._on_division_toggle_or_select)
+        self.divisions_list.itemChanged.connect(self._on_division_visibility_changed)
+        self.division_show_before_cb.toggled.connect(self._on_division_before_toggled)
+        self.division_show_after_cb.toggled.connect(self._on_division_after_toggled)
+        self.jeem_saved_khewat_combo.currentIndexChanged.connect(lambda _i: self._load_selected_saved_khewat())
+        division_layout.addWidget(self.divisions_list)
+        division_group.setContentLayout(division_layout)
+        props_layout.addWidget(division_group)
 
         symbols_group = CollapsibleSection("Symbols / Village Marks")
         symbols_layout = QVBoxLayout()
@@ -1730,6 +1824,7 @@ class MainWindow(QMainWindow):
             ("Scale / Display", scale_group),
             ("Map Layers", layers_group),
             ("Ghost Map / Offset Copy", ghost_group),
+            ("Khewat / Wanda (Before-After)", division_group),
             ("Symbols / Village Marks", symbols_group),
             ("Squares / Placement", squares_group),
             ("Selection / Edit", edit_group),
@@ -1811,6 +1906,7 @@ class MainWindow(QMainWindow):
         self._refresh_corridors_list()
         self._refresh_layers_list()
         self._refresh_ghost_list()
+        self._refresh_divisions_list()
 
     def _apply_settings(self) -> None:
         try:
@@ -2596,19 +2692,9 @@ class MainWindow(QMainWindow):
         self._set_status(f"Updated corridor draft point #{row + 1}")
 
     def _load_selected_corridor_points_to_draft(self) -> None:
-        from shajra.services.corridor_service import corridor_from_symbol
-        corridor = None
-        if self.corridor_storage_input.currentIndex() == 1:
-            # symbol storage
-            from shajra.services.corridor_service import is_corridor_symbol
-            syms = [s for s in getattr(self._project, "symbols", None) or [] if is_corridor_symbol(s)]
-            idx = self.corridors_list.currentIndex()
-            if 0 <= idx < len(syms):
-                corridor = corridor_from_symbol(syms[idx])
-        else:
-            idx = self._selected_corridor_index()
-            if idx is not None:
-                corridor = self._project.corridors[idx]
+        entries = self._corridor_entries()
+        idx = self._selected_corridor_index()
+        corridor = self._corridor_feature_from_entry(entries[idx]) if idx is not None else None
         if corridor is None:
             QMessageBox.information(self, "Corridor points", "Select a corridor first (or switch Storage mode to match).")
             return
@@ -3016,39 +3102,111 @@ class MainWindow(QMainWindow):
             storage_mode='symbol',
         )
 
+    def _selected_corridor_index(self) -> int | None:
+        idx = getattr(self, 'selected_corridor_index', None)
+        entries = self._corridor_entries()
+        if idx is None or not (0 <= int(idx) < len(entries)):
+            return None
+        return int(idx)
+
     def _corridor_selected_entry(self) -> tuple[str, object] | None:
         entries = self._corridor_entries()
         if not entries:
             return None
-        idx = getattr(self, 'selected_corridor_index', None)
-        if idx is not None and 0 <= idx < len(entries):
+        idx = self._selected_corridor_index()
+        if idx is not None:
             return entries[idx]
         return entries[-1]
+
+    @staticmethod
+    def _corridor_entry_label(kind: str, obj) -> str:
+        if kind == 'corridor':
+            label = f"{obj.name or obj.corridor_type} {obj.number}".strip() or "(unnamed)"
+            return f"[Corridor] {label}"
+        label = f"{obj.label or obj.symbol_type} {obj.khasra_no or ''}".strip() or "(unnamed)"
+        return f"[Symbol] {label}"
 
     def _refresh_corridors_list(self) -> None:
         combo = getattr(self, 'corridors_list', None)
         if combo is None:
             return
-        prev = combo.currentIndex()
+        entries = self._corridor_entries()
+        prev = getattr(self, 'selected_corridor_index', combo.currentIndex())
         combo.blockSignals(True)
         combo.clear()
-        for kind, obj in self._corridor_entries():
-            if kind == 'corridor':
-                label = f"{obj.name or obj.corridor_type} {obj.number}".strip() or "(unnamed)"
-                combo.addItem(f"[Corridor] {label}")
-            else:
-                label = f"{obj.label or obj.symbol_type} {obj.khasra_no or ''}".strip() or "(unnamed)"
-                combo.addItem(f"[Symbol] {label}")
-        if prev >= 0 and prev < combo.count():
-            combo.setCurrentIndex(prev)
-            self._on_corridor_selected(prev)
+        for kind, obj in entries:
+            combo.addItem(self._corridor_entry_label(kind, obj))
+        if prev is not None and 0 <= int(prev) < combo.count():
+            combo.setCurrentIndex(int(prev))
         combo.blockSignals(False)
+        self._refresh_ghost_corridors_list()
+        if self._selected_corridor_index() is not None:
+            self._on_corridor_selected(self._selected_corridor_index())
+        elif entries:
+            self._on_corridor_selected(len(entries) - 1)
+
+    def _refresh_ghost_corridors_list(self) -> None:
+        lst = getattr(self, 'ghost_corridor_list', None)
+        if lst is None:
+            return
+        entries = self._corridor_entries()
+        sel = self._selected_corridor_index()
+        lst.blockSignals(True)
+        lst.clear()
+        for kind, obj in entries:
+            lst.addItem(self._corridor_entry_label(kind, obj))
+        if sel is not None and 0 <= sel < lst.count():
+            lst.setCurrentRow(sel)
+        elif lst.count():
+            lst.setCurrentRow(-1)
+        lst.blockSignals(False)
+
+    def _on_ghost_source_changed(self, _index: int = 0) -> None:
+        show = bool(hasattr(self, 'ghost_source_combo') and self.ghost_source_combo.currentText() == 'Selected corridor')
+        for attr in ('ghost_corridor_list_label', 'ghost_corridor_list'):
+            if hasattr(self, attr):
+                getattr(self, attr).setVisible(show)
+        if show:
+            self._refresh_ghost_corridors_list()
+
+    def _on_ghost_corridor_selected(self, row: int) -> None:
+        entries = self._corridor_entries()
+        if not (0 <= row < len(entries)):
+            return
+        if row == self._selected_corridor_index():
+            return
+        self._on_corridor_selected(row)
+
+    def _on_canvas_corridor_selected(self, index: int | None) -> None:
+        self.selected_corridor_index = index
+        self.canvas.selected_corridor_index = index
+        combo = getattr(self, 'corridors_list', None)
+        if combo is not None:
+            combo.blockSignals(True)
+            if index is not None and 0 <= int(index) < combo.count():
+                combo.setCurrentIndex(int(index))
+            combo.blockSignals(False)
+        if index is not None:
+            self._on_corridor_selected(int(index))
+        else:
+            self._refresh_ghost_corridors_list()
 
     def _on_corridor_selected(self, index: int) -> None:
         entries = self._corridor_entries()
         if not (0 <= index < len(entries)):
             return
         self.selected_corridor_index = index
+        self.canvas.selected_corridor_index = index
+        combo = getattr(self, 'corridors_list', None)
+        if combo is not None and combo.currentIndex() != index:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+        lst = getattr(self, 'ghost_corridor_list', None)
+        if lst is not None and lst.currentRow() != index and 0 <= index < lst.count():
+            lst.blockSignals(True)
+            lst.setCurrentRow(index)
+            lst.blockSignals(False)
         kind, obj = entries[index]
         val = self._corridor_feature_from_entry(entries[index])
         self.corridor_storage_input.blockSignals(True)
@@ -3060,6 +3218,7 @@ class MainWindow(QMainWindow):
         self.corridor_width_input.setText(str(val.width_karam))
         self.corridor_color_input.setText(val.color)
         self.corridor_label_interval_input.setText(str(val.label_interval_karams))
+        self._refresh_canvas()
 
     def _update_selected_corridor_label_interval(self) -> None:
         entry = self._corridor_selected_entry()
@@ -4207,6 +4366,10 @@ class MainWindow(QMainWindow):
             'Selected symbol': 'symbol',
             'Offset drawing layer (new objects)': 'offset_layer',
         }.get(src_label, 'whole_map')
+        corridor_index = self._selected_corridor_index()
+        if source_type == 'corridor' and corridor_index is None:
+            QMessageBox.information(self, "Ghost corridor", "Draw or select a corridor first (from the map, Corridors list, or Drawn corridors list).")
+            return
         name = (self.ghost_name_input.text().strip() if hasattr(self, 'ghost_name_input') else '') or f"Ghost {len(getattr(self._project,'ghost_overlays',[]))+1}"
         try:
             dist = Decimal((self.ghost_distance_input.text() or '0').strip())
@@ -4218,7 +4381,7 @@ class MainWindow(QMainWindow):
             source_type=source_type,
             source_square=getattr(self.canvas, 'selected_square', None),
             source_killa=str(getattr(self.canvas, 'selected_killa', '') or ''),
-            source_corridor_index=self._selected_corridor_index() if hasattr(self, '_selected_corridor_index') else getattr(self, 'selected_corridor_index', None),
+            source_corridor_index=(corridor_index if source_type == 'corridor' else None),
             source_symbol_index=getattr(self, 'selected_symbol_index', None),
             direction=(self.ghost_direction_combo.currentText() if hasattr(self, 'ghost_direction_combo') else 'E'),
             distance_karams=dist,
@@ -4262,6 +4425,189 @@ class MainWindow(QMainWindow):
         self._push_undo()
         self._refresh_canvas()
         self._set_status("Ghost draw offset cleared")
+
+    # ---------- Khewat / Wanda before-after (Stage D) ----------
+    def _on_division_source_changed(self, _index: int = 0) -> None:
+        if not hasattr(self, 'division_source_combo'):
+            return
+        is_saved = self.division_source_combo.currentIndex() == 0
+        self.division_saved_widget.setVisible(is_saved)
+        self.division_excel_widget.setVisible(not is_saved)
+
+    def _set_division_data(self, data: dict) -> None:
+        self._division_data = data
+        before_count = len(data.get('before_land') or [])
+        wandas = data.get('wandas') or []
+        part_count = sum(len(w.get('land_parts') or []) for w in wandas)
+        warning_count = len(data.get('warnings') or [])
+        msg = (
+            f"Loaded {data.get('source_label', 'source')}: "
+            f"{before_count} before row(s), {len(wandas)} Wanda(s), {part_count} after part(s)."
+        )
+        if warning_count:
+            first = data['warnings'][0]
+            msg += f" {warning_count} note(s): {first}"
+        self.division_preview_label.setText(msg)
+        self._set_status(msg)
+
+    def _load_saved_khewats(self) -> None:
+        from shajra.services import jeem_source_service
+        try:
+            records = jeem_source_service.list_saved_khewats(
+                khewat_no=self.jeem_khewat_no_input.text().strip(),
+                mauza=self.jeem_mauza_input.text().strip(),
+            )
+        except jeem_source_service.JeemSourceError as exc:
+            QMessageBox.warning(self, "Saved khewats", str(exc))
+            return
+        self.jeem_saved_khewat_combo.blockSignals(True)
+        self.jeem_saved_khewat_combo.clear()
+        for r in records:
+            self.jeem_saved_khewat_combo.addItem(r['label'], r['id'])
+        self.jeem_saved_khewat_combo.blockSignals(False)
+        if not records:
+            self._set_status("No saved khewats matched the filter.")
+            return
+        self._load_selected_saved_khewat()
+
+    def _load_selected_saved_khewat(self) -> None:
+        rid = self.jeem_saved_khewat_combo.currentData()
+        if rid is None:
+            return
+        from shajra.services import jeem_source_service
+        try:
+            data = jeem_source_service.load_saved_khewat_division(int(rid))
+        except jeem_source_service.JeemSourceError as exc:
+            QMessageBox.warning(self, "Saved khewat", str(exc))
+            return
+        self._set_division_data(data)
+
+    def _import_jeem_excel(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Upload Jeem Excel", "", "Excel workbooks (*.xlsx *.xlsm)"
+        )
+        if not path:
+            return
+        from shajra.services import jeem_source_service
+        try:
+            data = jeem_source_service.parse_jeem_excel(path)
+        except jeem_source_service.JeemSourceError as exc:
+            QMessageBox.warning(self, "Jeem Excel", str(exc))
+            return
+        self._set_division_data(data)
+
+    def _add_khewat_division(self) -> None:
+        data = getattr(self, '_division_data', None)
+        if data is None:
+            QMessageBox.information(self, "Khewat division", "Load a saved khewat or upload a Jeem Excel first.")
+            return
+        from uuid import uuid4
+        from shajra.models.project import KhewatDivisionOverlay
+        from shajra.services.jeem_source_service import division_to_model_rows
+        before, parts = division_to_model_rows(data)
+        default_name = f"Division {data.get('source_label', '')}".strip()
+        name = self.division_name_input.text().strip() or default_name
+        div = KhewatDivisionOverlay(
+            division_id=uuid4().hex[:10],
+            name=name,
+            source_kind=str(data.get('source_kind') or ''),
+            source_label=str(data.get('source_label') or ''),
+            location_text=str(data.get('location_text') or ''),
+            before_land=before,
+            wanda_parts=parts,
+            show_before=self.division_show_before_cb.isChecked(),
+            show_after=self.division_show_after_cb.isChecked(),
+            notes="; ".join(data.get('warnings') or []),
+        )
+        self._push_undo()
+        self._project.khewat_divisions.append(div)
+        self._refresh_divisions_list()
+        self.divisions_list.setCurrentRow(len(self._project.khewat_divisions) - 1)
+        self._refresh_canvas()
+        self._set_status(f"Added {name}: {len(before)} before row(s), {len(parts)} Wanda part(s)")
+
+    def _refresh_divisions_list(self) -> None:
+        lst = getattr(self, 'divisions_list', None)
+        if lst is None:
+            return
+        lst.blockSignals(True)
+        lst.clear()
+        for div in getattr(self._project, 'khewat_divisions', []) or []:
+            item = QListWidgetItem(
+                f"{div.name} ({len(div.before_land)} before / {len(div.wanda_parts)} Wanda parts)"
+            )
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked if div.visible else Qt.CheckState.Unchecked
+            )
+            item.setData(Qt.ItemDataRole.UserRole, div.division_id)
+            item.setToolTip(
+                f"Source: {div.source_label}\nBefore: {len(div.before_land)} row(s)\n"
+                f"After: {len(div.wanda_parts)} Wanda part(s)"
+            )
+            lst.addItem(item)
+        lst.blockSignals(False)
+
+    def _selected_division(self):
+        lst = getattr(self, 'divisions_list', None)
+        if lst is None:
+            return None
+        item = lst.currentItem()
+        if item is None:
+            return None
+        did = str(item.data(Qt.ItemDataRole.UserRole) or '')
+        for div in getattr(self._project, 'khewat_divisions', []) or []:
+            if div.division_id == did:
+                return div
+        return None
+
+    def _delete_khewat_division(self) -> None:
+        div = self._selected_division()
+        if div is None:
+            return
+        self._push_undo()
+        self._project.khewat_divisions = [
+            d for d in self._project.khewat_divisions if d.division_id != div.division_id
+        ]
+        self._refresh_divisions_list()
+        self._refresh_canvas()
+        self._set_status(f"Removed division: {div.name}")
+
+    def _on_division_toggle_or_select(self, _row: int) -> None:
+        div = self._selected_division()
+        if div is None:
+            return
+        self.division_show_before_cb.blockSignals(True)
+        self.division_show_before_cb.setChecked(div.show_before)
+        self.division_show_before_cb.blockSignals(False)
+        self.division_show_after_cb.blockSignals(True)
+        self.division_show_after_cb.setChecked(div.show_after)
+        self.division_show_after_cb.blockSignals(False)
+
+    def _on_division_visibility_changed(self, item) -> None:
+        did = str(item.data(Qt.ItemDataRole.UserRole) or '')
+        visible = item.checkState() == Qt.CheckState.Checked
+        for div in getattr(self._project, 'khewat_divisions', []) or []:
+            if div.division_id == did:
+                if div.visible != visible:
+                    self._push_undo()
+                    div.visible = visible
+                    self._refresh_canvas()
+                return
+
+    def _on_division_before_toggled(self, checked: bool) -> None:
+        div = self._selected_division()
+        if div is not None and div.show_before != bool(checked):
+            self._push_undo()
+            div.show_before = bool(checked)
+            self._refresh_canvas()
+
+    def _on_division_after_toggled(self, checked: bool) -> None:
+        div = self._selected_division()
+        if div is not None and div.show_after != bool(checked):
+            self._push_undo()
+            div.show_after = bool(checked)
+            self._refresh_canvas()
 
     def _refresh_guides_list(self) -> None:
         if not hasattr(self, 'guides_list'):
@@ -4457,6 +4803,11 @@ class MainWindow(QMainWindow):
             "delete_map_layer": self._delete_map_layer,
             "set_active_map_layer": self._set_active_layer,
             "section_ghost_map": trigger_section("Ghost Map / Offset Copy"),
+            "section_khewat_divisions": trigger_section("Khewat / Wanda (Before-After)"),
+            "load_saved_khewats": self._load_saved_khewats,
+            "import_jeem_excel": self._import_jeem_excel,
+            "add_khewat_division": self._add_khewat_division,
+            "delete_khewat_division": self._delete_khewat_division,
             "add_ghost_overlay": self._add_ghost_overlay,
             "delete_ghost_overlay": self._delete_ghost_overlay,
             "set_ghost_draw_target": self._set_ghost_draw_target,

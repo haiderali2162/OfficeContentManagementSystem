@@ -253,6 +253,49 @@ class GhostOverlay:
 
 
 @dataclass(slots=True)
+class DivisionLandRow:
+    """One before-division land row from a saved khewat or Jeem Excel."""
+
+    square_no: str = ""
+    killa_no: str = ""
+    area_text: str = ""
+    owner_name: str = ""
+
+
+@dataclass(slots=True)
+class DivisionWandaPart:
+    """One after-division land/part row assigned to a Wanda."""
+
+    wanda_no: str = ""
+    wanda_name: str = ""
+    square_no: str = ""
+    killa_no: str = ""  # new/part killa number shown after division
+    part_label: str = ""
+    area_text: str = ""
+    owner_name: str = ""
+    before_killa_no: str = ""  # original killa no for locating on the base map
+
+
+@dataclass(slots=True)
+class KhewatDivisionOverlay:
+    """Saved before/after division data drawn on the Shajra map (Stage D)."""
+
+    division_id: str
+    name: str = "Khewat division"
+    source_kind: str = ""  # saved_khewat|jeem_excel
+    source_label: str = ""
+    location_text: str = ""
+    before_land: list[DivisionLandRow] = field(default_factory=list)
+    wanda_parts: list[DivisionWandaPart] = field(default_factory=list)
+    show_before: bool = True
+    show_after: bool = True
+    visible: bool = True
+    color_before: str = "#2563EB"
+    color_after: str = "#059669"
+    notes: str = ""
+
+
+@dataclass(slots=True)
 class ShajraProject:
     schema_version: int = SCHEMA_VERSION
     metadata: VillageMetadata = field(default_factory=VillageMetadata)
@@ -266,3 +309,4 @@ class ShajraProject:
     layers: list[MapLayer] = field(default_factory=list)
     active_layer_id: str = ""
     ghost_overlays: list[GhostOverlay] = field(default_factory=list)
+    khewat_divisions: list[KhewatDivisionOverlay] = field(default_factory=list)

@@ -1,0 +1,236 @@
+"""Tests for Stage D Khewat/Wanda before-after sources, model, and rendering."""
+
+from __future__ import annotations
+
+import os
+from decimal import Decimal
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from openpyxl import Workbook
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+
+from core.database import Base
+from core.models import NaqshaLandRow, NaqshaRecord, NaqshaJeemSnapshot
+from services import naqsha_jeem_service, naqsha_service
+
+from shajra.models.project import (
+    DivisionLandRow,
+    DivisionWandaPart,
+    KhewatDivisionOverlay,
+    Killa,
+    ShajraProject,
+    Square,
+)
+from shajra.services import jeem_source_service as src
+from shajra.services.project_store import load_project, project_from_dict, project_to_dict, save_project
+from shajra.ui import main_window as mw
+
+
+@pytest.fixture
+def window(monkeypatch, tmp_path):
+    monkeypatch.setattr(mw, "_settings_config_path", lambda: tmp_path / "shajra_settings.json")
+    monkeypatch.setattr(mw, "_shortcuts_config_path", lambda: tmp_path / "shortcuts.json")
+    monkeypatch.setattr(mw, "_recent_config_path", lambda: tmp_path / "shajra_recent.json")
+    app = QApplication.instance() or QApplication([])
+    return mw.MainWindow()
+
+
+def _sample_jeem_workbook() -> Path:
+    return Path(__file__).resolve().parents[1] / "jeem_new_rtl.xlsx"
+
+
+def test_parse_existing_jeem_excel_format():
+    data = src.parse_jeem_excel(_sample_jeem_workbook())
+    assert data["source_kind"] == "jeem_excel"
+    assert len(data["before_owners"]) == 10
+    assert len(data["before_land"]) == 38
+    assert [w["wanda_no"] for w in data["wandas"]] == ["1", "2", "3", "4"]
+    assert [len(w["land_parts"]) for w in data["wandas"]] == [20, 18, 1, 1]
+    assert data["wandas"][0]["land_parts"][0]["killa_no"] == "3/2"
+    assert data["warnings"] == []
+
+    before, parts = src.division_to_model_rows(data)
+    assert len(before) == 38
+    assert len(parts) == 40
+    assert isinstance(parts[0], DivisionWandaPart)
+    assert parts[0].wanda_no == "1"
+    assert parts[0].killa_no == "3/2"
+
+
+def test_parse_ltr_english_jeem_excel(tmp_path):
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Previous status", "", "", "", "", "", "", "Current status", "", "", "", "", ""])
+    ws.append(["Khewat", "Previous owners", "Share", "Malkiat", "Square no", "Killa no", "Area",
+               "Owner name", "Area", "Share", "Square no", "Killa no", "Area"])
+    ws.append(["1", "Owner A", "1/1", "8-18-0", "12", "5", "8-18-0",
+               "Wanda no. 1", "", "", "", "", ""])
+    ws.append(["", "", "", "", "12", "6", "8-18-0",
+               "Owner A", "8-18-0", "1/1", "12", "5/1", "8-18-0"])
+    ws.append(["", "", "", "", "", "", "",
+               "", "", "", "12", "6", "8-18-0"])
+    ws.append(["", "", "", "", "", "", "",
+               "Total", "16-36-0", "", "", "2", "16-36-0"])
+    path = tmp_path / "ltr_jeem.xlsx"
+    wb.save(path)
+    data = src.parse_jeem_excel(path)
+    assert len(data["before_land"]) == 2
+    assert [w["wanda_no"] for w in data["wandas"]] == ["1"]
+    assert len(data["wandas"][0]["land_parts"]) == 2
+    assert data["wandas"][0]["land_parts"][0]["killa_no"] == "5/1"
+
+
+def test_invalid_excel_reports_clear_error(tmp_path):
+    wb = Workbook()
+    wb.active.append(["Unrelated", "sheet"])
+    path = tmp_path / "other.xlsx"
+    wb.save(path)
+    with pytest.raises(src.JeemSourceError, match="Jeem-kind"):
+        src.parse_jeem_excel(path)
+
+
+def test_saved_khewat_snapshot_is_read_only_source(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'naqsha.sqlite3').as_posix()}")
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _record):
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine)
+    isolated = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    monkeypatch.setattr(naqsha_service, "SessionLocal", isolated)
+    monkeypatch.setattr(naqsha_jeem_service, "SessionLocal", isolated)
+    try:
+        with isolated.begin() as session:
+            record = NaqshaRecord(
+                province="Punjab", district="Lahore", tehsil="Model Town",
+                qanoongoi="Q1", mauza="Test Mauza", khewat_no="12",
+            )
+            session.add(record)
+            session.flush()
+            session.add(NaqshaLandRow(
+                record_id=record.id, khewat_no="12", square_no="5",
+                killa_no="1", area_text="8-0-0", area_marla=Decimal("160"),
+            ))
+            snapshot_doc = {
+                "location": {"mauza": "Test Mauza", "khewat_no": "12"},
+                "previous_status": {
+                    "land": [{"square_no": "5", "killa_no": "1", "area_text": "8-0-0"}],
+                    "owners": [],
+                },
+                "wandas": [{
+                    "wanda_no": "1",
+                    "name": "Wanda one",
+                    "owners": [],
+                    "land_parts": [{
+                        "square_no": "5", "killa_no": "1", "part_label": "1/1",
+                        "killa_display": "1/1", "area_text": "4-0-0",
+                    }],
+                }],
+            }
+            import json
+            session.add(NaqshaJeemSnapshot(
+                record_id=record.id, district="Lahore", tehsil="Model Town",
+                qanoongoi="Q1", mauza="Test Mauza", khewat_no="12",
+                snapshot_json=json.dumps(snapshot_doc, ensure_ascii=False),
+            ))
+            rid = record.id
+    finally:
+        engine.dispose()
+
+    listed = src.list_saved_khewats(khewat_no="12", mauza="Test Mauza")
+    assert len(listed) == 1
+    assert listed[0]["id"] == rid
+
+    data = src.load_saved_khewat_division(rid)
+    assert data["source_kind"] == "saved_khewat"
+    assert data["location_text"] == "Test Mauza, 12"
+    assert len(data["before_land"]) == 1
+    assert data["before_land"][0]["killa_no"] == "1"
+    assert len(data["wandas"]) == 1
+    assert data["wandas"][0]["land_parts"][0]["killa_display"] == "1/1"
+
+    before, parts = src.division_to_model_rows(data)
+    assert before[0].killa_no == "1"
+    assert parts[0].killa_no == "1/1"
+    assert parts[0].wanda_no == "1"
+
+
+def test_project_store_round_trip_preserves_divisions(tmp_path):
+    p = ShajraProject()
+    p.khewat_divisions = [KhewatDivisionOverlay(
+        division_id="d1", name="Khewat 244",
+        source_kind="jeem_excel", source_label="jeem_new_rtl.xlsx",
+        before_land=[DivisionLandRow(square_no="138", killa_no="10", area_text="8-18-0")],
+        wanda_parts=[DivisionWandaPart(wanda_no="1", square_no="138", killa_no="10", part_label="10")],
+    )]
+    out = tmp_path / "d.json"
+    save_project(p, out)
+    loaded = load_project(out)
+    assert len(loaded.khewat_divisions) == 1
+    d = loaded.khewat_divisions[0]
+    assert d.name == "Khewat 244"
+    assert d.before_land[0].killa_no == "10"
+    assert d.wanda_parts[0].wanda_no == "1"
+
+    old = project_to_dict(p)
+    old.pop("khewat_divisions", None)
+    assert project_from_dict(old).khewat_divisions == []
+
+
+def test_canvas_draws_before_and_after_division_labels(window):
+    window._project.squares = [Square(
+        number=138, grid_row=0, grid_col=0,
+        killas=[Killa(number="10", row=0, col=0, width_karams=Decimal("20"), height_karams=Decimal("20"))],
+    )]
+    div = KhewatDivisionOverlay(
+        division_id="d1", name="Khewat 244",
+        before_land=[DivisionLandRow(square_no="138", killa_no="10", area_text="8-18-0")],
+        wanda_parts=[DivisionWandaPart(wanda_no="1", square_no="138", killa_no="10/1", before_killa_no="10")],
+    )
+    window._project.khewat_divisions = [div]
+    window._refresh_canvas()
+    all_text = [i.text() for i in window.canvas._scene.items() if hasattr(i, 'text')]
+    assert any("B:10" in t for t in all_text)
+    assert any("W1:10/1" in t for t in all_text)
+
+    div.show_before = False
+    window._refresh_canvas()
+    before_off = [i.text() for i in window.canvas._scene.items() if hasattr(i, 'text')]
+    assert not any("B:10" in t for t in before_off)
+    assert any("W1:10/1" in t for t in before_off)
+
+
+def test_ui_adds_division_from_excel_source(window):
+    data = src.parse_jeem_excel(_sample_jeem_workbook())
+    window._set_division_data(data)
+    window.division_name_input.setText("Jeem sample")
+    window._add_khewat_division()
+    assert len(window._project.khewat_divisions) == 1
+    assert window.divisions_list.count() == 1
+    div = window._project.khewat_divisions[0]
+    assert div.name == "Jeem sample"
+    assert len(div.before_land) == 38
+    assert len(div.wanda_parts) == 40
+    assert window.divisions_list.currentItem().checkState() == Qt.CheckState.Checked
+    assert window.division_show_before_cb.isChecked()
+    assert window.division_show_after_cb.isChecked()
+
+    window._on_division_visibility_changed(window.divisions_list.currentItem())
+    assert div.visible is True
+    window.divisions_list.currentItem().setCheckState(Qt.CheckState.Unchecked)
+    assert div.visible is False
+    window.divisions_list.currentItem().setCheckState(Qt.CheckState.Checked)
+    assert div.visible is True
+
+    window._delete_khewat_division()
+    assert window._project.khewat_divisions == []
+    assert window.divisions_list.count() == 0

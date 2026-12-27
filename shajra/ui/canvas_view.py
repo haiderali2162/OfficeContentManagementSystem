@@ -84,6 +84,8 @@ class ShajraCanvasView(QGraphicsView):
         self.draft_corridor_redo: list[dict] = []
         self._draft_corridor_mouse = None  # (x,y) scene coords for rubber-band preview
         self.corridor_callback = None  # callable(dict)
+        self.corridor_selection_callback = None  # callable(int|None)
+        self.selected_corridor_index: int | None = None
         self.corridor_impact_overlays: list[tuple[float, float, str]] = []
         self.selected_symbol_index: int | None = None
         self.symbol_callback = None  # callable(int|None)
@@ -380,6 +382,8 @@ class ShajraCanvasView(QGraphicsView):
         self._draw_ghost_overlays(project)
         self._draw_symbols(project)
         self._draw_corridors(project)
+        self._draw_selected_corridor_highlight(project)
+        self._draw_khewat_divisions(project)
         self._draw_labels(project)
         self._draw_symbol_selection(project)
         self._draw_draft_line()
@@ -469,7 +473,7 @@ class ShajraCanvasView(QGraphicsView):
                 t.setBrush(color)
                 f = QFont(); f.setPointSizeF(7); t.setFont(f)
                 t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
-                t.setPos(x + dx, y + dy - 10)
+                t.setPos(float(x) + dx, float(y) + dy - 10)
                 self._scene.addItem(t)
 
             def draw_poly(points, close=True):
@@ -549,10 +553,10 @@ class ShajraCanvasView(QGraphicsView):
 
             if source_type == 'corridor':
                 idx = getattr(ghost, 'source_corridor_index', None)
-                corridors = list(getattr(project, 'corridors', None) or [])
-                if idx is None or not (0 <= int(idx) < len(corridors)):
+                entries = self._corridor_entries(project)
+                if idx is None or not (0 <= int(idx) < len(entries)):
                     continue
-                c = corridors[int(idx)]
+                _kind, c = entries[int(idx)]
                 pts = corridor_points_xy(c)
                 if len(pts) >= 2:
                     for strip in corridor_strip_polygons(c):
@@ -864,20 +868,223 @@ class ShajraCanvasView(QGraphicsView):
             return cx < (sw - d)
         return False
 
+    _CORRIDOR_TYPES = {"road", "stream", "sam", "drainage", "other"}
+
+    def _corridor_entries(self, project: ShajraProject) -> list[tuple[str, object]]:
+        """Return selectable corridors in the same order as the Corridors list.
+
+        Each entry is ``('corridor', CorridorFeature)`` or
+        ``('symbol', VillageSymbol)``, matching MainWindow._corridor_entries().
+        """
+        from shajra.services.corridor_service import corridor_from_symbol
+        entries: list[tuple[str, object]] = []
+        for c in (getattr(project, 'corridors', []) or []):
+            if bool(getattr(c, 'active', True)):
+                entries.append(('corridor', c))
+        for sym in (getattr(project, 'symbols', []) or []):
+            notes = str(getattr(sym, 'notes', '') or '')
+            sym_type = str(getattr(sym, 'symbol_type', '') or '').strip().lower()
+            if notes.startswith('width=') or sym_type in self._CORRIDOR_TYPES:
+                cf = corridor_from_symbol(sym)
+                if cf is not None:
+                    entries.append(('symbol', cf))
+        return entries
+
+    def _hit_test_corridor(self, project: ShajraProject, scene_x: float, scene_y: float) -> int | None:
+        """Return the index in _corridor_entries() whose strip/centerline contains the point."""
+        from shajra.services.corridor_service import (
+            corridor_points_xy,
+            corridor_strip_polygons,
+        )
+        entries = self._corridor_entries(project)
+        best_idx: int | None = None
+        best_dist = 1e18
+        for idx, (_kind, feat) in enumerate(entries):
+            if not self._layer_is_visible(project, getattr(feat, 'layer_id', '')):
+                continue
+            pts = corridor_points_xy(feat)
+            if len(pts) < 2:
+                continue
+            strips = corridor_strip_polygons(feat)
+            if any(point_in_polygon((Decimal(str(scene_x)), Decimal(str(scene_y))), strip) for strip in strips):
+                return idx
+            # Fall back to a small tolerance around the centerline so thin corridors stay clickable.
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                ax, ay, bx, by = float(ax), float(ay), float(bx), float(by)
+                vx, vy = bx - ax, by - ay
+                denom = vx * vx + vy * vy
+                t = 0.0 if denom == 0 else max(0.0, min(1.0, ((scene_x - ax) * vx + (scene_y - ay) * vy) / denom))
+                cx, cy = ax + t * vx, ay + t * vy
+                d = ((scene_x - cx) ** 2 + (scene_y - cy) ** 2) ** 0.5
+                if d < best_dist:
+                    best_dist = d
+                    best_idx = idx
+        return best_idx if best_dist <= 4.0 else None
+
+    def _khewat_killa_lookup(self, project: ShajraProject) -> tuple[dict, dict]:
+        """Map (square, killa) and killa-only keys to (cx, cy, outline)."""
+        grid = project.grid
+        by_key: dict[tuple[str, str], tuple[float, float, list[tuple[float, float]]]] = {}
+        by_killa_only: dict[str, list[tuple[float, float, list[tuple[float, float]]]]] = {}
+        for square in project.squares:
+            sx = float(square.grid_col) * float(grid.square_width_karams)
+            sy = float(square.grid_row) * float(grid.square_height_karams)
+            for k in square.killas:
+                ox, oy = killa_origin_karams(k, grid)
+                poly = killa_polygon_points(k, grid)
+                if poly and len(poly) >= 3:
+                    xs = [float(p[0]) for p in poly]
+                    ys = [float(p[1]) for p in poly]
+                    cx = sx + (min(xs) + max(xs)) / 2.0
+                    cy = sy + (min(ys) + max(ys)) / 2.0
+                    outline = [(sx + float(p[0]), sy + float(p[1])) for p in poly]
+                else:
+                    cx = sx + float(ox) + float(k.width_karams) / 2.0
+                    cy = sy + float(oy) + float(k.height_karams) / 2.0
+                    x0, y0 = sx + float(ox), sy + float(oy)
+                    x1, y1 = x0 + float(k.width_karams), y0 + float(k.height_karams)
+                    outline = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                entry = (cx, cy, outline)
+                by_key[(str(square.number), str(k.number))] = entry
+                by_killa_only.setdefault(str(k.number), []).append(entry)
+        return by_key, by_killa_only
+
+    def _draw_khewat_divisions(self, project: ShajraProject) -> None:
+        """Draw before/after division labels and Wanda numbers on base killas."""
+        divisions = list(getattr(project, 'khewat_divisions', None) or [])
+        if not divisions:
+            return
+        by_key, by_killa_only = self._khewat_killa_lookup(project)
+
+        def locate(square_no: str, killa_no: str):
+            key = (str(square_no or ''), str(killa_no or ''))
+            if key in by_key:
+                return by_key[key]
+            candidates = list(by_killa_only.get(str(killa_no or ''), []))
+            if key[0] and not candidates and '/' in key[1]:
+                candidates = list(by_killa_only.get(key[1].split('/')[0], []))
+            return candidates[0] if len(candidates) == 1 else None
+
+        def add_outline(outline, color: QColor, dashed: bool, width: float):
+            pen = QPen(color, width)
+            pen.setCosmetic(True)
+            if dashed:
+                pen.setStyle(Qt.PenStyle.DashLine)
+            fill = QBrush(QColor(color.red(), color.green(), color.blue(), 28))
+            item = QGraphicsPolygonItem(QPolygonF([QPointF(x, y) for x, y in outline]))
+            item.setPen(pen)
+            item.setBrush(fill)
+            self._scene.addItem(item)
+
+        def add_text(x: float, y: float, text: str, color: QColor, size: float = 6.0):
+            t = QGraphicsSimpleTextItem(text)
+            t.setBrush(color)
+            f = QFont()
+            f.setPointSizeF(size)
+            f.setBold(True)
+            t.setFont(f)
+            t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            t.setPos(x, y)
+            self._scene.addItem(t)
+
+        for div in divisions:
+            if not bool(getattr(div, 'visible', True)):
+                continue
+            color_before = QColor(getattr(div, 'color_before', '#2563EB') or '#2563EB')
+            color_after = QColor(getattr(div, 'color_after', '#059669') or '#059669')
+            if not color_before.isValid():
+                color_before = QColor('#2563EB')
+            if not color_after.isValid():
+                color_after = QColor('#059669')
+            unmatched: list[str] = []
+            if bool(getattr(div, 'show_before', True)):
+                for row in getattr(div, 'before_land', []) or []:
+                    sq = str(getattr(row, 'square_no', '') or '')
+                    kn = str(getattr(row, 'killa_no', '') or '')
+                    hit = locate(sq, kn)
+                    if hit is None:
+                        unmatched.append(f"Before {sq}/{kn}")
+                        continue
+                    cx, cy, outline = hit
+                    add_outline(outline, color_before, True, 1.4)
+                    area = str(getattr(row, 'area_text', '') or '')
+                    add_text(cx - 8, cy - 4, f"B:{kn}" + (f" ({area})" if area else ""), color_before)
+            if bool(getattr(div, 'show_after', True)):
+                offsets: dict[tuple[float, float], int] = {}
+                for part in getattr(div, 'wanda_parts', []) or []:
+                    sq = str(getattr(part, 'square_no', '') or '')
+                    base_kn = str(getattr(part, 'before_killa_no', '') or '')
+                    new_kn = str(getattr(part, 'killa_no', '') or '')
+                    hit = locate(sq, base_kn) if base_kn else locate(sq, new_kn)
+                    if hit is None and '/' in new_kn:
+                        hit = locate(sq, new_kn.split('/')[0])
+                    if hit is None:
+                        unmatched.append(f"W{getattr(part, 'wanda_no', '')} {sq}/{new_kn}")
+                        continue
+                    cx, cy, outline = hit
+                    add_outline(outline, color_after, False, 1.8)
+                    n = offsets.get((cx, cy), 0)
+                    offsets[(cx, cy)] = n + 1
+                    wanda_no = str(getattr(part, 'wanda_no', '') or '')
+                    add_text(cx - 12, cy + 2 + n * 8, f"W{wanda_no}:{new_kn}", color_after)
+            if unmatched:
+                rect = self._scene.itemsBoundingRect()
+                x = rect.left() + 6.0
+                y = rect.top() + 6.0
+                add_text(x, y, f"{getattr(div, 'name', 'Division')} — {len(unmatched)} unmatched killa(s):", color_after, 6.0)
+                for line in unmatched[:10]:
+                    y += 7.0
+                    add_text(x, y, line, color_after, 5.0)
+
+    def _draw_selected_corridor_highlight(self, project: ShajraProject) -> None:
+        """Highlight the currently selected corridor on the canvas."""
+        from shajra.services.corridor_service import (
+            corridor_points_xy,
+            corridor_strip_polygons,
+        )
+        idx = getattr(self, 'selected_corridor_index', None)
+        entries = self._corridor_entries(project)
+        if idx is None or not (0 <= int(idx) < len(entries)):
+            return
+        _kind, feat = entries[int(idx)]
+        if not self._layer_is_visible(project, getattr(feat, 'layer_id', '')):
+            return
+        pts = corridor_points_xy(feat)
+        if len(pts) < 2:
+            return
+        highlight = QColor('#0EA5E9')
+        pen = QPen(highlight, 3.0)
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.PenStyle.SolidLine)
+        fill = QBrush(QColor(14, 165, 233, 45))
+        for strip in corridor_strip_polygons(feat):
+            poly = QPolygonF([QPointF(float(p[0]), float(p[1])) for p in strip])
+            item = QGraphicsPolygonItem(poly)
+            item.setPen(pen)
+            item.setBrush(fill)
+            self._scene.addItem(item)
+        center_pen = QPen(QColor('#0369A1'), 2.0)
+        center_pen.setCosmetic(True)
+        center_pen.setStyle(Qt.PenStyle.DashLine)
+        for (a, b) in zip(pts, pts[1:]):
+            line = QGraphicsLineItem(float(a[0]), float(a[1]), float(b[0]), float(b[1]))
+            line.setPen(center_pen)
+            self._scene.addItem(line)
+        for (x, y) in pts:
+            dot = QGraphicsEllipseItem(float(x) - 1.6, float(y) - 1.6, 3.2, 3.2)
+            dot.setPen(QPen(QColor('#0369A1')))
+            dot.setBrush(QBrush(highlight))
+            self._scene.addItem(dot)
+
     def _draw_corridors(self, project: ShajraProject) -> None:
         from shajra.services.corridor_service import (
             corridor_area_sq_karams,
             corridor_edge_polylines,
-            corridor_from_symbol,
             corridor_points_xy,
             corridor_strip_polygons,
         )
         from core.area_engine import AreaSettings, LandArea
-        corridors = [c for c in (getattr(project, 'corridors', []) or []) if bool(getattr(c, 'active', True))]
-        for sym in (getattr(project, 'symbols', []) or []):
-            cf = corridor_from_symbol(sym)
-            if cf is not None:
-                corridors.append(cf)
+        corridors = [feat for _kind, feat in self._corridor_entries(project)]
         for c in corridors:
             if not self._layer_is_visible(project, getattr(c, 'layer_id', '')):
                 continue
@@ -1941,6 +2148,14 @@ class ShajraCanvasView(QGraphicsView):
                             self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
                             event.accept(); return
                 event.accept(); return
+            ci = self._hit_test_corridor(project, float(pos.x()), float(pos.y()))
+            if ci is not None:
+                if ci != self.selected_corridor_index:
+                    self.selected_corridor_index = ci
+                    if self.corridor_selection_callback:
+                        self.corridor_selection_callback(ci)
+                self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+                return
         for square in project.squares:
             x0 = float(square.grid_col) * float(project.grid.square_width_karams)
             y0 = float(square.grid_row) * float(project.grid.square_height_karams)

@@ -14,7 +14,10 @@ from typing import Any
 from shajra.models.project import (
     CorridorFeature,
     CorridorPoint,
+    DivisionLandRow,
+    DivisionWandaPart,
     GhostOverlay,
+    KhewatDivisionOverlay,
     GridSettings,
     Killa,
     MapGuide,
@@ -274,6 +277,53 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             notes=str(g.get("notes", "") or ""),
         ))
 
+    khewat_divisions: list[KhewatDivisionOverlay] = []
+    for d in data.get("khewat_divisions") or []:
+        if not isinstance(d, dict):
+            continue
+        did = str(d.get("division_id", "") or "").strip()
+        if not did:
+            continue
+        before_land = [
+            DivisionLandRow(
+                square_no=str(r.get("square_no", "") or ""),
+                killa_no=str(r.get("killa_no", "") or ""),
+                area_text=str(r.get("area_text", "") or ""),
+                owner_name=str(r.get("owner_name", "") or ""),
+            )
+            for r in (d.get("before_land") or [])
+            if isinstance(r, dict)
+        ]
+        wanda_parts = [
+            DivisionWandaPart(
+                wanda_no=str(r.get("wanda_no", "") or ""),
+                wanda_name=str(r.get("wanda_name", "") or ""),
+                square_no=str(r.get("square_no", "") or ""),
+                killa_no=str(r.get("killa_no", "") or ""),
+                part_label=str(r.get("part_label", "") or ""),
+                area_text=str(r.get("area_text", "") or ""),
+                owner_name=str(r.get("owner_name", "") or ""),
+                before_killa_no=str(r.get("before_killa_no", "") or ""),
+            )
+            for r in (d.get("wanda_parts") or [])
+            if isinstance(r, dict)
+        ]
+        khewat_divisions.append(KhewatDivisionOverlay(
+            division_id=did,
+            name=str(d.get("name", "Khewat division") or "Khewat division"),
+            source_kind=str(d.get("source_kind", "") or ""),
+            source_label=str(d.get("source_label", "") or ""),
+            location_text=str(d.get("location_text", "") or ""),
+            before_land=before_land,
+            wanda_parts=wanda_parts,
+            show_before=bool(d.get("show_before", True)),
+            show_after=bool(d.get("show_after", True)),
+            visible=bool(d.get("visible", True)),
+            color_before=str(d.get("color_before", "#2563EB") or "#2563EB"),
+            color_after=str(d.get("color_after", "#059669") or "#059669"),
+            notes=str(d.get("notes", "") or ""),
+        ))
+
     return ShajraProject(
         schema_version=version,
         metadata=metadata,
@@ -287,6 +337,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
         layers=layers,
         active_layer_id=active_layer_id,
         ghost_overlays=ghost_overlays,
+        khewat_divisions=khewat_divisions,
     )
 
 
