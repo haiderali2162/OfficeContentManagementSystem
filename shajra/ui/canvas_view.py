@@ -101,6 +101,11 @@ class ShajraCanvasView(QGraphicsView):
         self._drag_last_scene = None
         self.symbol_drag_start_callback = None  # callable(int)
         self.symbol_drag_end_callback = None  # callable(int)
+        # Khewat/Wanda schematic drag (additive)
+        self._schematic_blocks: list[dict] = []
+        self._drag_division_id: str | None = None
+        self._drag_division_last_scene = None
+        self.division_drag_callback = None  # callable(str|None)
         self.selected_vertex_index: int | None = None
         self._drag_vertex_index: int | None = None
         self.vertex_insert_enabled = False
@@ -1055,6 +1060,7 @@ class ShajraCanvasView(QGraphicsView):
     def _draw_khewat_division_schematics(self, project: ShajraProject, divisions: list) -> None:
         """Draw before/after schematic squares for division-specific killas."""
         from shajra.services.geometry_service import generate_killas_for_square
+        self._schematic_blocks = []
 
         grid = project.grid
         template = generate_killas_for_square(0, grid)
@@ -1151,7 +1157,18 @@ class ShajraCanvasView(QGraphicsView):
             off_y = float(getattr(div, 'schematic_offset_y_karam', 0) or 0)
             origin_x = x + off_x
             origin_y = start_y + off_y
-            add_text(origin_x, origin_y - 12.0, f"{getattr(div, 'name', 'Division')} ({getattr(div, 'source_label', '')})", QColor('#111827'), 7.0, True)
+            title = f"{getattr(div, 'name', 'Division')} ({getattr(div, 'source_label', '')})  [drag to move]"
+            add_text(origin_x, origin_y - 12.0, title, QColor('#111827'), 7.0, True)
+            # Drag handle area (title + schematic block) for direct repositioning.
+            block_w = max(float(sq_w) * (2 if bool(getattr(div, 'show_before', True)) and bool(getattr(div, 'show_after', True)) else 1), 120.0)
+            block_h = float(sq_h) + 22.0
+            self._schematic_blocks.append({
+                'division_id': str(getattr(div, 'division_id', '') or ''),
+                'x': float(origin_x),
+                'y': float(origin_y - 14.0),
+                'w': float(block_w),
+                'h': float(block_h),
+            })
             block_y = origin_y
             max_block_h = sq_h + 18.0
             for sq_no in square_nos:
@@ -1694,6 +1711,22 @@ class ShajraCanvasView(QGraphicsView):
             self._update_snap_indicator(pos)
         except Exception:
             pass
+        # Drag Khewat/Wanda division schematic by delta in scene karams.
+        if self._drag_division_id is not None:
+            project = getattr(self, '_project', None)
+            if project is not None and self._drag_division_last_scene is not None:
+                pos_s = self._event_scene_position(event)
+                dx = float(pos_s.x()) - self._drag_division_last_scene[0]
+                dy = float(pos_s.y()) - self._drag_division_last_scene[1]
+                for div in getattr(project, 'khewat_divisions', []) or []:
+                    if str(getattr(div, 'division_id', '')) == self._drag_division_id:
+                        div.schematic_offset_x_karam += Decimal(str(dx))
+                        div.schematic_offset_y_karam += Decimal(str(dy))
+                        break
+                self._drag_division_last_scene = (float(pos_s.x()), float(pos_s.y()))
+                self.render_project(project, getattr(self, '_measurement_unit', 'karams'), getattr(self, '_show_measurements', True))
+            return
+
         # Drag persistent guide line
         if self._drag_guide_index is not None:
             project = getattr(self, '_project', None)
@@ -1967,6 +2000,13 @@ class ShajraCanvasView(QGraphicsView):
             self._end_pan()
             event.accept()
             return
+        if self._drag_division_id is not None:
+            self._drag_division_id = None
+            self._drag_division_last_scene = None
+            if self.division_drag_callback:
+                self.division_drag_callback(None)
+            event.accept()
+            return
         if self._drag_guide_index is not None:
             idx = self._drag_guide_index
             self._drag_guide_index = None
@@ -2098,6 +2138,31 @@ class ShajraCanvasView(QGraphicsView):
                 self._drag_guide_index = gi
                 if self.guide_drag_start_callback:
                     self.guide_drag_start_callback(gi)
+                self.viewport().update()
+                event.accept()
+                return
+
+        # Direct drag-to-move for Khewat/Wanda division schematics (select/move tools only).
+        if not any((
+            getattr(self, 'point_placement_enabled', False),
+            getattr(self, 'line_drawing_enabled', False),
+            getattr(self, 'text_placement_enabled', False),
+            getattr(self, 'corridor_drawing_enabled', False),
+            getattr(self, 'vertex_insert_enabled', False),
+            getattr(self, 'vertex_delete_enabled', False),
+            getattr(self, 'symbol_move_enabled', False),
+        )):
+            hit_div = None
+            for blk in reversed(getattr(self, '_schematic_blocks', []) or []):
+                if (blk['x'] <= float(pos.x()) <= blk['x'] + blk['w'] and
+                        blk['y'] <= float(pos.y()) <= blk['y'] + blk['h']):
+                    hit_div = blk['division_id']
+                    break
+            if hit_div is not None:
+                self._drag_division_id = hit_div
+                self._drag_division_last_scene = (float(pos.x()), float(pos.y()))
+                if self.division_drag_callback:
+                    self.division_drag_callback(hit_div)
                 self.viewport().update()
                 event.accept()
                 return
@@ -2532,12 +2597,11 @@ class ShajraCanvasView(QGraphicsView):
         hide_empty = bool(getattr(self, 'hide_empty_killas', False))
         effective_hide = bool(getattr(self, '_effective_hide_empty_for_square', hide_empty))
         show_sq_each = bool(getattr(self, 'square_no_on_each_killa', False))
-        candidate_killas = list(getattr(self, '_visible_killas_for_square', []) or [])
-        if not candidate_killas:
-            candidate_killas = list(square.killas)
+        visible_killas = list(getattr(self, '_visible_killas_for_square', []) or [])
+        candidate_killas = visible_killas if visible_killas else list(square.killas)
         target_killas: list[Killa] = []
-        if effective_hide and show_sq_each and candidate_killas:
-            target_killas = candidate_killas
+        if effective_hide and show_sq_each and visible_killas:
+            target_killas = visible_killas
         else:
             preferred = None
             for k in candidate_killas:

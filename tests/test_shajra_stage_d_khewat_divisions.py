@@ -259,6 +259,24 @@ def test_hide_empty_killas_and_number_size_options(window):
     assert any(t.strip() == "1" for t in texts2)
 
 
+def test_hide_empty_global_does_not_repeat_square_number_without_visible_killas(window):
+    window._project.squares = [Square(
+        number=1, grid_row=0, grid_col=0,
+        killas=[
+            Killa(number="1", row=0, col=0, width_karams=Decimal("40"), height_karams=Decimal("40")),
+            Killa(number="2", row=0, col=1, width_karams=Decimal("40"), height_karams=Decimal("40")),
+        ],
+    )]
+    window._project.khewat_divisions = []
+    window.canvas.hide_empty_killas = True
+    window.canvas.hide_empty_killas_global = True
+    window.canvas.square_no_on_each_killa = True
+    window._refresh_canvas()
+    texts = [i.text() for i in window.canvas._scene.items() if hasattr(i, 'text')]
+    assert sum(1 for t in texts if t.strip() == "1") <= 1
+    assert "2" not in texts
+
+
 def test_saved_khewat_list_filters_by_mauza_and_search(window, monkeypatch):
     records = [
         {"id": 1, "mauza": "Alpha", "khewat_no": "10", "khatoni_no": "1", "qanoongoi": "Q", "label": "#1 | Alpha / Khewat 10"},
@@ -341,3 +359,44 @@ def test_empty_canvas_meta_overlay_does_not_grow(window):
     assert abs(r2.top() - r3.top()) < 1.0
     assert abs(r1.height() - r2.height()) < 1.0
     assert abs(r2.height() - r3.height()) < 1.0
+
+
+def test_dragging_division_schematic_updates_offsets_and_inputs(window):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    window._project.squares = [Square(
+        number=1, grid_row=0, grid_col=0,
+        killas=[Killa(number="1", row=0, col=0, width_karams=Decimal("40"), height_karams=Decimal("40"))],
+    )]
+    window._project.khewat_divisions = [KhewatDivisionOverlay(
+        division_id="d", name="D",
+        before_land=[DivisionLandRow(square_no="1", killa_no="1", area_text="1-0-0")],
+    )]
+    window._refresh_divisions_list()
+    window.canvas.show()
+    window.canvas.resetTransform()
+    window.canvas._zoom = 1.0
+    window._refresh_canvas()
+    assert window.canvas._schematic_blocks
+    blk = window.canvas._schematic_blocks[0]
+    start_scene = QPointF(blk["x"] + blk["w"] / 2, blk["y"] + 6.0)
+    end_scene = QPointF(start_scene.x() + 12.0, start_scene.y() - 7.0)
+    start_vp = window.canvas.mapFromScene(start_scene)
+    end_vp = window.canvas.mapFromScene(end_scene)
+    press = QMouseEvent(QMouseEvent.Type.MouseButtonPress, start_vp,
+                        Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.canvas.mousePressEvent(press)
+    assert window.canvas._drag_division_id == "d"
+    move = QMouseEvent(QMouseEvent.Type.MouseMove, end_vp,
+                       Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.canvas.mouseMoveEvent(move)
+    release = QMouseEvent(QMouseEvent.Type.MouseButtonRelease, end_vp,
+                          Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    window.canvas.mouseReleaseEvent(release)
+    assert window.canvas._drag_division_id is None
+    div = window._project.khewat_divisions[0]
+    assert div.schematic_offset_x_karam == Decimal("12")
+    assert div.schematic_offset_y_karam == Decimal("-7")
+    assert window.division_offset_x_input.value() == 12.0
+    assert window.division_offset_y_input.value() == -7.0

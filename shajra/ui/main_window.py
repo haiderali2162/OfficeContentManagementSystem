@@ -499,6 +499,7 @@ class MainWindow(QMainWindow):
         self.canvas.symbol_callback = self._on_canvas_symbol
         self.canvas.symbol_drag_start_callback = self._on_symbol_drag_start
         self.canvas.symbol_drag_end_callback = self._on_symbol_drag_end
+        self.canvas.division_drag_callback = self._on_division_drag
         self._shortcuts = _load_shortcuts()
         self._ui_settings = _load_ui_settings()
         self._shortcut_bindings: list[QShortcut] = []
@@ -4721,8 +4722,35 @@ class MainWindow(QMainWindow):
         div.schematic_offset_x_karam = Decimal(str(self.division_offset_x_input.value()))
         div.schematic_offset_y_karam = Decimal(str(self.division_offset_y_input.value()))
         self._refresh_canvas()
-        self._mark_unsaved()
+        self._update_window_title()
         self._set_status(f"Division schematic position updated: {div.name}")
+
+    def _on_division_drag(self, division_id: str | None) -> None:
+        """Sync position inputs/undo state with direct schematic drag on canvas."""
+        if division_id is not None:
+            self._push_undo()
+            lst = getattr(self, 'divisions_list', None)
+            if lst is not None:
+                for row in range(lst.count()):
+                    if str(lst.item(row).data(Qt.ItemDataRole.UserRole) or '') == division_id:
+                        lst.blockSignals(True)
+                        lst.setCurrentRow(row)
+                        lst.blockSignals(False)
+                        self._on_division_toggle_or_select(row)
+                        break
+            self._set_status("Dragging division schematic")
+            return
+        div = self._selected_division()
+        if div is not None and hasattr(self, 'division_offset_x_input'):
+            self.division_offset_x_input.blockSignals(True)
+            self.division_offset_x_input.setValue(float(getattr(div, 'schematic_offset_x_karam', 0) or 0))
+            self.division_offset_x_input.blockSignals(False)
+        if div is not None and hasattr(self, 'division_offset_y_input'):
+            self.division_offset_y_input.blockSignals(True)
+            self.division_offset_y_input.setValue(float(getattr(div, 'schematic_offset_y_karam', 0) or 0))
+            self.division_offset_y_input.blockSignals(False)
+        self._update_window_title()
+        self._set_status("Division schematic position updated")
 
     def _on_division_visibility_changed(self, item) -> None:
         did = str(item.data(Qt.ItemDataRole.UserRole) or '')
