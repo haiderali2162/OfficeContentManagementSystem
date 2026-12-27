@@ -292,6 +292,8 @@ class KhewatDivisionOverlay:
     visible: bool = True
     color_before: str = "#2563EB"
     color_after: str = "#059669"
+    schematic_offset_x_karam: Decimal = Decimal("0")
+    schematic_offset_y_karam: Decimal = Decimal("0")
     notes: str = ""
 
 

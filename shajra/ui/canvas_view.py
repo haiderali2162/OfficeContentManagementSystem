@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
@@ -94,6 +94,7 @@ class ShajraCanvasView(QGraphicsView):
         self.killa_number_font_size: float = 7.0
         self.numbers_fixed_screen_size: bool = True
         self.hide_empty_killas: bool = False
+        self.hide_empty_killas_global: bool = False
         self.square_no_on_each_killa: bool = False
         self.symbol_move_enabled = False
         self._drag_symbol_index: int | None = None
@@ -417,10 +418,11 @@ class ShajraCanvasView(QGraphicsView):
     def _draw_meta_overlay(self, project: ShajraProject) -> None:
         rect = self._scene.itemsBoundingRect()
         if rect.isNull():
-            rect = self._scene.sceneRect()
+            # Use stable origin when canvas is empty; never use stale sceneRect (it grows on re-render).
+            rect = QRectF(0.0, 0.0, float(project.grid.square_width_karams), float(project.grid.square_height_karams))
         x = rect.x()
-        top = rect.y() - 60
-        bottom = rect.y() + rect.height() + 10
+        top = rect.y() - 40
+        bottom = rect.y() + rect.height() + 8
         m = project.metadata
         title = f"Village: {m.village or '-'} | Hadbast: {m.hadbast_no or '-'} | Tehsil: {m.tehsil or '-'} | District: {m.district or '-'}"
         title_item = QGraphicsSimpleTextItem(title)
@@ -1145,13 +1147,17 @@ class ShajraCanvasView(QGraphicsView):
             if not square_nos:
                 continue
 
-            add_text(x, start_y - 12.0, f"{getattr(div, 'name', 'Division')} ({getattr(div, 'source_label', '')})", QColor('#111827'), 7.0, True)
-            block_y = start_y
+            off_x = float(getattr(div, 'schematic_offset_x_karam', 0) or 0)
+            off_y = float(getattr(div, 'schematic_offset_y_karam', 0) or 0)
+            origin_x = x + off_x
+            origin_y = start_y + off_y
+            add_text(origin_x, origin_y - 12.0, f"{getattr(div, 'name', 'Division')} ({getattr(div, 'source_label', '')})", QColor('#111827'), 7.0, True)
+            block_y = origin_y
             max_block_h = sq_h + 18.0
             for sq_no in square_nos:
                 show_before = bool(getattr(div, 'show_before', True))
                 show_after = bool(getattr(div, 'show_after', True))
-                cur_x = x
+                cur_x = origin_x
                 if show_before:
                     ox = cur_x
                     draw_square_frame(ox, block_y, sq_no, 'Before', color_before)
@@ -2464,15 +2470,21 @@ class ShajraCanvasView(QGraphicsView):
 
         hide_empty = bool(getattr(self, 'hide_empty_killas', False))
         visible_killas = []
+        # Only hide empty killas when this square has at least one content killa
+        # (e.g. division reference/symbol/label/name). Prevents blank normal squares.
+        # "Global" option allows hiding even when no content markers exist.
+        has_any_content = any(self._killa_has_content(project, square, k) for k in square.killas)
+        effective_hide = hide_empty and (has_any_content or bool(getattr(self, 'hide_empty_killas_global', False)))
         # Draw killas (if any). For partial/empty squares, just draw outline.
         for killa in square.killas:
             if self._killa_is_cut(square, killa, grid):
                 continue
-            if hide_empty and not self._killa_has_content(project, square, killa):
+            if effective_hide and not self._killa_has_content(project, square, killa):
                 continue
             visible_killas.append(killa)
             self._draw_killa(square, killa, grid, x0, y0, killa_pen, project, measurement_unit, show_measurements)
         self._visible_killas_for_square = visible_killas
+        self._effective_hide_empty_for_square = effective_hide
 
         # Square outline on top.
         self._scene.addRect(x0, y0, w, h, square_pen)
@@ -2518,12 +2530,13 @@ class ShajraCanvasView(QGraphicsView):
 
         # Square number label: place in killa 13 (center) when present.
         hide_empty = bool(getattr(self, 'hide_empty_killas', False))
+        effective_hide = bool(getattr(self, '_effective_hide_empty_for_square', hide_empty))
         show_sq_each = bool(getattr(self, 'square_no_on_each_killa', False))
         candidate_killas = list(getattr(self, '_visible_killas_for_square', []) or [])
         if not candidate_killas:
             candidate_killas = list(square.killas)
         target_killas: list[Killa] = []
-        if hide_empty and show_sq_each and candidate_killas:
+        if effective_hide and show_sq_each and candidate_killas:
             target_killas = candidate_killas
         else:
             preferred = None
@@ -2547,7 +2560,7 @@ class ShajraCanvasView(QGraphicsView):
                 ox, oy = killa_origin_karams(target_killa, grid)
                 lx = x0 + float(ox) + float(target_killa.width_karams) / 2 - 4
                 ly = y0 + float(oy) + float(target_killa.height_karams) / 2 - 10
-                if hide_empty and show_sq_each and len(target_killas) > 1:
+                if effective_hide and show_sq_each and len(target_killas) > 1:
                     ly = y0 + float(oy) + 2
                 label = QGraphicsSimpleTextItem(str(square.number))
                 label.setBrush(QColor(grid.square_line_color))

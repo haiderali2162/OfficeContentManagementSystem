@@ -317,6 +317,7 @@ def _load_ui_settings() -> dict[str, object]:
         "square_number_size": 9.0,
         "numbers_fixed_screen_size": True,
         "hide_empty_killas": False,
+        "hide_empty_killas_global": False,
         "square_no_on_each_killa": False,
     }
     try:
@@ -336,7 +337,7 @@ def _load_ui_settings() -> dict[str, object]:
                                 defaults[key] = val
                         except Exception:
                             pass
-                for key in ("numbers_fixed_screen_size", "hide_empty_killas", "square_no_on_each_killa"):
+                for key in ("numbers_fixed_screen_size", "hide_empty_killas", "hide_empty_killas_global", "square_no_on_each_killa"):
                     if key in raw:
                         defaults[key] = bool(raw[key])
     except Exception:
@@ -1153,6 +1154,25 @@ class MainWindow(QMainWindow):
         division_opts_row.addWidget(self.division_show_after_cb)
         division_opts_row.addWidget(del_division_btn)
         division_layout.addLayout(division_opts_row)
+        pos_row = QHBoxLayout()
+        pos_row.addWidget(QLabel("Schematic X"))
+        self.division_offset_x_input = QDoubleSpinBox()
+        self.division_offset_x_input.setRange(-50000, 50000)
+        self.division_offset_x_input.setDecimals(1)
+        self.division_offset_x_input.setSingleStep(5.0)
+        self.division_offset_x_input.setSuffix(" k")
+        pos_row.addWidget(self.division_offset_x_input)
+        pos_row.addWidget(QLabel("Y"))
+        self.division_offset_y_input = QDoubleSpinBox()
+        self.division_offset_y_input.setRange(-50000, 50000)
+        self.division_offset_y_input.setDecimals(1)
+        self.division_offset_y_input.setSingleStep(5.0)
+        self.division_offset_y_input.setSuffix(" k")
+        pos_row.addWidget(self.division_offset_y_input)
+        apply_div_pos_btn = QPushButton("Apply position")
+        apply_div_pos_btn.clicked.connect(self._apply_division_position)
+        pos_row.addWidget(apply_div_pos_btn)
+        division_layout.addLayout(pos_row)
         self.divisions_list = QListWidget()
         self.divisions_list.setMaximumHeight(110)
         self.divisions_list.currentRowChanged.connect(self._on_division_toggle_or_select)
@@ -4683,6 +4703,26 @@ class MainWindow(QMainWindow):
         self.division_show_after_cb.blockSignals(True)
         self.division_show_after_cb.setChecked(div.show_after)
         self.division_show_after_cb.blockSignals(False)
+        if hasattr(self, 'division_offset_x_input'):
+            self.division_offset_x_input.blockSignals(True)
+            self.division_offset_x_input.setValue(float(getattr(div, 'schematic_offset_x_karam', 0) or 0))
+            self.division_offset_x_input.blockSignals(False)
+        if hasattr(self, 'division_offset_y_input'):
+            self.division_offset_y_input.blockSignals(True)
+            self.division_offset_y_input.setValue(float(getattr(div, 'schematic_offset_y_karam', 0) or 0))
+            self.division_offset_y_input.blockSignals(False)
+
+    def _apply_division_position(self) -> None:
+        div = self._selected_division()
+        if div is None:
+            QMessageBox.warning(self, "Division position", "Select a khewat division first.")
+            return
+        self._push_undo()
+        div.schematic_offset_x_karam = Decimal(str(self.division_offset_x_input.value()))
+        div.schematic_offset_y_karam = Decimal(str(self.division_offset_y_input.value()))
+        self._refresh_canvas()
+        self._mark_unsaved()
+        self._set_status(f"Division schematic position updated: {div.name}")
 
     def _on_division_visibility_changed(self, item) -> None:
         did = str(item.data(Qt.ItemDataRole.UserRole) or '')
@@ -5667,6 +5707,7 @@ class MainWindow(QMainWindow):
         c.killa_number_font_size = float(settings.get("killa_number_size", 7.0))
         c.numbers_fixed_screen_size = bool(settings.get("numbers_fixed_screen_size", True))
         c.hide_empty_killas = bool(settings.get("hide_empty_killas", False))
+        c.hide_empty_killas_global = bool(settings.get("hide_empty_killas_global", False))
         c.square_no_on_each_killa = bool(settings.get("square_no_on_each_killa", False))
 
     def _apply_hover_styles(self) -> None:
@@ -5722,12 +5763,15 @@ class MainWindow(QMainWindow):
         self._settings_numbers_fixed.setChecked(bool(self._ui_settings.get("numbers_fixed_screen_size", True)))
         self._settings_hide_empty_killas = QCheckBox("Hide empty/unused killas in a square")
         self._settings_hide_empty_killas.setChecked(bool(self._ui_settings.get("hide_empty_killas", False)))
+        self._settings_hide_empty_global = QCheckBox("Apply hide-empty-killas globally (even when square has no marked content)")
+        self._settings_hide_empty_global.setChecked(bool(self._ui_settings.get("hide_empty_killas_global", False)))
         self._settings_square_no_each_killa = QCheckBox("When empty killas are hidden, show square no. in each visible killa")
         self._settings_square_no_each_killa.setChecked(bool(self._ui_settings.get("square_no_on_each_killa", False)))
         form.addRow("Square no. text size", self._settings_square_no_size)
         form.addRow("Killa no. text size", self._settings_killa_no_size)
         form.addRow("", self._settings_numbers_fixed)
         form.addRow("", self._settings_hide_empty_killas)
+        form.addRow("", self._settings_hide_empty_global)
         form.addRow("", self._settings_square_no_each_killa)
         layout.addLayout(form)
         hint = QLabel("Text size applies to square/killa numbers on the map. Fixed-screen-size keeps numbers readable while zooming.")
@@ -5751,6 +5795,7 @@ class MainWindow(QMainWindow):
             "killa_number_size": float(self._settings_killa_no_size.value()),
             "numbers_fixed_screen_size": bool(self._settings_numbers_fixed.isChecked()),
             "hide_empty_killas": bool(self._settings_hide_empty_killas.isChecked()),
+            "hide_empty_killas_global": bool(self._settings_hide_empty_global.isChecked()),
             "square_no_on_each_killa": bool(self._settings_square_no_each_killa.isChecked()),
         }
         try:

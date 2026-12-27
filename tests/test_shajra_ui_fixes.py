@@ -42,6 +42,7 @@ def test_hover_settings_toggle_color_and_persistence(window, monkeypatch, tmp_pa
         "square_number_size": 9.0,
         "numbers_fixed_screen_size": True,
         "hide_empty_killas": False,
+        "hide_empty_killas_global": False,
         "square_no_on_each_killa": False,
     }
     assert mw._load_ui_settings() == defaults

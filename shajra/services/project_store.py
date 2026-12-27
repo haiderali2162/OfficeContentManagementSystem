@@ -321,6 +321,8 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             visible=bool(d.get("visible", True)),
             color_before=str(d.get("color_before", "#2563EB") or "#2563EB"),
             color_after=str(d.get("color_after", "#059669") or "#059669"),
+            schematic_offset_x_karam=_dec(d.get("schematic_offset_x_karam", "0"), Decimal("0")),
+            schematic_offset_y_karam=_dec(d.get("schematic_offset_y_karam", "0"), Decimal("0")),
             notes=str(d.get("notes", "") or ""),
         ))
 

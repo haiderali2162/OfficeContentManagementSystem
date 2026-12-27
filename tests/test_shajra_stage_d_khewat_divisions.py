@@ -304,3 +304,40 @@ def test_ui_adds_division_from_excel_source(window):
     window._delete_khewat_division()
     assert window._project.khewat_divisions == []
     assert window.divisions_list.count() == 0
+
+
+def test_division_schematic_offset_persists_and_renders(window):
+    data = src.parse_jeem_excel(_sample_jeem_workbook())
+    window._set_division_data(data)
+    window.division_name_input.setText("Offset test")
+    window._add_khewat_division()
+    div = window._project.khewat_divisions[0]
+    div.schematic_offset_x_karam = Decimal("30")
+    div.schematic_offset_y_karam = Decimal("-10")
+
+    payload = window._project
+    from shajra.services.project_store import project_to_dict, project_from_dict
+    loaded = project_from_dict(project_to_dict(payload))
+    assert str(loaded.khewat_divisions[0].schematic_offset_x_karam) == "30"
+    assert str(loaded.khewat_divisions[0].schematic_offset_y_karam) == "-10"
+
+    window._project = loaded
+    window.canvas.render_project(window._project, 'karams', False)
+    texts = [i.text() for i in window.canvas._scene.items() if hasattr(i, 'text')]
+    assert any('Offset test' in t for t in texts)
+
+
+def test_empty_canvas_meta_overlay_does_not_grow(window):
+    # Re-rendering an empty project should keep stable scene bounds (no growing header/footer distance).
+    window._project.squares = []
+    window._project.khewat_divisions = []
+    window.canvas.render_project(window._project, 'karams', False)
+    r1 = window.canvas._scene.sceneRect()
+    window.canvas.render_project(window._project, 'karams', False)
+    r2 = window.canvas._scene.sceneRect()
+    window.canvas.render_project(window._project, 'karams', False)
+    r3 = window.canvas._scene.sceneRect()
+    assert abs(r1.top() - r2.top()) < 1.0
+    assert abs(r2.top() - r3.top()) < 1.0
+    assert abs(r1.height() - r2.height()) < 1.0
+    assert abs(r2.height() - r3.height()) < 1.0
