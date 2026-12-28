@@ -192,6 +192,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("save_panel_preset", "Save panel preset (use-case layout)", "panel preset save workspace dock use case", ""),
     ("load_panel_preset", "Load panel preset...", "panel preset load workspace dock use case", ""),
     ("delete_panel_preset", "Delete panel preset...", "panel preset delete workspace dock", ""),
+    ("assign_panel_preset_shortcut", "Assign shortcut to panel preset...", "panel preset shortcut assign use case", ""),
     ("apply_last_panel_preset", "Apply last panel preset", "panel preset last apply workspace", ""),
     ("apply_panel_preset_1", "Apply panel preset slot 1", "panel preset slot 1 apply workspace", ""),
     ("apply_panel_preset_2", "Apply panel preset slot 2", "panel preset slot 2 apply workspace", ""),
@@ -2028,9 +2029,11 @@ class MainWindow(QMainWindow):
         save_preset_act = workspace_menu.addAction("Save Panel Preset...")
         load_preset_act = workspace_menu.addAction("Load Panel Preset...")
         delete_preset_act = workspace_menu.addAction("Delete Panel Preset...")
+        assign_shortcut_act = workspace_menu.addAction("Assign Shortcut to Panel Preset...")
         save_preset_act.triggered.connect(self._save_panel_preset)
         load_preset_act.triggered.connect(self._load_panel_preset_dialog)
         delete_preset_act.triggered.connect(self._delete_panel_preset_dialog)
+        assign_shortcut_act.triggered.connect(self._assign_shortcut_to_panel_preset)
         self._panel_presets_menu = workspace_menu.addMenu("Apply Panel Preset")
         self._refresh_panel_presets_menu()
 
@@ -5446,6 +5449,7 @@ class MainWindow(QMainWindow):
             "save_panel_preset": self._save_panel_preset,
             "load_panel_preset": self._load_panel_preset_dialog,
             "delete_panel_preset": self._delete_panel_preset_dialog,
+            "assign_panel_preset_shortcut": self._assign_shortcut_to_panel_preset,
             "apply_last_panel_preset": self._apply_last_panel_preset,
             "apply_panel_preset_1": lambda: self._apply_panel_preset_slot(1),
             "apply_panel_preset_2": lambda: self._apply_panel_preset_slot(2),
@@ -6478,6 +6482,13 @@ class MainWindow(QMainWindow):
         self._refresh_panel_presets_menu()
 
     def _capture_panel_preset(self, name: str) -> dict:
+        sections = {}
+        for sec_name, pair in (getattr(self, '_section_actions', {}) or {}).items():
+            try:
+                action, group = pair
+                sections[sec_name] = bool(group.isVisible())
+            except Exception:
+                continue
         return {
             'name': name,
             'geometry': bytes(self.saveGeometry().toBase64()).decode('ascii'),
@@ -6485,6 +6496,8 @@ class MainWindow(QMainWindow):
             'tools_visible': bool(self.tools_dock.isVisible()) if hasattr(self, 'tools_dock') else True,
             'props_visible': bool(self.props_dock.isVisible()) if hasattr(self, 'props_dock') else True,
             'active_tool': str(getattr(self.canvas, 'active_tool', 'select') or 'select'),
+            'visible_sections': sections,
+            'shortcut': str((self._panel_presets().get(name, {}) or {}).get('shortcut', '') or ''),
         }
 
     def _refresh_panel_presets_menu(self) -> None:
@@ -6496,10 +6509,57 @@ class MainWindow(QMainWindow):
         if not presets:
             act = menu.addAction("(No saved panel presets)")
             act.setEnabled(False)
+        else:
+            for name in sorted(presets.keys(), key=str.lower):
+                preset = presets.get(name, {}) if isinstance(presets.get(name), dict) else {}
+                sc = str((preset or {}).get('shortcut', '') or '').strip()
+                label = f"{name}	{sc}" if sc else name
+                act = menu.addAction(label)
+                act.triggered.connect(lambda _checked=False, n=name: self._apply_panel_preset(n, prompt_panels=True))
+        self._install_panel_preset_shortcuts()
+
+    def _install_panel_preset_shortcuts(self) -> None:
+        for sc in getattr(self, '_panel_preset_shortcuts', []):
+            try:
+                sc.setParent(None)
+                sc.deleteLater()
+            except Exception:
+                pass
+        self._panel_preset_shortcuts = []
+        for name, preset in self._panel_presets().items():
+            if not isinstance(preset, dict):
+                continue
+            seq = str(preset.get('shortcut', '') or '').strip()
+            if not seq:
+                continue
+            try:
+                q = QShortcut(QKeySequence(seq), self)
+                q.setContext(Qt.ShortcutContext.WindowShortcut)
+                q.activated.connect(lambda n=name: self._apply_panel_preset(n, prompt_panels=True))
+                self._panel_preset_shortcuts.append(q)
+            except Exception:
+                continue
+
+    def _assign_shortcut_to_panel_preset(self) -> None:
+        presets = self._panel_presets()
+        if not presets:
+            QMessageBox.information(self, "Panel Presets", "No panel presets saved yet.")
             return
-        for name in sorted(presets.keys(), key=str.lower):
-            act = menu.addAction(name)
-            act.triggered.connect(lambda _checked=False, n=name: self._apply_panel_preset(n, prompt_panels=True))
+        name, ok = QInputDialog.getItem(self, "Assign Shortcut to Panel Preset", "Preset:", sorted(presets.keys(), key=str.lower), 0, False)
+        if not ok or not name:
+            return
+        preset = presets.get(str(name), {}) if isinstance(presets.get(str(name)), dict) else {}
+        current = str((preset or {}).get('shortcut', '') or '')
+        seq, ok2 = QInputDialog.getText(self, "Panel Preset Shortcut", f"Shortcut for '{name}' (Qt key sequence, empty to clear):", text=current)
+        if not ok2:
+            return
+        seq = str(seq or '').strip()
+        presets = dict(presets)
+        p2 = dict(presets.get(str(name), {}) or {})
+        p2['shortcut'] = seq
+        presets[str(name)] = p2
+        self._save_panel_presets(presets)
+        self._set_status(f"Shortcut {'cleared' if not seq else 'set'} for panel preset: {name}")
 
     def _save_panel_preset(self) -> None:
         name, ok = QInputDialog.getText(self, "Save Panel Preset", "Preset name (use case):")
@@ -6556,6 +6616,20 @@ class MainWindow(QMainWindow):
             self.tools_dock.setVisible(bool(keep_left))
         if hasattr(self, 'props_dock'):
             self.props_dock.setVisible(bool(keep_right))
+        # Restore use-case section visibility (hide extra tools/sections).
+        visible_sections = preset.get('visible_sections')
+        if isinstance(visible_sections, dict) and hasattr(self, '_section_actions'):
+            for sec_name, pair in self._section_actions.items():
+                try:
+                    action, group = pair
+                    val = visible_sections.get(sec_name)
+                    if isinstance(val, bool):
+                        action.blockSignals(True)
+                        action.setChecked(val)
+                        action.blockSignals(False)
+                        group.setVisible(val)
+                except Exception:
+                    continue
         tool = str(preset.get('active_tool', 'select') or 'select')
         try:
             self._set_active_tool(tool)
