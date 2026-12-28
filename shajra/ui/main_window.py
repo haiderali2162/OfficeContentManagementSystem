@@ -178,6 +178,8 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("import_jeem_excel", "Upload Jeem Excel", "upload import jeem excel naqsha before after", ""),
     ("add_khewat_division", "Add khewat division to map", "khewat wanda add division before after draw", ""),
     ("delete_khewat_division", "Delete selected khewat division", "khewat wanda division delete remove", ""),
+    ("divide_killa_wanda_by_distance", "Divide selected killa for Wanda by E/W/N/S distance", "wanda division split killa east west north south distance", ""),
+    ("divide_killa_wanda_by_line", "Divide selected killa for Wanda by drawn line", "wanda division split killa cut line draw", ""),
     ("section_symbols", "Toggle section: Symbols / Village Marks", "view section symbols village marks", ""),
     ("section_squares", "Toggle section: Squares / Placement", "view section squares placement", ""),
     ("section_selection_edit", "Toggle section: Selection / Edit", "view section selection edit", ""),
@@ -1227,6 +1229,45 @@ class MainWindow(QMainWindow):
         self.division_show_after_cb.toggled.connect(self._on_division_after_toggled)
         self.jeem_saved_khewat_combo.currentIndexChanged.connect(lambda _i: self._load_selected_saved_khewat())
         division_layout.addWidget(self.divisions_list)
+
+        # Stage 4: Wanda division on a selected killa (after khewat import)
+        wanda_split_label = QLabel("Wanda division on selected killa (select a division + a killa on map):")
+        wanda_split_label.setWordWrap(True)
+        wanda_split_label.setStyleSheet("color:#555; font-size:11px; margin-top:4px;")
+        division_layout.addWidget(wanda_split_label)
+        ws_form = QFormLayout()
+        self.div_wanda_no_input = QLineEdit()
+        self.div_wanda_no_input.setPlaceholderText("e.g. 1")
+        self.div_wanda_name_input = QLineEdit()
+        self.div_wanda_name_input.setPlaceholderText("Optional Wanda name")
+        self.div_part1_input = QLineEdit()
+        self.div_part1_input.setPlaceholderText("Part 1 killa no (auto)")
+        self.div_part2_input = QLineEdit()
+        self.div_part2_input.setPlaceholderText("Part 2 killa no (auto)")
+        self.div_split_direction_input = QComboBox()
+        self.div_split_direction_input.addItems(["Vertical (E-W split)", "Horizontal (N-S split)"])
+        self.div_split_from_input = QComboBox()
+        self.div_split_from_input.addItems(["West", "East", "North", "South"])
+        self.div_split_distance_input = QLineEdit()
+        self.div_split_distance_input.setPlaceholderText("Distance in karams from selected side (E/W/N/S)")
+        ws_form.addRow("Wanda no", self.div_wanda_no_input)
+        ws_form.addRow("Wanda name", self.div_wanda_name_input)
+        ws_form.addRow("Part 1 no", self.div_part1_input)
+        ws_form.addRow("Part 2 no", self.div_part2_input)
+        ws_form.addRow("Direction", self.div_split_direction_input)
+        ws_form.addRow("From side (E/W/N/S)", self.div_split_from_input)
+        ws_form.addRow("Distance (karam)", self.div_split_distance_input)
+        division_layout.addLayout(ws_form)
+        ws_btn_row = QHBoxLayout()
+        div_by_dist_btn = QPushButton("Divide by E/W/N/S value")
+        div_by_dist_btn.setToolTip("Split selected killa at distance from the chosen E/W/N/S side and record Wanda parts in the selected division.")
+        div_by_dist_btn.clicked.connect(self._divide_selected_killa_for_wanda_by_distance)
+        div_by_line_btn = QPushButton("Divide by drawn line")
+        div_by_line_btn.setToolTip("Split selected killa by the selected/drawn polyline and record Wanda parts in the selected division.")
+        div_by_line_btn.clicked.connect(self._divide_selected_killa_for_wanda_by_line)
+        ws_btn_row.addWidget(div_by_dist_btn)
+        ws_btn_row.addWidget(div_by_line_btn)
+        division_layout.addLayout(ws_btn_row)
         division_group.setContentLayout(division_layout)
         props_layout.addWidget(division_group)
 
@@ -4998,6 +5039,178 @@ class MainWindow(QMainWindow):
                     self._refresh_canvas()
                 return
 
+    # ---------- Stage 4: Wanda division on selected killa ----------
+    def _selected_division_or_warn(self):
+        div = self._selected_division()
+        if div is None:
+            QMessageBox.warning(self, "Wanda division", "Select a khewat division first (load/import and add a division, then select it in the list).")
+        return div
+
+    def _wanda_division_defaults(self, base_killa_no: str) -> tuple[str, str, str, str]:
+        wanda_no = self.div_wanda_no_input.text().strip() if hasattr(self, 'div_wanda_no_input') else ''
+        wanda_name = self.div_wanda_name_input.text().strip() if hasattr(self, 'div_wanda_name_input') else ''
+        try:
+            defaults = split_killa_number(str(base_killa_no), 2)
+        except Exception:
+            defaults = [f"{base_killa_no}/1", f"{base_killa_no}/2"]
+        p1 = normalize_killa_number(self.div_part1_input.text()) if hasattr(self, 'div_part1_input') else ''
+        p2 = normalize_killa_number(self.div_part2_input.text()) if hasattr(self, 'div_part2_input') else ''
+        return wanda_no, wanda_name, (p1 or defaults[0]), (p2 or (defaults[1] if len(defaults) > 1 else f"{base_killa_no}/2"))
+
+    def _record_wanda_parts_for_split(self, div, sq_no: int, before_killa_no: str, part_killas: list[Killa], wanda_no: str, wanda_name: str) -> None:
+        from shajra.models.project import DivisionLandRow, DivisionWandaPart
+        # ensure before row exists
+        if not any(str(r.square_no) == str(sq_no) and str(r.killa_no) == str(before_killa_no) for r in div.before_land):
+            div.before_land.append(DivisionLandRow(square_no=str(sq_no), killa_no=str(before_killa_no), area_text=""))
+        # replace previous parts for same before killa in this division (same wanda context)
+        kept = []
+        for p in (div.wanda_parts or []):
+            same = str(p.square_no) == str(sq_no) and str(p.before_killa_no or '') == str(before_killa_no)
+            if same and wanda_no and str(p.wanda_no or '') == str(wanda_no):
+                continue
+            if same and not wanda_no:
+                continue
+            kept.append(p)
+        div.wanda_parts = kept
+        for part in part_killas:
+            div.wanda_parts.append(DivisionWandaPart(
+                wanda_no=str(wanda_no or ''),
+                wanda_name=str(wanda_name or ''),
+                square_no=str(sq_no),
+                killa_no=str(part.number),
+                part_label=str(part.number),
+                area_text="",
+                owner_name="",
+                before_killa_no=str(before_killa_no),
+            ))
+
+    def _divide_selected_killa_for_wanda_by_distance(self) -> None:
+        div = self._selected_division_or_warn()
+        if div is None:
+            return
+        sq_no = self.canvas.selected_square
+        k_no = self.canvas.selected_killa
+        sq = self._get_square(sq_no)
+        k = self._get_killa(sq_no, k_no)
+        if sq is None or k is None:
+            QMessageBox.warning(self, "Wanda division", "Select a killa on the map first.")
+            return
+        wanda_no, wanda_name, p1, p2 = self._wanda_division_defaults(str(k.number))
+        direction = self.div_split_direction_input.currentText() if hasattr(self, 'div_split_direction_input') else 'Vertical (E-W split)'
+        from_side = self.div_split_from_input.currentText() if hasattr(self, 'div_split_from_input') else 'West'
+        dist_text = self.div_split_distance_input.text().strip() if hasattr(self, 'div_split_distance_input') else ''
+        try:
+            dist = Decimal(dist_text)
+            if dist <= 0:
+                raise ValueError("Distance must be > 0")
+        except Exception as exc:
+            QMessageBox.warning(self, "Wanda division", f"Enter a valid E/W/N/S distance in karams. {exc}")
+            return
+        idx = sq.killas.index(k)
+        try:
+            new_killas = self._geometric_split_killa(k, direction, from_side, dist, p1, p2)
+        except Exception as exc:
+            QMessageBox.warning(self, "Wanda division", str(exc))
+            return
+        self._push_undo()
+        sq.killas[idx:idx + 1] = new_killas
+        sq.is_partial = True
+        self._record_wanda_parts_for_split(div, int(sq_no), str(k_no), new_killas, wanda_no, wanda_name)
+        self.canvas.selected_killa = new_killas[0].number if new_killas else None
+        self._refresh_divisions_list()
+        # reselect division
+        for i in range(self.divisions_list.count()):
+            if str(self.divisions_list.item(i).data(Qt.ItemDataRole.UserRole) or '') == div.division_id:
+                self.divisions_list.setCurrentRow(i)
+                break
+        self._refresh_canvas()
+        self._update_selection_label(sq_no, self.canvas.selected_killa)
+        self._set_status(f"Wanda division: split killa {k_no} into {len(new_killas)} part(s) for Wanda {wanda_no or '?'}")
+
+    def _divide_selected_killa_for_wanda_by_line(self) -> None:
+        div = self._selected_division_or_warn()
+        if div is None:
+            return
+        sq_no = self.canvas.selected_square
+        k_no = self.canvas.selected_killa
+        sq = self._get_square(sq_no)
+        k = self._get_killa(sq_no, k_no)
+        if sq is None or k is None:
+            QMessageBox.warning(self, "Wanda division", "Select a killa on the map first.")
+            return
+        # Find a line/polyline to use: selected symbol if polyline, else last polyline
+        sym = None
+        idx_sym = self.symbols_list.currentIndex() if hasattr(self, "symbols_list") else -1
+        if 0 <= idx_sym < len(self._project.symbols):
+            cand = self._project.symbols[idx_sym]
+            if (cand.shape or "").lower() == "polyline" and len(cand.points) >= 2:
+                sym = cand
+        if sym is None:
+            for cand in reversed(self._project.symbols):
+                if (cand.shape or "").lower() == "polyline" and len(cand.points) >= 2:
+                    sym = cand
+                    break
+        if sym is None:
+            QMessageBox.warning(self, "Wanda division", "Draw/select a segmented line first (Line drawing tool), then divide by line.")
+            return
+        try:
+            p1 = sym.points[0]
+            p2 = sym.points[-1]
+            def _xy(p):
+                if isinstance(p, dict):
+                    return (Decimal(str(p.get("x_karam", 0))), Decimal(str(p.get("y_karam", 0))))
+                return (Decimal(str(getattr(p, "x_karam", 0))), Decimal(str(getattr(p, "y_karam", 0))))
+            a = _xy(p1)
+            b = _xy(p2)
+        except Exception as ex:
+            QMessageBox.warning(self, "Wanda division", f"Line points invalid: {ex}")
+            return
+        # convert to square-local coords
+        x0 = Decimal(sq.grid_col) * self._project.grid.square_width_karams
+        y0 = Decimal(sq.grid_row) * self._project.grid.square_height_karams
+        a = (a[0] - x0, a[1] - y0)
+        b = (b[0] - x0, b[1] - y0)
+        poly = killa_polygon_points(k, self._project.grid)
+        parts = split_polygon_by_line(poly, a, b)
+        if not parts:
+            QMessageBox.warning(self, "Wanda division", "The drawn line does not cleanly split the selected killa. Draw a line that crosses the killa.")
+            return
+        left, right = parts
+        wanda_no, wanda_name, name1, name2 = self._wanda_division_defaults(str(k.number))
+
+        def mk(number, pts):
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            return Killa(
+                number=number,
+                row=k.row, col=k.col,
+                width_karams=max(xs) - min(xs),
+                height_karams=max(ys) - min(ys),
+                is_partial=True,
+                parent_number=str(k.number),
+                notes=k.notes,
+                x_offset_karams=min(xs),
+                y_offset_karams=min(ys),
+                polygon_points=[{"x": str(x), "y": str(y)} for x, y in pts],
+            )
+
+        new_killas = [mk(name1, left), mk(name2, right)]
+        idx = sq.killas.index(k)
+        self._push_undo()
+        sq.killas[idx:idx + 1] = new_killas
+        sq.is_partial = True
+        self._record_wanda_parts_for_split(div, int(sq_no), str(k_no), new_killas, wanda_no, wanda_name)
+        self.canvas.selected_killa = new_killas[0].number if new_killas else None
+        self.canvas.selected_cells = {(int(sq.number), str(new_killas[0].number))}
+        self._refresh_divisions_list()
+        for i in range(self.divisions_list.count()):
+            if str(self.divisions_list.item(i).data(Qt.ItemDataRole.UserRole) or '') == div.division_id:
+                self.divisions_list.setCurrentRow(i)
+                break
+        self._refresh_canvas()
+        self._update_selection_label(sq_no, self.canvas.selected_killa)
+        self._set_status(f"Wanda division: line-split killa {k_no} into {len(new_killas)} part(s) for Wanda {wanda_no or '?'}")
+
     def _on_division_before_toggled(self, checked: bool) -> None:
         div = self._selected_division()
         if div is not None and div.show_before != bool(checked):
@@ -5214,6 +5427,8 @@ class MainWindow(QMainWindow):
             "import_jeem_excel": self._import_jeem_excel,
             "add_khewat_division": self._add_khewat_division,
             "delete_khewat_division": self._delete_khewat_division,
+            "divide_killa_wanda_by_distance": self._divide_selected_killa_for_wanda_by_distance,
+            "divide_killa_wanda_by_line": self._divide_selected_killa_for_wanda_by_line,
             "add_ghost_overlay": self._add_ghost_overlay,
             "apply_ghost_properties": self._apply_ghost_overlay_changes,
             "delete_ghost_overlay": self._delete_ghost_overlay,

@@ -400,3 +400,69 @@ def test_dragging_division_schematic_updates_offsets_and_inputs(window):
     assert div.schematic_offset_y_karam == Decimal("-7")
     assert window.division_offset_x_input.value() == 12.0
     assert window.division_offset_y_input.value() == -7.0
+
+def test_wanda_distance_division_splits_killa_and_records_parts(window):
+    window._project.squares = [Square(
+        number=1, grid_row=0, grid_col=0,
+        killas=[Killa(number="1", row=0, col=0, width_karams=Decimal("40"), height_karams=Decimal("40"))],
+    )]
+    div = KhewatDivisionOverlay(
+        division_id="d1", name="Imported",
+        before_land=[DivisionLandRow(square_no="1", killa_no="1", area_text="8-0-0")],
+    )
+    window._project.khewat_divisions = [div]
+    window._refresh_divisions_list()
+    window.divisions_list.setCurrentRow(0)
+    window.canvas.selected_square = 1
+    window.canvas.selected_killa = "1"
+
+    window.div_wanda_no_input.setText("1")
+    window.div_wanda_name_input.setText("Wanda One")
+    window.div_part1_input.setText("1/1")
+    window.div_part2_input.setText("1/2")
+    window.div_split_direction_input.setCurrentText("Vertical (E-W split)")
+    window.div_split_from_input.setCurrentText("West")
+    window.div_split_distance_input.setText("10")
+    window._divide_selected_killa_for_wanda_by_distance()
+
+    sq = window._project.squares[0]
+    assert [k.number for k in sq.killas] == ["1/1", "1/2"]
+    assert str(sq.killas[0].width_karams) == "10"
+    assert str(sq.killas[1].width_karams) == "30"
+    assert len(div.wanda_parts) == 2
+    assert div.wanda_parts[0].wanda_no == "1"
+    assert div.wanda_parts[0].before_killa_no == "1"
+    assert div.wanda_parts[0].killa_no == "1/1"
+    assert div.wanda_parts[1].killa_no == "1/2"
+    assert any(r.square_no == "1" and r.killa_no == "1" for r in div.before_land)
+
+
+def test_wanda_line_division_splits_killa_and_records_parts(window):
+    from shajra.models.project import VillageSymbol
+    window._project.squares = [Square(
+        number=1, grid_row=0, grid_col=0,
+        killas=[Killa(number="1", row=0, col=0, width_karams=Decimal("40"), height_karams=Decimal("40"))],
+    )]
+    # Vertical cut line through middle of killa (x=20)
+    window._project.symbols = [VillageSymbol(
+        symbol_type="Other", shape="polyline", label="cut",
+        points=[{"x_karam": "20", "y_karam": "0"}, {"x_karam": "20", "y_karam": "40"}],
+    )]
+    div = KhewatDivisionOverlay(division_id="d2", name="Imported")
+    window._project.khewat_divisions = [div]
+    window._refresh_divisions_list()
+    window.divisions_list.setCurrentRow(0)
+    window.canvas.selected_square = 1
+    window.canvas.selected_killa = "1"
+
+    window.div_wanda_no_input.setText("2")
+    window.div_part1_input.setText("1/A")
+    window.div_part2_input.setText("1/B")
+    window._divide_selected_killa_for_wanda_by_line()
+
+    sq = window._project.squares[0]
+    assert [k.number for k in sq.killas] == ["1/A", "1/B"]
+    assert str(sq.killas[0].width_karams) == "20"
+    assert str(sq.killas[1].width_karams) == "20"
+    assert [p.killa_no for p in div.wanda_parts] == ["1/A", "1/B"]
+    assert all(p.before_killa_no == "1" and p.wanda_no == "2" for p in div.wanda_parts)
