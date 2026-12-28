@@ -169,6 +169,7 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("set_active_map_layer", "Set active map layer", "layer active current", ""),
     ("section_ghost_map", "Toggle section: Ghost Map / Offset Copy", "ghost offset copy whole map square killa corridor", ""),
     ("add_ghost_overlay", "Add ghost map overlay", "ghost whole map square killa corridor symbol offset", ""),
+    ("apply_ghost_properties", "Apply ghost overlay properties to selected ghost", "ghost apply opacity color style label position", ""),
     ("delete_ghost_overlay", "Delete selected ghost overlay", "ghost remove delete", ""),
     ("set_ghost_draw_target", "Use ghost as drawing offset target", "ghost draw offset layer option c", ""),
     ("clear_ghost_draw_target", "Clear ghost drawing offset target", "ghost draw offset clear", ""),
@@ -186,6 +187,15 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("save_workspace_layout", "Save workspace layout", "workspace save layout dock", ""),
     ("load_workspace_layout", "Load workspace layout", "workspace load layout dock", ""),
     ("reset_workspace_layout", "Reset workspace layout", "workspace reset layout dock", ""),
+    ("save_panel_preset", "Save panel preset (use-case layout)", "panel preset save workspace dock use case", ""),
+    ("load_panel_preset", "Load panel preset...", "panel preset load workspace dock use case", ""),
+    ("delete_panel_preset", "Delete panel preset...", "panel preset delete workspace dock", ""),
+    ("apply_last_panel_preset", "Apply last panel preset", "panel preset last apply workspace", ""),
+    ("apply_panel_preset_1", "Apply panel preset slot 1", "panel preset slot 1 apply workspace", ""),
+    ("apply_panel_preset_2", "Apply panel preset slot 2", "panel preset slot 2 apply workspace", ""),
+    ("apply_panel_preset_3", "Apply panel preset slot 3", "panel preset slot 3 apply workspace", ""),
+    ("apply_panel_preset_4", "Apply panel preset slot 4", "panel preset slot 4 apply workspace", ""),
+    ("apply_panel_preset_5", "Apply panel preset slot 5", "panel preset slot 5 apply workspace", ""),
 
     # Tools (top toolbar)
     ("tool_select", "Select tool", "select tool cursor pan", "Ctrl+1"),
@@ -321,6 +331,9 @@ def _load_ui_settings() -> dict[str, object]:
         "hide_empty_killas": False,
         "hide_empty_killas_global": False,
         "square_no_on_each_killa": False,
+        "ghost_live_apply": False,
+        "panel_presets": {},
+        "last_panel_preset": "",
     }
     try:
         path = _settings_config_path()
@@ -339,9 +352,13 @@ def _load_ui_settings() -> dict[str, object]:
                                 defaults[key] = val
                         except Exception:
                             pass
-                for key in ("numbers_fixed_screen_size", "hide_empty_killas", "hide_empty_killas_global", "square_no_on_each_killa"):
+                for key in ("numbers_fixed_screen_size", "hide_empty_killas", "hide_empty_killas_global", "square_no_on_each_killa", "ghost_live_apply"):
                     if key in raw:
                         defaults[key] = bool(raw[key])
+                if isinstance(raw.get("panel_presets"), dict):
+                    defaults["panel_presets"] = raw.get("panel_presets")
+                if isinstance(raw.get("last_panel_preset"), str):
+                    defaults["last_panel_preset"] = raw.get("last_panel_preset")
     except Exception:
         pass
     return defaults
@@ -1053,33 +1070,59 @@ class MainWindow(QMainWindow):
         self.ghost_distance_input = QLineEdit("0")
         self.ghost_unit_combo = QComboBox(); self.ghost_unit_combo.addItems(["karam", "foot", "meter"])
         self.ghost_color_input, ghost_color_wrap = self._make_color_field("#6B7280")
-        self.ghost_dotted_cb = QCheckBox("Dotted lines (default)"); self.ghost_dotted_cb.setChecked(True)
+        self.ghost_opacity_spin = QSpinBox(); self.ghost_opacity_spin.setRange(0, 100); self.ghost_opacity_spin.setValue(45); self.ghost_opacity_spin.setSuffix("%")
+        self.ghost_line_style_combo = QComboBox(); self.ghost_line_style_combo.addItems(["Dotted", "Dashed", "Solid"])
+        self.ghost_dotted_cb = QCheckBox("Dotted lines (legacy toggle)"); self.ghost_dotted_cb.setChecked(True)
+        self.ghost_dotted_cb.setToolTip("Kept for compatibility; Line style controls the actual style.")
         self.ghost_label_cb = QCheckBox("Show distance/details label"); self.ghost_label_cb.setChecked(True)
+        self.ghost_label_text_input = QLineEdit(); self.ghost_label_text_input.setPlaceholderText("Custom label text (blank = name + distance)")
+        self.ghost_label_pos_combo = QComboBox(); self.ghost_label_pos_combo.addItems(["Top", "Bottom", "Left", "Right", "Center", "Start", "End"])
         ghost_form.addRow("Name", self.ghost_name_input)
         ghost_form.addRow("Source", self.ghost_source_combo)
         ghost_form.addRow("Direction", self.ghost_direction_combo)
         ghost_form.addRow("Distance", self.ghost_distance_input)
         ghost_form.addRow("Unit", self.ghost_unit_combo)
         ghost_form.addRow("Color", ghost_color_wrap)
+        ghost_form.addRow("Opacity", self.ghost_opacity_spin)
+        ghost_form.addRow("Line style", self.ghost_line_style_combo)
+        ghost_form.addRow("Label text", self.ghost_label_text_input)
+        ghost_form.addRow("Label position", self.ghost_label_pos_combo)
         ghost_form.addRow(self.ghost_dotted_cb)
         ghost_form.addRow(self.ghost_label_cb)
+        self.ghost_live_apply_cb = QCheckBox("Live update selected ghost (optional)")
+        self.ghost_live_apply_cb.setChecked(bool((getattr(self, '_ui_settings', {}) or {}).get('ghost_live_apply', False)))
+        self.ghost_live_apply_cb.setToolTip("When checked, changing ghost properties updates the selected ghost on the map immediately.")
+        self.ghost_live_apply_cb.toggled.connect(self._on_ghost_live_apply_toggled)
+        ghost_form.addRow(self.ghost_live_apply_cb)
         ghost_form_wrap = QWidget(); ghost_form_wrap.setLayout(ghost_form)
         ghost_layout.addWidget(ghost_form_wrap)
         ghost_btns = QHBoxLayout()
         add_ghost_btn = QPushButton("Add ghost")
+        apply_ghost_btn = QPushButton("Apply to selected")
         del_ghost_btn = QPushButton("Delete")
         target_ghost_btn = QPushButton("Use as draw offset")
         clear_target_btn = QPushButton("Clear draw offset")
         add_ghost_btn.clicked.connect(self._add_ghost_overlay)
+        apply_ghost_btn.clicked.connect(self._apply_ghost_overlay_changes)
         del_ghost_btn.clicked.connect(self._delete_ghost_overlay)
         target_ghost_btn.clicked.connect(self._set_ghost_draw_target)
         clear_target_btn.clicked.connect(self._clear_ghost_draw_target)
-        for b in (add_ghost_btn, del_ghost_btn, target_ghost_btn, clear_target_btn):
+        for b in (add_ghost_btn, apply_ghost_btn, del_ghost_btn, target_ghost_btn, clear_target_btn):
             ghost_btns.addWidget(b)
         ghost_btn_wrap = QWidget(); ghost_btn_wrap.setLayout(ghost_btns)
         ghost_layout.addWidget(ghost_btn_wrap)
         self.ghost_list = QListWidget(); self.ghost_list.setMaximumHeight(120)
+        self.ghost_list.currentItemChanged.connect(self._on_ghost_selected)
         ghost_layout.addWidget(self.ghost_list)
+        # Live-apply wiring (optional).
+        for w in (self.ghost_name_input, self.ghost_distance_input, self.ghost_label_text_input):
+            w.editingFinished.connect(self._ghost_live_apply_selected)
+        for w in (self.ghost_direction_combo, self.ghost_unit_combo, self.ghost_line_style_combo, self.ghost_label_pos_combo):
+            w.currentIndexChanged.connect(self._ghost_live_apply_selected)
+        for w in (self.ghost_dotted_cb, self.ghost_label_cb):
+            w.toggled.connect(self._ghost_live_apply_selected)
+        self.ghost_opacity_spin.valueChanged.connect(self._ghost_live_apply_selected)
+        self.ghost_color_input.editingFinished.connect(self._ghost_live_apply_selected)
         ghost_group.setContentLayout(ghost_layout)
         props_layout.addWidget(ghost_group)
 
@@ -1940,6 +1983,15 @@ class MainWindow(QMainWindow):
         save_layout_act.triggered.connect(self._save_workspace_layout)
         load_layout_act.triggered.connect(self._load_workspace_layout)
         reset_layout_act.triggered.connect(self._reset_workspace_layout)
+        workspace_menu.addSeparator()
+        save_preset_act = workspace_menu.addAction("Save Panel Preset...")
+        load_preset_act = workspace_menu.addAction("Load Panel Preset...")
+        delete_preset_act = workspace_menu.addAction("Delete Panel Preset...")
+        save_preset_act.triggered.connect(self._save_panel_preset)
+        load_preset_act.triggered.connect(self._load_panel_preset_dialog)
+        delete_preset_act.triggered.connect(self._delete_panel_preset_dialog)
+        self._panel_presets_menu = workspace_menu.addMenu("Apply Panel Preset")
+        self._refresh_panel_presets_menu()
 
         settings_menu = self.menuBar().addMenu("Settings")
         settings_action = settings_menu.addAction("Settings...")
@@ -4474,17 +4526,27 @@ class MainWindow(QMainWindow):
     def _refresh_ghost_list(self) -> None:
         if not hasattr(self, 'ghost_list'):
             return
+        selected_id = None
+        cur = self.ghost_list.currentItem()
+        if cur is not None:
+            selected_id = str(cur.data(Qt.ItemDataRole.UserRole) or '')
         self.ghost_list.blockSignals(True)
         self.ghost_list.clear()
         for g in getattr(self._project, 'ghost_overlays', []) or []:
             mark = '[DRAW]' if bool(getattr(g, 'draw_target', False)) else ''
-            vis = '??' if bool(getattr(g, 'visible', True)) else '??'
-            txt = f"{vis}{mark} {getattr(g,'name','Ghost')} [{getattr(g,'source_type','')}] {getattr(g,'direction','E')} {getattr(g,'distance_karams','0')} {getattr(g,'unit','karam')}"
+            vis = 'on' if bool(getattr(g, 'visible', True)) else 'off'
+            style = str(getattr(g, 'line_style', 'dotted' if getattr(g,'dotted',True) else 'solid') or 'dotted')
+            txt = f"[{vis}]{mark} {getattr(g,'name','Ghost')} [{getattr(g,'source_type','')}] {getattr(g,'direction','E')} {getattr(g,'distance_karams','0')} {getattr(g,'unit','karam')} {style} {getattr(g,'opacity',45)}%"
             item = QListWidgetItem(txt)
             item.setData(Qt.ItemDataRole.UserRole, str(getattr(g, 'ghost_id', '')))
             item.setToolTip(txt)
             self.ghost_list.addItem(item)
         self.ghost_list.blockSignals(False)
+        if selected_id:
+            for i in range(self.ghost_list.count()):
+                if str(self.ghost_list.item(i).data(Qt.ItemDataRole.UserRole) or '') == selected_id:
+                    self.ghost_list.setCurrentRow(i)
+                    break
 
     def _selected_ghost(self):
         if not hasattr(self, 'ghost_list'):
@@ -4497,6 +4559,113 @@ class MainWindow(QMainWindow):
             if str(getattr(g, 'ghost_id', '')) == gid:
                 return g
         return None
+
+    def _on_ghost_live_apply_toggled(self, checked: bool) -> None:
+        self._ui_settings['ghost_live_apply'] = bool(checked)
+        _save_ui_settings(self._ui_settings)
+
+    def _ghost_live_apply_selected(self, *_args) -> None:
+        if bool(getattr(self, '_loading_ghost_form', False)):
+            return
+        if not bool(getattr(self, 'ghost_live_apply_cb', None) and self.ghost_live_apply_cb.isChecked()):
+            return
+        g = self._selected_ghost()
+        if g is None:
+            return
+        # Apply without undo spam during typing? use lightweight apply.
+        try:
+            dist = Decimal((self.ghost_distance_input.text() or '0').strip())
+        except Exception:
+            dist = g.distance_karams
+        line_style = (self.ghost_line_style_combo.currentText().lower() if hasattr(self, 'ghost_line_style_combo') else 'dotted')
+        g.name = (self.ghost_name_input.text().strip() or g.name)
+        g.direction = self.ghost_direction_combo.currentText()
+        g.distance_karams = dist
+        g.unit = self.ghost_unit_combo.currentText()
+        g.color = (self.ghost_color_input.text().strip() or g.color)
+        g.opacity = int(self.ghost_opacity_spin.value()) if hasattr(self, 'ghost_opacity_spin') else getattr(g, 'opacity', 45)
+        g.line_style = line_style
+        g.dotted = (line_style == 'dotted')
+        g.show_distance_label = bool(self.ghost_label_cb.isChecked())
+        g.label_text = (self.ghost_label_text_input.text().strip() if hasattr(self, 'ghost_label_text_input') else '')
+        g.label_position = (self.ghost_label_pos_combo.currentText().lower() if hasattr(self, 'ghost_label_pos_combo') else 'top')
+        self._refresh_ghost_list()
+        for i in range(self.ghost_list.count()):
+            if str(self.ghost_list.item(i).data(Qt.ItemDataRole.UserRole) or '') == g.ghost_id:
+                self.ghost_list.blockSignals(True)
+                self.ghost_list.setCurrentRow(i)
+                self.ghost_list.blockSignals(False)
+                break
+        self._refresh_canvas()
+        self._update_window_title()
+
+    def _on_ghost_selected(self, current, _previous=None) -> None:
+        if current is None:
+            return
+        gid = str(current.data(Qt.ItemDataRole.UserRole) or '')
+        ghost = next((g for g in getattr(self._project, 'ghost_overlays', []) or [] if str(getattr(g, 'ghost_id', '')) == gid), None)
+        if ghost is None:
+            return
+        self._loading_ghost_form = True
+        try:
+            self.ghost_name_input.setText(str(getattr(ghost, 'name', '') or ''))
+            src_map = {
+                'whole_map': 'Whole map', 'square': 'Selected square', 'killa': 'Selected killa',
+                'corridor': 'Selected corridor', 'symbol': 'Selected symbol', 'offset_layer': 'Offset drawing layer (new objects)',
+            }
+            self.ghost_source_combo.blockSignals(True)
+            self.ghost_source_combo.setCurrentText(src_map.get(str(getattr(ghost, 'source_type', 'whole_map')), 'Whole map'))
+            self.ghost_source_combo.blockSignals(False)
+            self.ghost_direction_combo.setCurrentText(str(getattr(ghost, 'direction', 'E') or 'E').upper())
+            self.ghost_distance_input.setText(str(getattr(ghost, 'distance_karams', '0') or '0'))
+            self.ghost_unit_combo.setCurrentText(str(getattr(ghost, 'unit', 'karam') or 'karam').lower())
+            self.ghost_color_input.setText(str(getattr(ghost, 'color', '#6B7280') or '#6B7280'))
+            if hasattr(self, 'ghost_opacity_spin'):
+                self.ghost_opacity_spin.setValue(max(0, min(100, int(getattr(ghost, 'opacity', 45) or 45))))
+            style = str(getattr(ghost, 'line_style', '') or ('dotted' if bool(getattr(ghost, 'dotted', True)) else 'solid')).lower()
+            style_label = {'dotted': 'Dotted', 'dashed': 'Dashed', 'solid': 'Solid'}.get(style, 'Dotted')
+            if hasattr(self, 'ghost_line_style_combo'):
+                self.ghost_line_style_combo.setCurrentText(style_label)
+            self.ghost_dotted_cb.setChecked(style == 'dotted')
+            self.ghost_label_cb.setChecked(bool(getattr(ghost, 'show_distance_label', True)))
+            if hasattr(self, 'ghost_label_text_input'):
+                self.ghost_label_text_input.setText(str(getattr(ghost, 'label_text', '') or ''))
+            if hasattr(self, 'ghost_label_pos_combo'):
+                pos = str(getattr(ghost, 'label_position', 'top') or 'top').lower()
+                self.ghost_label_pos_combo.setCurrentText({'top':'Top','bottom':'Bottom','left':'Left','right':'Right','center':'Center','start':'Start','end':'End'}.get(pos, 'Top'))
+        finally:
+            self._loading_ghost_form = False
+
+    def _apply_ghost_overlay_changes(self) -> None:
+        g = self._selected_ghost()
+        if g is None:
+            QMessageBox.warning(self, "Ghost", "Select a ghost overlay first.")
+            return
+        try:
+            dist = Decimal((self.ghost_distance_input.text() or '0').strip())
+        except Exception:
+            dist = Decimal('0')
+        line_style = (self.ghost_line_style_combo.currentText().lower() if hasattr(self, 'ghost_line_style_combo') else 'dotted')
+        g.name = (self.ghost_name_input.text().strip() or g.name)
+        g.direction = self.ghost_direction_combo.currentText()
+        g.distance_karams = dist
+        g.unit = self.ghost_unit_combo.currentText()
+        g.color = (self.ghost_color_input.text().strip() or g.color)
+        g.opacity = int(self.ghost_opacity_spin.value()) if hasattr(self, 'ghost_opacity_spin') else getattr(g, 'opacity', 45)
+        g.line_style = line_style
+        g.dotted = (line_style == 'dotted')
+        g.show_distance_label = bool(self.ghost_label_cb.isChecked())
+        g.label_text = (self.ghost_label_text_input.text().strip() if hasattr(self, 'ghost_label_text_input') else '')
+        g.label_position = (self.ghost_label_pos_combo.currentText().lower() if hasattr(self, 'ghost_label_pos_combo') else 'top')
+        self._push_undo()
+        self._refresh_ghost_list()
+        # reselect by id
+        for i in range(self.ghost_list.count()):
+            if str(self.ghost_list.item(i).data(Qt.ItemDataRole.UserRole) or '') == g.ghost_id:
+                self.ghost_list.setCurrentRow(i)
+                break
+        self._refresh_canvas()
+        self._set_status(f"Updated ghost: {g.name}")
 
     def _add_ghost_overlay(self) -> None:
         from uuid import uuid4
@@ -4520,6 +4689,7 @@ class MainWindow(QMainWindow):
             dist = Decimal((self.ghost_distance_input.text() or '0').strip())
         except Exception:
             dist = Decimal('0')
+        line_style = (self.ghost_line_style_combo.currentText().lower() if hasattr(self, 'ghost_line_style_combo') else ('dotted' if bool(getattr(self, 'ghost_dotted_cb', None) and self.ghost_dotted_cb.isChecked()) else 'solid'))
         ghost = GhostOverlay(
             ghost_id=uuid4().hex[:10],
             name=name,
@@ -4532,10 +4702,14 @@ class MainWindow(QMainWindow):
             distance_karams=dist,
             unit=(self.ghost_unit_combo.currentText() if hasattr(self, 'ghost_unit_combo') else 'karam'),
             visible=True,
-            dotted=bool(self.ghost_dotted_cb.isChecked()) if hasattr(self, 'ghost_dotted_cb') else True,
+            dotted=(line_style == 'dotted'),
             color=(self.ghost_color_input.text().strip() if hasattr(self, 'ghost_color_input') else '#6B7280') or '#6B7280',
             show_distance_label=bool(self.ghost_label_cb.isChecked()) if hasattr(self, 'ghost_label_cb') else True,
             draw_target=(source_type == 'offset_layer'),
+            opacity=int(self.ghost_opacity_spin.value()) if hasattr(self, 'ghost_opacity_spin') else 45,
+            line_style=line_style,
+            label_position=(self.ghost_label_pos_combo.currentText().lower() if hasattr(self, 'ghost_label_pos_combo') else 'top'),
+            label_text=(self.ghost_label_text_input.text().strip() if hasattr(self, 'ghost_label_text_input') else ''),
         )
         self._project.ghost_overlays.append(ghost)
         self._refresh_ghost_list()
@@ -5041,6 +5215,7 @@ class MainWindow(QMainWindow):
             "add_khewat_division": self._add_khewat_division,
             "delete_khewat_division": self._delete_khewat_division,
             "add_ghost_overlay": self._add_ghost_overlay,
+            "apply_ghost_properties": self._apply_ghost_overlay_changes,
             "delete_ghost_overlay": self._delete_ghost_overlay,
             "set_ghost_draw_target": self._set_ghost_draw_target,
             "clear_ghost_draw_target": self._clear_ghost_draw_target,
@@ -5053,6 +5228,15 @@ class MainWindow(QMainWindow):
             "save_workspace_layout": self._save_workspace_layout,
             "load_workspace_layout": self._load_workspace_layout,
             "reset_workspace_layout": self._reset_workspace_layout,
+            "save_panel_preset": self._save_panel_preset,
+            "load_panel_preset": self._load_panel_preset_dialog,
+            "delete_panel_preset": self._delete_panel_preset_dialog,
+            "apply_last_panel_preset": self._apply_last_panel_preset,
+            "apply_panel_preset_1": lambda: self._apply_panel_preset_slot(1),
+            "apply_panel_preset_2": lambda: self._apply_panel_preset_slot(2),
+            "apply_panel_preset_3": lambda: self._apply_panel_preset_slot(3),
+            "apply_panel_preset_4": lambda: self._apply_panel_preset_slot(4),
+            "apply_panel_preset_5": lambda: self._apply_panel_preset_slot(5),
             "tool_select": lambda: self._set_active_tool('select'),
             "tool_hand": lambda: self._set_active_tool('hand'),
             "tool_move": lambda: self._set_active_tool('move'),
@@ -5879,7 +6063,8 @@ class MainWindow(QMainWindow):
         if not QColor(color_text).isValid():
             QMessageBox.warning(self, "Settings", "Enter a valid hover color (#RRGGBB).")
             return
-        self._ui_settings = {
+        new_settings = dict(getattr(self, '_ui_settings', {}) or {})
+        new_settings.update({
             "hover_enabled": bool(self._settings_hover_cb.isChecked()),
             "hover_color": color_text,
             "square_number_size": float(self._settings_square_no_size.value()),
@@ -5888,7 +6073,8 @@ class MainWindow(QMainWindow):
             "hide_empty_killas": bool(self._settings_hide_empty_killas.isChecked()),
             "hide_empty_killas_global": bool(self._settings_hide_empty_global.isChecked()),
             "square_no_on_each_killa": bool(self._settings_square_no_each_killa.isChecked()),
-        }
+        })
+        self._ui_settings = new_settings
         try:
             _save_ui_settings(self._ui_settings)
         except Exception as exc:
@@ -6066,6 +6252,143 @@ class MainWindow(QMainWindow):
 
     def _workspace_config_path(self) -> Path:
         return Path.home() / ".land_office" / "shajra_workspace.json"
+
+    def _panel_presets(self) -> dict:
+        presets = (getattr(self, '_ui_settings', {}) or {}).get('panel_presets', {})
+        return presets if isinstance(presets, dict) else {}
+
+    def _save_panel_presets(self, presets: dict) -> None:
+        self._ui_settings['panel_presets'] = presets
+        _save_ui_settings(self._ui_settings)
+        self._refresh_panel_presets_menu()
+
+    def _capture_panel_preset(self, name: str) -> dict:
+        return {
+            'name': name,
+            'geometry': bytes(self.saveGeometry().toBase64()).decode('ascii'),
+            'state': bytes(self.saveState().toBase64()).decode('ascii'),
+            'tools_visible': bool(self.tools_dock.isVisible()) if hasattr(self, 'tools_dock') else True,
+            'props_visible': bool(self.props_dock.isVisible()) if hasattr(self, 'props_dock') else True,
+            'active_tool': str(getattr(self.canvas, 'active_tool', 'select') or 'select'),
+        }
+
+    def _refresh_panel_presets_menu(self) -> None:
+        menu = getattr(self, '_panel_presets_menu', None)
+        if menu is None:
+            return
+        menu.clear()
+        presets = self._panel_presets()
+        if not presets:
+            act = menu.addAction("(No saved panel presets)")
+            act.setEnabled(False)
+            return
+        for name in sorted(presets.keys(), key=str.lower):
+            act = menu.addAction(name)
+            act.triggered.connect(lambda _checked=False, n=name: self._apply_panel_preset(n, prompt_panels=True))
+
+    def _save_panel_preset(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save Panel Preset", "Preset name (use case):")
+        if not ok:
+            return
+        name = (name or '').strip()
+        if not name:
+            return
+        presets = dict(self._panel_presets())
+        presets[name] = self._capture_panel_preset(name)
+        self._ui_settings['last_panel_preset'] = name
+        self._save_panel_presets(presets)
+        self._set_status(f"Panel preset saved: {name}")
+
+    def _prompt_keep_panels_open(self, preset: dict) -> tuple[bool, bool]:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Load Panel Preset")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel("Choose panel visibility for this use case:"))
+        left_cb = QCheckBox("Keep left panel (Tools) open")
+        right_cb = QCheckBox("Keep right panel (Properties/Palettes) open")
+        left_cb.setChecked(bool(preset.get('tools_visible', True)))
+        right_cb.setChecked(bool(preset.get('props_visible', True)))
+        lay.addWidget(left_cb)
+        lay.addWidget(right_cb)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            raise RuntimeError("cancelled")
+        return left_cb.isChecked(), right_cb.isChecked()
+
+    def _apply_panel_preset(self, name: str, prompt_panels: bool = True) -> None:
+        presets = self._panel_presets()
+        preset = presets.get(name)
+        if not isinstance(preset, dict):
+            QMessageBox.warning(self, "Panel Preset", f"Preset not found: {name}")
+            return
+        try:
+            keep_left, keep_right = self._prompt_keep_panels_open(preset) if prompt_panels else (bool(preset.get('tools_visible', True)), bool(preset.get('props_visible', True)))
+        except RuntimeError:
+            return
+        try:
+            geom = QByteArray.fromBase64(str(preset.get('geometry', '')).encode('ascii'))
+            state = QByteArray.fromBase64(str(preset.get('state', '')).encode('ascii'))
+            if not geom.isEmpty():
+                self.restoreGeometry(geom)
+            if not state.isEmpty():
+                self.restoreState(state)
+        except Exception:
+            pass
+        if hasattr(self, 'tools_dock'):
+            self.tools_dock.setVisible(bool(keep_left))
+        if hasattr(self, 'props_dock'):
+            self.props_dock.setVisible(bool(keep_right))
+        tool = str(preset.get('active_tool', 'select') or 'select')
+        try:
+            self._set_active_tool(tool)
+        except Exception:
+            pass
+        self._ui_settings['last_panel_preset'] = name
+        _save_ui_settings(self._ui_settings)
+        self._set_status(f"Panel preset applied: {name}")
+
+    def _load_panel_preset_dialog(self) -> None:
+        presets = self._panel_presets()
+        if not presets:
+            QMessageBox.information(self, "Panel Presets", "No panel presets saved yet.")
+            return
+        name, ok = QInputDialog.getItem(self, "Load Panel Preset", "Preset:", sorted(presets.keys(), key=str.lower), 0, False)
+        if not ok or not name:
+            return
+        self._apply_panel_preset(str(name), prompt_panels=True)
+
+    def _apply_last_panel_preset(self) -> None:
+        name = str((getattr(self, '_ui_settings', {}) or {}).get('last_panel_preset', '') or '').strip()
+        if not name:
+            QMessageBox.information(self, "Panel Presets", "No last panel preset recorded yet.")
+            return
+        self._apply_panel_preset(name, prompt_panels=True)
+
+    def _apply_panel_preset_slot(self, slot: int) -> None:
+        names = sorted(self._panel_presets().keys(), key=str.lower)
+        idx = int(slot) - 1
+        if idx < 0 or idx >= len(names):
+            QMessageBox.information(self, "Panel Presets", f"No panel preset in slot {slot}. Save a preset first (slots follow preset name order).")
+            return
+        self._apply_panel_preset(names[idx], prompt_panels=True)
+
+    def _delete_panel_preset_dialog(self) -> None:
+        presets = self._panel_presets()
+        if not presets:
+            QMessageBox.information(self, "Panel Presets", "No panel presets saved yet.")
+            return
+        name, ok = QInputDialog.getItem(self, "Delete Panel Preset", "Preset:", sorted(presets.keys(), key=str.lower), 0, False)
+        if not ok or not name:
+            return
+        presets = dict(presets)
+        presets.pop(str(name), None)
+        if self._ui_settings.get('last_panel_preset') == name:
+            self._ui_settings['last_panel_preset'] = ''
+        self._save_panel_presets(presets)
+        self._set_status(f"Panel preset deleted: {name}")
 
     def _save_workspace_layout(self) -> None:
         name, ok = QFileDialog.getSaveFileName(self, "Save Workspace Layout", str(self._workspace_config_path()), "Workspace (*.json)")

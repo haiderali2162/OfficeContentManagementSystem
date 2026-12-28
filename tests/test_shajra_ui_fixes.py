@@ -44,6 +44,9 @@ def test_hover_settings_toggle_color_and_persistence(window, monkeypatch, tmp_pa
         "hide_empty_killas": False,
         "hide_empty_killas_global": False,
         "square_no_on_each_killa": False,
+        "ghost_live_apply": False,
+        "panel_presets": {},
+        "last_panel_preset": "",
     }
     assert mw._load_ui_settings() == defaults
     orig_exec = QDialog.exec

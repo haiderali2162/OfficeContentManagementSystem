@@ -276,6 +276,10 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             show_distance_label=bool(g.get("show_distance_label", True)),
             draw_target=bool(g.get("draw_target", False)),
             notes=str(g.get("notes", "") or ""),
+            opacity=max(0, min(100, _int(g.get("opacity", 45), 45))),
+            line_style=str(g.get("line_style", "dotted" if bool(g.get("dotted", True)) else "solid") or "dotted").lower(),
+            label_position=str(g.get("label_position", "top") or "top").lower(),
+            label_text=str(g.get("label_text", "") or ""),
         ))
 
     khewat_divisions: list[KhewatDivisionOverlay] = []

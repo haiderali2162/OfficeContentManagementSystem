@@ -251,6 +251,10 @@ class GhostOverlay:
     show_distance_label: bool = True
     draw_target: bool = False  # option c: use as offset drawing target
     notes: str = ""
+    opacity: int = 45  # 0-100 overlay opacity
+    line_style: str = "dotted"  # dotted|dashed|solid
+    label_position: str = "top"  # top|bottom|left|right|center|start|end
+    label_text: str = ""  # custom label text; blank uses name+distance label
 
 
 @dataclass(slots=True)

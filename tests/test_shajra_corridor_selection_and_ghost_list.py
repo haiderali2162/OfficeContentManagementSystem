@@ -111,3 +111,37 @@ def test_load_selected_corridor_points_to_draft_without_error(window):
     window._load_selected_corridor_points_to_draft()
     assert len(window.canvas.draft_corridor_points) == 2
     assert window.corridor_name_input.text() == "Stream B"
+
+
+def test_ghost_overlay_properties_apply_and_persist(window):
+    _add_two_corridors(window)
+    window.ghost_source_combo.setCurrentText("Whole map")
+    window.ghost_name_input.setText("G1")
+    window.ghost_distance_input.setText("5")
+    window.ghost_color_input.setText("#123456")
+    window.ghost_opacity_spin.setValue(70)
+    window.ghost_line_style_combo.setCurrentText("Dashed")
+    window.ghost_label_text_input.setText("My Label")
+    window.ghost_label_pos_combo.setCurrentText("Bottom")
+    window.ghost_label_cb.setChecked(True)
+    window._add_ghost_overlay()
+    g = window._project.ghost_overlays[0]
+    assert g.opacity == 70
+    assert g.line_style == "dashed"
+    assert g.label_text == "My Label"
+    assert g.label_position == "bottom"
+    assert g.dotted is False
+
+    # edit selected
+    window.ghost_list.setCurrentRow(0)
+    window.ghost_opacity_spin.setValue(25)
+    window.ghost_line_style_combo.setCurrentText("Solid")
+    window.ghost_label_pos_combo.setCurrentText("Center")
+    window._apply_ghost_overlay_changes()
+    g2 = window._project.ghost_overlays[0]
+    assert g2.opacity == 25
+    assert g2.line_style == "solid"
+    assert g2.label_position == "center"
+
+    # render should not error
+    window._refresh_canvas()

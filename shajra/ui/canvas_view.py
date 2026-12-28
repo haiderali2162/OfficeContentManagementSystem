@@ -487,26 +487,54 @@ class ShajraCanvasView(QGraphicsView):
             color = QColor(getattr(ghost, 'color', '#6B7280') or '#6B7280')
             if not color.isValid():
                 color = QColor('#6B7280')
-            pen = QPen(color, 1.2)
+            opacity_pct = max(0, min(100, int(getattr(ghost, 'opacity', 45) or 45)))
+            alpha = max(0, min(255, int(round(255 * opacity_pct / 100.0))))
+            line_style = str(getattr(ghost, 'line_style', '') or ('dotted' if bool(getattr(ghost, 'dotted', True)) else 'solid')).lower()
+            style_map = {
+                'dotted': Qt.PenStyle.DotLine,
+                'dashed': Qt.PenStyle.DashLine,
+                'solid': Qt.PenStyle.SolidLine,
+            }
+            pen = QPen(QColor(color.red(), color.green(), color.blue(), alpha), 1.2)
             pen.setCosmetic(True)
-            if bool(getattr(ghost, 'dotted', True)):
-                pen.setStyle(Qt.PenStyle.DotLine)
-            brush = QBrush(QColor(color.red(), color.green(), color.blue(), 30))
+            pen.setStyle(style_map.get(line_style, Qt.PenStyle.DotLine))
+            brush = QBrush(QColor(color.red(), color.green(), color.blue(), max(0, min(255, int(alpha * 0.35)))))
             source_type = str(getattr(ghost, 'source_type', 'whole_map') or 'whole_map').lower()
-            label_parts = [str(getattr(ghost, 'name', 'Ghost') or 'Ghost')]
-            if bool(getattr(ghost, 'show_distance_label', True)):
-                unit = str(getattr(ghost, 'unit', 'karam') or 'karam')
-                label_parts.append(f"{getattr(ghost,'direction','E')} {getattr(ghost,'distance_karams','0')} {unit}")
-            label_text = " | ".join(label_parts)
+            custom_label = str(getattr(ghost, 'label_text', '') or '').strip()
+            if custom_label:
+                label_text = custom_label
+            else:
+                label_parts = [str(getattr(ghost, 'name', 'Ghost') or 'Ghost')]
+                if bool(getattr(ghost, 'show_distance_label', True)):
+                    unit = str(getattr(ghost, 'unit', 'karam') or 'karam')
+                    label_parts.append(f"{getattr(ghost,'direction','E')} {getattr(ghost,'distance_karams','0')} {unit}")
+                label_text = " | ".join(label_parts)
+            label_pos = str(getattr(ghost, 'label_position', 'top') or 'top').lower()
 
-            def add_label(x, y):
+            def add_label(x, y, w=0.0, h=0.0):
                 if not label_text:
                     return
                 t = QGraphicsSimpleTextItem(label_text)
-                t.setBrush(color)
+                t.setBrush(QColor(color.red(), color.green(), color.blue(), alpha))
                 f = QFont(); f.setPointSizeF(7); t.setFont(f)
                 t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
-                t.setPos(float(x) + dx, float(y) + dy - 10)
+                px = float(x) + dx
+                py = float(y) + dy
+                if label_pos == 'bottom':
+                    px, py = px, py + float(h) + 2.0
+                elif label_pos == 'left':
+                    px, py = px - 4.0, py + float(h) / 2.0
+                elif label_pos == 'right':
+                    px, py = px + float(w) + 2.0, py + float(h) / 2.0
+                elif label_pos == 'center':
+                    px, py = px + float(w) / 2.0, py + float(h) / 2.0
+                elif label_pos == 'start':
+                    px, py = px, py
+                elif label_pos == 'end':
+                    px, py = px + float(w), py + float(h)
+                else:  # top
+                    px, py = px, py - 10.0
+                t.setPos(px, py)
                 self._scene.addItem(t)
 
             def draw_poly(points, close=True):
@@ -537,12 +565,17 @@ class ShajraCanvasView(QGraphicsView):
                 continue
 
             if source_type == 'whole_map':
+                min_x = min_y = max_x = max_y = None
                 for sq in project.squares:
                     sx = float(sq.grid_col) * float(grid.square_width_karams)
                     sy = float(sq.grid_row) * float(grid.square_height_karams)
                     sw = float(grid.square_width_karams)
                     sh = float(grid.square_height_karams)
                     draw_rect(sx, sy, sw, sh)
+                    min_x = sx if min_x is None else min(min_x, sx)
+                    min_y = sy if min_y is None else min(min_y, sy)
+                    max_x = (sx + sw) if max_x is None else max(max_x, sx + sw)
+                    max_y = (sy + sh) if max_y is None else max(max_y, sy + sh)
                     for k in sq.killas:
                         ox, oy = killa_origin_karams(k, grid)
                         pts = killa_polygon_points(k, grid)
@@ -550,7 +583,10 @@ class ShajraCanvasView(QGraphicsView):
                             draw_poly([(sx+float(p[0]), sy+float(p[1])) for p in pts], close=True)
                         else:
                             draw_rect(sx+float(ox), sy+float(oy), float(k.width_karams), float(k.height_karams))
-                add_label(0, 0)
+                if min_x is not None:
+                    add_label(min_x, min_y, (max_x - min_x), (max_y - min_y))
+                else:
+                    add_label(0, 0)
                 continue
 
             if source_type in ('square', 'killa'):
@@ -569,7 +605,7 @@ class ShajraCanvasView(QGraphicsView):
                             draw_poly([(sx+float(p[0]), sy+float(p[1])) for p in pts], close=True)
                         else:
                             draw_rect(sx+float(ox), sy+float(oy), float(k.width_karams), float(k.height_karams))
-                    add_label(sx, sy)
+                    add_label(sx, sy, float(grid.square_width_karams), float(grid.square_height_karams))
                 else:
                     k_no = str(getattr(ghost, 'source_killa', '') or '')
                     k = next((kk for kk in sq.killas if str(kk.number) == k_no), None)
@@ -581,7 +617,7 @@ class ShajraCanvasView(QGraphicsView):
                         draw_poly([(sx+float(p[0]), sy+float(p[1])) for p in pts], close=True)
                     else:
                         draw_rect(sx+float(ox), sy+float(oy), float(k.width_karams), float(k.height_karams))
-                    add_label(sx+float(ox), sy+float(oy))
+                    add_label(sx+float(ox), sy+float(oy), float(k.width_karams), float(k.height_karams))
                 continue
 
             if source_type == 'corridor':
