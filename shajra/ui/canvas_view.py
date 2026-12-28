@@ -58,6 +58,7 @@ class ShajraCanvasView(QGraphicsView):
         self._drag_label_handle = None  # ('resize'|'rotate', index)
         self.show_rulers = False
         self.show_guides = True
+        self.show_symbol_legend = True
         self.snap_to_guides = True
         self.guide_snap_tolerance_karams = Decimal('1.5')
         self.selected_guide_index: int | None = None
@@ -236,10 +237,9 @@ class ShajraCanvasView(QGraphicsView):
             self.vertex_delete_enabled = False
             self.corridor_drawing_enabled = False
             self.hand_tool_enabled = False
-            self.draft_corridor_points = []
-            self.draft_line_points = []
+            # Preserve existing draft points so users can resume after pan/hand tool.
         else:
-            self.draft_line_points = []
+            # Keep draft points when leaving the tool temporarily; explicit cancel clears them.
             self._draft_line_mouse = None
         self._sync_drag_mode()
 
@@ -254,9 +254,9 @@ class ShajraCanvasView(QGraphicsView):
             self.vertex_delete_enabled = False
             self.line_drawing_enabled = False
             self.hand_tool_enabled = False
-            self.draft_line_points = []
+            # Preserve existing draft points so users can resume after pan/hand tool.
         else:
-            self.draft_corridor_points = []
+            # Keep draft points when leaving the tool temporarily; explicit cancel clears them.
             self._draft_corridor_mouse = None
         self._sync_drag_mode()
 
@@ -414,6 +414,10 @@ class ShajraCanvasView(QGraphicsView):
         self._draw_draft_corridor()
         if base_visible:
             self._draw_selection(project)
+        # Left-side legend for symbols/corridors currently used on the map.
+        bounds = self._scene.itemsBoundingRect()
+        if not bounds.isNull():
+            self._draw_symbol_legend(project, bounds.x() - 95.0, bounds.y())
         self._scene.setSceneRect(self._scene.itemsBoundingRect().adjusted(-60, -80, 60, 100))
         # Preserve view position on re-render (e.g. clicking empty canvas) so drawing doesn't "jump".
         if had_items:
@@ -1269,6 +1273,24 @@ class ShajraCanvasView(QGraphicsView):
             dot.setBrush(QBrush(highlight))
             self._scene.addItem(dot)
 
+    def _corridor_style(self, corridor) -> dict:
+        kind = str(getattr(corridor, 'corridor_type', 'Other') or 'Other').strip().lower()
+        # Distinct visual language per corridor kind (additive, no data loss).
+        if kind == 'road':
+            return {'center': Qt.PenStyle.DashLine, 'edge': Qt.PenStyle.SolidLine, 'fill_alpha': 45,
+                    'edge_w': 1.6, 'center_w': 0.9, 'label': 'Road'}
+        if kind == 'stream':
+            return {'center': Qt.PenStyle.DashDotLine, 'edge': Qt.PenStyle.DashLine, 'fill_alpha': 35,
+                    'edge_w': 1.4, 'center_w': 0.9, 'label': 'Stream'}
+        if kind == 'sam':
+            return {'center': Qt.PenStyle.DotLine, 'edge': Qt.PenStyle.SolidLine, 'fill_alpha': 30,
+                    'edge_w': 1.5, 'center_w': 0.8, 'label': 'Sam'}
+        if kind == 'drainage':
+            return {'center': Qt.PenStyle.DashDotDotLine, 'edge': Qt.PenStyle.DashLine, 'fill_alpha': 30,
+                    'edge_w': 1.3, 'center_w': 0.8, 'label': 'Drainage'}
+        return {'center': Qt.PenStyle.DashLine, 'edge': Qt.PenStyle.SolidLine, 'fill_alpha': 35,
+                'edge_w': 1.4, 'center_w': 0.8, 'label': (getattr(corridor, 'corridor_type', 'Other') or 'Other')}
+
     def _draw_corridors(self, project: ShajraProject) -> None:
         from shajra.services.corridor_service import (
             corridor_area_sq_karams,
@@ -1281,29 +1303,36 @@ class ShajraCanvasView(QGraphicsView):
         for c in corridors:
             if not self._layer_is_visible(project, getattr(c, 'layer_id', '')):
                 continue
-            before = list(self._scene.items())
             pts = corridor_points_xy(c)
             if len(pts) < 2:
                 continue
             color = QColor(getattr(c, 'color', '#7C5A2B') or '#7C5A2B')
             if not color.isValid():
                 color = QColor('#7C5A2B')
-            fill = QColor(color)
-            fill.setAlpha(55)
-            for strip in corridor_strip_polygons(c):
-                poly = QPolygonF([QPointF(float(p[0]), float(p[1])) for p in strip])
-                item = QGraphicsPolygonItem(poly)
-                item.setBrush(QBrush(fill))
-                item.setPen(Qt.PenStyle.NoPen)
-                self._scene.addItem(item)
+            style = self._corridor_style(c)
+            fill_enabled = bool(getattr(c, 'fill_enabled', True))
+            if fill_enabled:
+                fill = QColor(color)
+                fill.setAlpha(int(style['fill_alpha']))
+                for strip in corridor_strip_polygons(c):
+                    poly = QPolygonF([QPointF(float(p[0]), float(p[1])) for p in strip])
+                    item = QGraphicsPolygonItem(poly)
+                    item.setBrush(QBrush(fill))
+                    item.setPen(Qt.PenStyle.NoPen)
+                    self._scene.addItem(item)
             left, right = corridor_edge_polylines(c)
-            # edges
-            for line_pts in (left, right, pts):
+            # edges / centerline with kind-specific styles
+            for line_pts, is_center in ((left, False), (right, False), (pts, True)):
                 for (a, b) in zip(line_pts, line_pts[1:]):
                     item = QGraphicsLineItem(float(a[0]), float(a[1]), float(b[0]), float(b[1]))
-                    p = QPen(color); p.setWidthF(1.4 if line_pts is not pts else 0.8); p.setCosmetic(True)
-                    if line_pts is pts:
-                        p.setStyle(Qt.PenStyle.DashLine)
+                    p = QPen(color)
+                    p.setCosmetic(True)
+                    if is_center:
+                        p.setWidthF(float(style['center_w']))
+                        p.setStyle(style['center'])
+                    else:
+                        p.setWidthF(float(style['edge_w']))
+                        p.setStyle(style['edge'])
                     item.setPen(p)
                     self._scene.addItem(item)
             # labels along centerline (name/number + width + total area)
@@ -1356,6 +1385,75 @@ class ShajraCanvasView(QGraphicsView):
             titem.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
             titem.setPos(float(x) - 5, float(y) + 2)
             self._scene.addItem(titem)
+
+    def _draw_symbol_legend(self, project: ShajraProject, anchor_x: float, anchor_y: float) -> None:
+        """Draw a small legend for corridor kinds and visible symbol types used on the map."""
+        if not bool(getattr(self, 'show_symbol_legend', True)):
+            return
+        entries: list[tuple[str, QColor, str]] = []  # (label, color, kind)
+        seen: set[str] = set()
+        # Corridors present on map
+        for _kind, feat in self._corridor_entries(project):
+            ctype = str(getattr(feat, 'corridor_type', 'Corridor') or 'Corridor').strip() or 'Corridor'
+            key = f"corridor:{ctype.lower()}"
+            if key in seen:
+                continue
+            seen.add(key)
+            color = QColor(getattr(feat, 'color', '#7C5A2B') or '#7C5A2B')
+            if not color.isValid():
+                color = QColor('#7C5A2B')
+            entries.append((ctype, color, 'corridor'))
+        # Non-corridor symbols used
+        from shajra.services.corridor_service import corridor_from_symbol
+        for sym in (getattr(project, 'symbols', []) or []):
+            if (getattr(sym, 'shape', '') or '').lower() == 'polyline' and corridor_from_symbol(sym) is not None:
+                continue
+            stype = str(getattr(sym, 'symbol_type', '') or '').strip() or 'Symbol'
+            key = f"symbol:{stype.lower()}"
+            if key in seen:
+                continue
+            seen.add(key)
+            color = QColor(getattr(sym, 'color', '#333333') or '#333333')
+            if not color.isValid():
+                color = QColor('#333333')
+            entries.append((stype, color, 'symbol'))
+        if not entries:
+            return
+        # Panel
+        pad = 3.0
+        row_h = 8.0
+        w = 72.0
+        h = pad * 2 + 10.0 + row_h * len(entries)
+        panel = QGraphicsRectItem(anchor_x, anchor_y, w, h)
+        panel.setPen(QPen(QColor('#9CA3AF')))
+        panel.setBrush(QBrush(QColor(255, 255, 255, 235)))
+        panel.setZValue(50)
+        self._scene.addItem(panel)
+        title = QGraphicsSimpleTextItem('Symbols / Corridors')
+        tf = QFont(); tf.setPointSizeF(5.5); tf.setBold(True); title.setFont(tf)
+        title.setBrush(QColor('#111827'))
+        title.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        title.setPos(anchor_x + pad, anchor_y + pad)
+        title.setZValue(51)
+        self._scene.addItem(title)
+        y = anchor_y + pad + 10.0
+        for label, color, kind in entries:
+            if kind == 'corridor':
+                line = QGraphicsLineItem(anchor_x + pad, y + 2.5, anchor_x + pad + 12.0, y + 2.5)
+                lp = QPen(color); lp.setWidthF(1.6); lp.setCosmetic(True); line.setPen(lp); line.setZValue(51)
+                self._scene.addItem(line)
+            else:
+                dot = QGraphicsRectItem(anchor_x + pad, y, 4.0, 4.0)
+                dot.setPen(QPen(color)); dot.setBrush(QBrush(color)); dot.setZValue(51)
+                self._scene.addItem(dot)
+            t = QGraphicsSimpleTextItem(label)
+            f = QFont(); f.setPointSizeF(5.0); t.setFont(f)
+            t.setBrush(QColor('#1F2937'))
+            t.setFlag(QGraphicsSimpleTextItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            t.setPos(anchor_x + pad + 15.0, y - 1.0)
+            t.setZValue(51)
+            self._scene.addItem(t)
+            y += row_h
 
     def _draw_draft_corridor(self) -> None:
         pts = getattr(self, 'draft_corridor_points', []) or []
@@ -1985,8 +2083,12 @@ class ShajraCanvasView(QGraphicsView):
 
     def keyReleaseEvent(self, event):  # type: ignore[override]
         if event.key() == Qt.Key.Key_Space:
+            if event.isAutoRepeat():
+                event.accept()
+                return
             self._space_held = False
-            self._update_tool_cursor()
+            if not self._panning:
+                self._update_tool_cursor()
             event.accept()
             return
         super().keyReleaseEvent(event)

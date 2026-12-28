@@ -225,6 +225,7 @@ def project_from_dict(data: dict[str, Any]) -> ShajraProject:
             active=bool(c.get("active", True)),
             storage_mode=str(c.get("storage_mode", "corridor") or "corridor"),
             layer_id=str(c.get("layer_id", "") or ""),
+            fill_enabled=bool(c.get("fill_enabled", True)),
         ))
 
     layers: list[MapLayer] = []

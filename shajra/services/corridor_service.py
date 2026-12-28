@@ -66,10 +66,18 @@ def corridor_notes_values(notes: str) -> tuple[Decimal | None, Decimal | None]:
 
 
 def corridor_from_symbol(sym) -> CorridorFeature | None:
-    """Interpret a corridor VillageSymbol polyline as a CorridorFeature."""
+    """Interpret a corridor VillageSymbol polyline as a CorridorFeature.
+
+    Explicit corridor symbols are marked with notes starting with ``width=``.
+    Legacy corridor-like polylines (road/stream/sam/drainage/other types) are
+    also accepted unless explicitly marked as a plain line.
+    """
     if (getattr(sym, 'shape', '') or '').lower() != 'polyline':
         return None
     notes = str(getattr(sym, 'notes', '') or '')
+    notes_l = notes.lower()
+    if 'plain_line' in notes_l or 'not_corridor' in notes_l:
+        return None
     sym_type = (getattr(sym, 'symbol_type', '') or '').strip()
     if not notes.startswith('width=') and sym_type.lower() not in {'road', 'stream', 'sam', 'drainage', 'other'}:
         return None
@@ -96,8 +104,10 @@ def corridor_from_symbol(sym) -> CorridorFeature | None:
         color=getattr(sym, 'color', '#7C5A2B') or '#7C5A2B',
         label_interval_karams=interval or Decimal('100'),
         points=pts,
+        notes=notes,
         storage_mode='symbol',
         layer_id=str(getattr(sym, 'layer_id', '') or ''),
+        fill_enabled=('fill=0' not in notes_l and 'no_fill' not in notes_l),
     )
 
 

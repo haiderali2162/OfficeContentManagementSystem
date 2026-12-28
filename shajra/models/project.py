@@ -215,6 +215,7 @@ class CorridorFeature:
     active: bool = True
     storage_mode: str = "corridor"  # corridor|symbol (UI preference)
     layer_id: str = ""  # "" = default/legacy layer
+    fill_enabled: bool = True  # when False, draw outline only (no strip fill)
 
 
 @dataclass(slots=True)

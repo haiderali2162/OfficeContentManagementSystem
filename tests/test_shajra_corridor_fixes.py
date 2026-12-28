@@ -130,3 +130,52 @@ def test_draft_point_undo_redo_covers_corridor_and_line(window):
     assert len(window.canvas.draft_line_points) == 1
     window._redo_action()
     assert len(window.canvas.draft_line_points) == 2
+
+
+def test_line_tool_creates_plain_line_not_corridor(window):
+    window._project.squares.append(generate_square(1, 0, 0, window._project.grid))
+    window._set_active_tool('line')
+    # simulate finished line
+    window._on_canvas_line({
+        'finish': True,
+        'points': [{'x_karam': '1', 'y_karam': '1'}, {'x_karam': '10', 'y_karam': '10'}],
+        'square': 1, 'killa': '1',
+    })
+    assert len(window._project.symbols) == 1
+    sym = window._project.symbols[0]
+    assert sym.shape == 'polyline'
+    assert 'plain_line' in (sym.notes or '')
+    from shajra.services.corridor_service import corridor_from_symbol
+    assert corridor_from_symbol(sym) is None
+
+
+def test_apply_corridor_properties_updates_type_and_fill(window):
+    window._project.corridors.append(CorridorFeature(
+        corridor_type='Road', name='Old', number='R-1', width_karam=Decimal('10'),
+        points=[CorridorPoint(x_karam=Decimal('0'), y_karam=Decimal('0')),
+                CorridorPoint(x_karam=Decimal('50'), y_karam=Decimal('0'))],
+        fill_enabled=True,
+    ))
+    window._refresh_corridors_list()
+    window.corridors_list.setCurrentIndex(0)
+    window.corridor_type_input.setCurrentText('Stream')
+    window.corridor_name_input.setText('Nala')
+    window.corridor_fill_checkbox.setChecked(False)
+    window._apply_corridor_properties()
+    c = window._project.corridors[0]
+    assert c.corridor_type == 'Stream'
+    assert c.name == 'Nala'
+    assert c.fill_enabled is False
+
+
+def test_hand_tool_preserves_corridor_draft_points(window):
+    window._project.squares.append(generate_square(1, 0, 0, window._project.grid))
+    window._set_active_tool('corridor')
+    window.canvas.draft_corridor_points = [{'x_karam': '1', 'y_karam': '1'}]
+    window._set_active_tool('hand')
+    assert window.canvas.hand_tool_enabled is True
+    assert window.canvas.corridor_drawing_enabled is False
+    assert len(window.canvas.draft_corridor_points) == 1
+    window._set_active_tool('corridor')
+    assert window.canvas.corridor_drawing_enabled is True
+    assert len(window.canvas.draft_corridor_points) == 1

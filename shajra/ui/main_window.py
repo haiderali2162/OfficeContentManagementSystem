@@ -239,6 +239,8 @@ ACTION_SPECS: list[tuple[str, str, str, str]] = [
     ("finish_corridor", "Finish corridor", "finish road stream sam drawing", ""),
     ("cancel_corridor", "Cancel corridor", "cancel draft corridor", ""),
     ("apply_corridor_cut", "Apply corridor cut to killas", "apply split killas by corridor remaining karams", ""),
+    ("apply_corridor_properties", "Apply corridor properties to selected corridor", "corridor apply type name width color fill update", ""),
+    ("toggle_symbol_legend", "Toggle symbol/corridor legend on map", "legend symbols corridors map key", ""),
     ("preview_corridor_impact", "Show corridor remaining karams", "preview remaining karams after corridor split", ""),
     ("add_corridor_killa_step", "Add corridor step from selected killa", "corridor per killa west east north south offset width", ""),
     ("delete_selected_corridor", "Delete selected corridor", "corridor remove delete", ""),
@@ -1330,6 +1332,9 @@ class MainWindow(QMainWindow):
         self.corridor_point_width_input.setPlaceholderText("Blank = constant width")
         self.corridor_point_width_input.setToolTip("Optional width override (karam) applied to the next clicked point / per-killa step.")
         self.corridor_color_input, corridor_color_wrap = self._make_color_field("#7C5A2B")
+        self.corridor_fill_checkbox = QCheckBox("Fill corridor strip (uncheck for outline only)")
+        self.corridor_fill_checkbox.setChecked(True)
+        self.corridor_fill_checkbox.setToolTip("When unchecked, corridor is drawn as edges/centerline only with no fill color.")
         self.corridor_label_interval_input = QLineEdit("100")
         self.corridor_label_interval_input.setToolTip("Repeat name + number label every N karams; editing it updates the selected corridor immediately.")
         self.corridor_label_interval_input.editingFinished.connect(self._update_selected_corridor_label_interval)
@@ -1341,6 +1346,7 @@ class MainWindow(QMainWindow):
         c_form.addRow(self._label_with_info("Width (karam)", "Corridor width", "Default corridor width in karams.\nExample: 10 means total width is 10 karams."), self.corridor_width_input)
         c_form.addRow(self._label_with_info("Next point width", "Next point width override", "Optional width for the next point only (karams). Blank uses default width.\nExample: 12 makes next point wider."), self.corridor_point_width_input)
         c_form.addRow(self._label_with_info("Color", "Corridor color", "Display color for corridor strip/line.\nExample: brown for road."), corridor_color_wrap)
+        c_form.addRow(self._label_with_info("Fill", "Corridor fill", "Fill the corridor strip with color.\nUncheck to draw only lines/edges (no fill)."), self.corridor_fill_checkbox)
         c_form.addRow(self._label_with_info("Label every (karam)", "Label interval", "Repeat name+number along corridor every N karams.\nExample: 100 places labels every 100 karams."), self.corridor_label_interval_input)
         self.corridor_area_unit_input = QComboBox()
         self.corridor_area_unit_input.addItems(["K-M-F", "Square Karams", "Kanal-Marla-Sarsai", "Acres"])
@@ -1358,7 +1364,10 @@ class MainWindow(QMainWindow):
         self.finish_corridor_btn.clicked.connect(self._finish_corridor)
         self.cancel_corridor_btn = QPushButton("Cancel corridor")
         self.cancel_corridor_btn.clicked.connect(self._cancel_corridor)
-        for b in (self.corridor_draw_btn, self.finish_corridor_btn, self.cancel_corridor_btn):
+        self.apply_corridor_btn = QPushButton("Apply to selected")
+        self.apply_corridor_btn.setToolTip("Apply Type/Name/Number/Width/Color/Fill/Label interval to the selected corridor.")
+        self.apply_corridor_btn.clicked.connect(self._apply_corridor_properties)
+        for b in (self.corridor_draw_btn, self.finish_corridor_btn, self.cancel_corridor_btn, self.apply_corridor_btn):
             cbtn_row.addWidget(b)
         cbtn_wrap = QWidget(); cbtn_wrap.setLayout(cbtn_row)
         c_layout.addWidget(self._wrap_with_info(cbtn_wrap, "Corridor drawing actions", "Draw/finish/cancel corridor drawing.\nExample: click Draw corridor on map, click points on map, then Finish corridor."))
@@ -2554,11 +2563,12 @@ class MainWindow(QMainWindow):
             points=list(points),
             color=color,
             shape='polyline',
+            notes="plain_line",
             layer_id=str(getattr(self._project, 'active_layer_id', '') or ''),
         ))
         self._refresh_symbols_list()
         self._refresh_canvas()
-        self._set_status(f"Added segmented line with {len(points)} points")
+        self._set_status(f"Added plain line with {len(points)} points (not a corridor)")
 
     # ---------- Corridor / Road / Stream / Sam ----------
     def _corridor_decimal(self, text: str, default: Decimal, *, positive: bool = True) -> Decimal:
@@ -2660,6 +2670,7 @@ class MainWindow(QMainWindow):
         number = vals['number'] or self._next_corridor_number()
         label = f"{vals['name'] or vals['corridor_type']} {number}".strip()
         self._push_undo()
+        fill_enabled = bool(getattr(self, 'corridor_fill_checkbox', None) and self.corridor_fill_checkbox.isChecked())
         if vals['storage'] == 'symbol':
             self._project.symbols.append(VillageSymbol(
                 symbol_type=vals['corridor_type'],
@@ -2668,7 +2679,7 @@ class MainWindow(QMainWindow):
                 points=list(pts),
                 color=vals['color'],
                 shape='polyline',
-                notes=f"width={vals['width']} karam; interval={vals['interval']} karam",
+                notes=self._corridor_notes_for_symbol(vals['width'], vals['interval'], fill_enabled),
                 layer_id=str(getattr(self._project, 'active_layer_id', '') or ''),
             ))
             self._refresh_symbols_list()
@@ -2691,6 +2702,7 @@ class MainWindow(QMainWindow):
                 points=cpoints,
                 storage_mode='corridor',
                 layer_id=str(getattr(self._project, 'active_layer_id', '') or ''),
+                fill_enabled=fill_enabled,
             ))
             self.corridor_number_input.setText(number)
             self._refresh_corridors_list()
@@ -3302,7 +3314,49 @@ class MainWindow(QMainWindow):
         self.corridor_width_input.setText(str(val.width_karam))
         self.corridor_color_input.setText(val.color)
         self.corridor_label_interval_input.setText(str(val.label_interval_karams))
+        if hasattr(self, 'corridor_fill_checkbox'):
+            self.corridor_fill_checkbox.blockSignals(True)
+            self.corridor_fill_checkbox.setChecked(bool(getattr(val, 'fill_enabled', True)))
+            self.corridor_fill_checkbox.blockSignals(False)
         self._refresh_canvas()
+
+    def _corridor_notes_for_symbol(self, width: Decimal, interval: Decimal, fill_enabled: bool) -> str:
+        parts = [f"width={width} karam", f"interval={interval} karam"]
+        if not fill_enabled:
+            parts.append("fill=0")
+        return "; ".join(parts)
+
+    def _apply_corridor_properties(self) -> None:
+        """Apply corridor form fields to the selected corridor (fixes stale type/style after edits)."""
+        entry = self._corridor_selected_entry()
+        if entry is None:
+            QMessageBox.warning(self, "Corridor", "Select a corridor first.")
+            return
+        vals = self._corridor_form_values()
+        interval = vals['interval']
+        width = vals['width']
+        fill_enabled = bool(getattr(self, 'corridor_fill_checkbox', None) and self.corridor_fill_checkbox.isChecked())
+        kind, obj = entry
+        self._push_undo()
+        if kind == 'corridor':
+            obj.corridor_type = vals['corridor_type']
+            obj.name = vals['name']
+            obj.number = vals['number'] or obj.number
+            obj.width_karam = width
+            obj.color = vals['color']
+            obj.label_interval_karams = interval
+            obj.fill_enabled = fill_enabled
+        else:
+            obj.symbol_type = vals['corridor_type']
+            number = vals['number'] or str(getattr(obj, 'khasra_no', '') or '')
+            obj.khasra_no = number
+            obj.label = f"{vals['name'] or vals['corridor_type']} {number}".strip()
+            obj.color = vals['color']
+            obj.notes = self._corridor_notes_for_symbol(width, interval, fill_enabled)
+        self._refresh_corridors_list()
+        self._refresh_symbols_list()
+        self._refresh_canvas()
+        self._set_status("Applied corridor properties to selected corridor")
 
     def _update_selected_corridor_label_interval(self) -> None:
         entry = self._corridor_selected_entry()
@@ -3318,7 +3372,8 @@ class MainWindow(QMainWindow):
             obj.label_interval_karams = interval
         else:
             width, _old = self._corridor_notes_values(getattr(obj, 'notes', ''))
-            new_notes = f"width={width or Decimal('10')} karam; interval={interval} karam"
+            fill_enabled = ('fill=0' not in str(getattr(obj, 'notes', '') or '').lower() and 'no_fill' not in str(getattr(obj, 'notes', '') or '').lower())
+            new_notes = self._corridor_notes_for_symbol(width or Decimal('10'), interval, fill_enabled)
             if (obj.notes or '') == new_notes:
                 return
             self._push_undo()
@@ -3347,7 +3402,7 @@ class MainWindow(QMainWindow):
                 points=[{"x_karam": str(p.x_karam), "y_karam": str(p.y_karam)} for p in feat.points],
                 color=feat.color,
                 shape='polyline',
-                notes=f"width={feat.width_karam} karam; interval={feat.label_interval_karams} karam",
+                notes=self._corridor_notes_for_symbol(feat.width_karam, feat.label_interval_karams, bool(getattr(feat, 'fill_enabled', True))),
                 layer_id=str(getattr(feat, 'layer_id', '') or getattr(self._project, 'active_layer_id', '') or ''),
             ))
             self._refresh_symbols_list()
@@ -3362,6 +3417,7 @@ class MainWindow(QMainWindow):
                 label_interval_karams=feat.label_interval_karams,
                 points=[CorridorPoint(x_karam=p.x_karam, y_karam=p.y_karam, width_karam=p.width_karam) for p in feat.points],
                 notes=feat.notes,
+                fill_enabled=bool(getattr(feat, 'fill_enabled', True)),
                 storage_mode='corridor',
                 layer_id=str(getattr(feat, 'layer_id', '') or getattr(self._project, 'active_layer_id', '') or ''),
             ))
@@ -4242,6 +4298,11 @@ class MainWindow(QMainWindow):
             self.canvas.ruler_unit = (text or 'karam').strip().lower()
             self.canvas.viewport().update()
 
+    def _toggle_symbol_legend(self) -> None:
+        self.canvas.show_symbol_legend = not bool(getattr(self.canvas, 'show_symbol_legend', True))
+        self._refresh_canvas()
+        self._set_status(f"Symbol legend {'ON' if self.canvas.show_symbol_legend else 'OFF'}")
+
     def _toggle_guides(self, checked: bool) -> None:
         self.canvas.show_guides = bool(checked)
         self.canvas.viewport().update()
@@ -5037,6 +5098,8 @@ class MainWindow(QMainWindow):
             "finish_corridor": self._finish_corridor,
             "cancel_corridor": self._cancel_corridor,
             "apply_corridor_cut": self._apply_corridor_cut,
+            "apply_corridor_properties": self._apply_corridor_properties,
+            "toggle_symbol_legend": self._toggle_symbol_legend,
             "preview_corridor_impact": self._preview_corridor_impact,
             "add_corridor_killa_step": self._add_corridor_killa_step,
             "delete_selected_corridor": self._delete_selected_corridor,
